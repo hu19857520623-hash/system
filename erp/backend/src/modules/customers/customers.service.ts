@@ -437,6 +437,17 @@ export class CustomersService {
     return this.toProvisioningResponse(result)
   }
 
+  async updateFromOms(customerCode: string, data: UpdateCustomerDto) {
+    const code = customerCode.trim()
+    const existing = await this.prisma.customer.findUnique({
+      where: { customerCode: code },
+      select: { id: true },
+    })
+    if (!existing) throw new NotFoundException('客户不存在')
+    const result = await this.provisioning.update(Number(existing.id), data)
+    return this.toInternalProvisioningResponse(result)
+  }
+
   async setPortalTemporaryPassword(
     id: number,
     data: SetPortalTemporaryPasswordDto,

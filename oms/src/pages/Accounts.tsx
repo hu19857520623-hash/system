@@ -20,7 +20,7 @@ import {
   DEFAULT_SHIPPING_REGION_CODES,
 } from '../data/feeTemplates'
 import type { CustomerAccount } from '../data/mockData'
-import { apiPost, authSessionScope } from '../api/client'
+import { apiPatch, apiPost, authSessionScope } from '../api/client'
 import { bootstrapFromApi } from '../data/DataBootstrap'
 import { pageConfirm } from '../utils/pageConfirm'
 
@@ -41,6 +41,16 @@ type CreateAccountDraft = {
 type ResetPasswordDraft = {
   temporaryPassword: string
   confirmPassword: string
+}
+
+type ProfileDraft = {
+  customerName: string
+  companyName: string
+  contactName: string
+  contactPhone: string
+  email: string
+  omsType: CustomerAccountType
+  warehouse: string
 }
 
 type Feedback = {
@@ -87,7 +97,7 @@ function templateName(priceTemplates: { id: string; name: string }[], id: string
 
 export default function Accounts() {
   const navigate = useNavigate()
-  const { accounts, updateAccount, toggleAccountStatus, can, impersonateAs, role } = useRole()
+  const { accounts, updateAccount, can, impersonateAs, role } = useRole()
   const { priceTemplates, regionDispatchRules } = useFeeTemplates()
   const dispatchRules = enabledDispatchRules(regionDispatchRules)
   const [editing, setEditing] = useState<CustomerAccount | null>(null)
@@ -98,6 +108,11 @@ export default function Accounts() {
   const [createDraft, setCreateDraft] = useState<CreateAccountDraft>(EMPTY_CREATE_DRAFT)
   const [createError, setCreateError] = useState('')
   const [createSaving, setCreateSaving] = useState(false)
+  const [profiling, setProfiling] = useState<CustomerAccount | null>(null)
+  const [profileDraft, setProfileDraft] = useState<ProfileDraft | null>(null)
+  const [profileError, setProfileError] = useState('')
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [statusSavingId, setStatusSavingId] = useState<string | null>(null)
   const [resetting, setResetting] = useState<CustomerAccount | null>(null)
   const [resetDraft, setResetDraft] = useState<ResetPasswordDraft>(EMPTY_RESET_DRAFT)
   const [resetError, setResetError] = useState('')
@@ -255,6 +270,102 @@ export default function Accounts() {
       setCreateError(userFacingError(error instanceof Error ? error.message : '创建账号失败'))
     } finally {
       setCreateSaving(false)
+    }
+  }
+
+  const openProfile = (account: CustomerAccount) => {
+    setProfiling(account)
+    setProfileDraft({
+      customerName: account.name,
+      companyName: account.companyName || '',
+      contactName: account.contact || '',
+      contactPhone: account.contactPhone || '',
+      email: account.email || '',
+      omsType: account.type,
+      warehouse: account.warehouse || 'WMS-JHB-01',
+    })
+    setProfileError('')
+    setFeedback(null)
+  }
+
+  const saveProfile = async () => {
+    if (!profiling || !profileDraft) return
+    setProfileError('')
+    if (!profileDraft.customerName.trim()) return setProfileError('请填写客户名称')
+    if (profileDraft.customerName.trim().length > 200) return setProfileError('客户名称最多 200 个字符')
+    if (profileDraft.companyName.trim().length > 200) return setProfileError('公司名称最多 200 个字符')
+    if (profileDraft.contactName.trim().length > 50) return setProfileError('联系人最多 50 个字符')
+    if (profileDraft.contactPhone.trim().length > 30) return setProfileError('联系电话最多 30 个字符')
+    if (!isValidPortalLoginPhone(profileDraft.contactPhone)) {
+      return setProfileError('联系电话须为至少 6 位数字，将作为 OMS 登录手机号')
+    }
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+    if (!emailPattern.test(profileDraft.email.trim())) return setProfileError('联系邮箱格式无效')
+    if (profileDraft.email.trim().length > 120) return setProfileError('联系邮箱最多 120 个字符')
+    if (!profileDraft.warehouse.trim() || profileDraft.warehouse.trim().length > 100) {
+      return setProfileError('仓库编码无效')
+    }
+    setProfileSaving(true)
+    try {
+      const email = profileDraft.email.trim().toLowerCase()
+      await apiPatch(`/accounts/${profiling.id}`, {
+        customerName: profileDraft.customerName.trim(),
+        companyName: profileDraft.companyName.trim(),
+        contactName: profileDraft.contactName.trim(),
+        contactPhone: profileDraft.contactPhone.trim(),
+        contactEmail: email,
+        email,
+        omsType: profileDraft.omsType,
+        warehouse: profileDraft.warehouse.trim(),
+      })
+      const code = profiling.code
+      setProfiling(null)
+      setProfileDraft(null)
+      try {
+        await refreshAccountList()
+        setFeedback({ kind: 'success', message: `${code} 的客户资料已保存。` })
+      } catch (refreshError) {
+        setFeedback({
+          kind: 'error',
+          message: userFacingError(`客户资料已保存，但列表刷新失败：${refreshError instanceof Error ? refreshError.message : String(refreshError)}`),
+        })
+      }
+    } catch (error) {
+      setProfileError(userFacingError(error instanceof Error ? error.message : '保存客户资料失败'))
+    } finally {
+      setProfileSaving(false)
+    }
+  }
+
+  const changeAccountStatus = async (account: CustomerAccount) => {
+    const next = account.status === 'active' ? 'disabled' : 'active'
+    const action = next === 'disabled' ? '禁用' : '启用'
+    const detail = next === 'disabled' ? '禁用后该客户将无法登录。' : ''
+    if (!(await pageConfirm({
+      title: `${action}客户账号`,
+      message: `确认${action}客户账号 ${account.code}？${detail}`,
+      confirmLabel: `确认${action}`,
+      cancelLabel: '取消',
+      danger: next === 'disabled',
+    }))) return
+    setStatusSavingId(account.id)
+    setFeedback(null)
+    try {
+      await apiPatch(`/accounts/${account.id}`, { status: next })
+      await refreshAccountList()
+      setFeedback({
+        kind: 'success',
+        message: next === 'disabled'
+          ? `${account.code} 已禁用，该客户无法再登录。`
+          : `${account.code} 已重新启用。`,
+      })
+    } catch (error) {
+      setFeedback({
+        kind: 'error',
+        message: userFacingError(error instanceof Error ? error.message : `${action}失败`),
+      })
+    } finally {
+      setStatusSavingId(null)
     }
   }
 
@@ -485,6 +596,11 @@ export default function Accounts() {
                         {impersonatingId === acc.id ? '登录中…' : '登录 OMS'}
                       </Button>
                     )}
+                    {can('account:manage') && (
+                      <Button variant="ghost" size="sm" onClick={() => openProfile(acc)}>
+                        <Pencil className="h-3 w-3" /> 编辑资料
+                      </Button>
+                    )}
                     {can('account:assign') && (
                       <Button variant="ghost" size="sm" onClick={() => openEdit(acc)}>
                         <Pencil className="h-3 w-3" /> 权限
@@ -494,12 +610,8 @@ export default function Accounts() {
                       <Button
                         variant={acc.status === 'active' ? 'danger-outline' : 'secondary'}
                         size="sm"
-                        onClick={async () => {
-                          const action = acc.status === 'active' ? '禁用' : '启用'
-                          const detail = acc.status === 'active' ? '禁用后该客户将无法登录。' : ''
-                          if (!(await pageConfirm({ title: `${action}客户账号`, message: `确认${action}客户账号 ${acc.code}？${detail}`, confirmLabel: `确认${action}`, cancelLabel: '取消', danger: acc.status === 'active' }))) return
-                          toggleAccountStatus(acc.id)
-                        }}
+                        disabled={statusSavingId === acc.id}
+                        onClick={() => void changeAccountStatus(acc)}
                       >
                         {acc.status === 'active' ? <><Ban className="h-3 w-3" /> 禁用</> : <><Check className="h-3 w-3" /> 启用</>}
                       </Button>
@@ -611,6 +723,61 @@ export default function Accounts() {
               <Button variant="secondary" onClick={() => setCreating(false)}>取消</Button>
               <Button disabled={createSaving} onClick={() => void createAccount()}>
                 {createSaving ? '创建中…' : '创建 ERP 与 OMS 账户'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {profiling && profileDraft && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/25 p-4 backdrop-blur-sm"
+          onClick={() => { if (!profileSaving) setProfiling(null) }}
+        >
+          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl ring-1 ring-border-light" onClick={event => event.stopPropagation()}>
+            <div className="border-b border-border-light px-6 py-4">
+              <h3 className="font-semibold text-text-primary">编辑客户资料 · {profiling.code}</h3>
+              <p className="mt-1 text-xs text-text-muted">客户代码不可修改。联系电话变更后，OMS 登录手机号会一并更新。</p>
+            </div>
+            <div className="grid grid-cols-1 gap-4 px-6 py-5 sm:grid-cols-2">
+              <FormField label="客户名称" required>
+                <input className={formInput()} value={profileDraft.customerName} disabled={profileSaving} onChange={event => setProfileDraft(draft => draft && ({ ...draft, customerName: event.target.value }))} />
+              </FormField>
+              <FormField label="公司名称">
+                <input className={formInput()} value={profileDraft.companyName} disabled={profileSaving} onChange={event => setProfileDraft(draft => draft && ({ ...draft, companyName: event.target.value }))} />
+              </FormField>
+              <FormField label="联系人">
+                <input className={formInput()} value={profileDraft.contactName} disabled={profileSaving} onChange={event => setProfileDraft(draft => draft && ({ ...draft, contactName: event.target.value }))} />
+              </FormField>
+              <FormField label="联系邮箱" required>
+                <input type="email" autoComplete="off" className={formInput()} value={profileDraft.email} disabled={profileSaving} onChange={event => setProfileDraft(draft => draft && ({ ...draft, email: event.target.value }))} />
+              </FormField>
+              <FormField label="联系电话" hint="至少 6 位数字，作为 OMS 登录手机号" required>
+                <input type="tel" autoComplete="off" className={formInput()} value={profileDraft.contactPhone} disabled={profileSaving} onChange={event => setProfileDraft(draft => draft && ({ ...draft, contactPhone: event.target.value }))} />
+              </FormField>
+              <FormField label="客户类型" required>
+                <select className={formSelect()} value={profileDraft.omsType} disabled={profileSaving} onChange={event => setProfileDraft(draft => draft && ({ ...draft, omsType: event.target.value as CustomerAccountType }))}>
+                  <option value="ecommerce">电商客户</option>
+                  <option value="catalog">货盘客户</option>
+                  <option value="hybrid">混合客户</option>
+                </select>
+              </FormField>
+              <FormField label="仓库" required>
+                <input list="oms-warehouse-edit-options" className={formInput()} value={profileDraft.warehouse} disabled={profileSaving} onChange={event => setProfileDraft(draft => draft && ({ ...draft, warehouse: event.target.value }))} />
+                <datalist id="oms-warehouse-edit-options">
+                  <option value="WMS-JHB-01">JHB</option>
+                  <option value="WMS-CPT-01">CPT</option>
+                  <option value="WMS-DBN-01">DBN</option>
+                </datalist>
+              </FormField>
+              {profileError && (
+                <div className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700 sm:col-span-2">{profileError}</div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 border-t border-border-light px-6 py-4">
+              <Button variant="secondary" disabled={profileSaving} onClick={() => setProfiling(null)}>取消</Button>
+              <Button disabled={profileSaving} onClick={() => void saveProfile()}>
+                {profileSaving ? '保存中…' : '保存资料'}
               </Button>
             </div>
           </div>

@@ -58,6 +58,26 @@ export class CustomersController {
     return this.service.findByCodeForOms(customerCode)
   }
 
+  /** OMS 账号管理：修改客户资料、账号类型、仓库或启用/禁用。 */
+  @OmsBridge()
+  @Put('oms/by-code/:customerCode')
+  updateFromOms(
+    @Param('customerCode') customerCode: string,
+    @Body() body: UpdateCustomerDto,
+  ) {
+    return this.service.updateFromOms(customerCode, body)
+  }
+
+  /** OMS 账号管理：按客户编码重置门户登录密码。 */
+  @OmsBridge()
+  @Post('oms/by-code/:customerCode/portal-password')
+  setPortalTemporaryPasswordByCode(
+    @Param('customerCode') customerCode: string,
+    @Body() body: SetPortalTemporaryPasswordDto,
+  ) {
+    return this.service.setPortalTemporaryPasswordFromOms(customerCode, body)
+  }
+
   /** OMS：按客户编码查货盘持有库存 */
   @OmsBridge()
   @Get('oms/by-code/:customerCode/sku-inventory')
