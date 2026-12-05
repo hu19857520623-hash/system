@@ -104,6 +104,9 @@ export default function Accounts() {
   const [resetSaving, setResetSaving] = useState(false)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [impersonatingId, setImpersonatingId] = useState<string | null>(null)
+  const [search, setSearch] = useState('')
+  const [typeFilter, setTypeFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('all')
 
   const openEdit = (acc: CustomerAccount) => {
     setEditing(acc)
@@ -144,6 +147,27 @@ export default function Accounts() {
 
   const activeCount = accounts.filter(a => a.status === 'active').length
   const disabledCount = accounts.filter(a => a.status === 'disabled').length
+  const keyword = search.trim().toLowerCase()
+  const phoneQuery = /^[\d+()\s-]+$/.test(keyword) ? normalizePortalLoginPhone(keyword) : ''
+  const hasFilters = Boolean(keyword) || typeFilter !== 'all' || statusFilter !== 'all'
+  const filteredAccounts = accounts.filter(account => {
+    if (typeFilter !== 'all' && account.type !== typeFilter) return false
+    if (statusFilter !== 'all' && account.status !== statusFilter) return false
+    if (!keyword) return true
+
+    const fields = [
+      account.code, account.name, account.companyName, account.contact,
+      account.email, account.contactPhone, account.portalUser?.username, account.portalUser?.loginEmail,
+    ]
+    if (fields.some(field => field?.toLowerCase().includes(keyword))) return true
+    return Boolean(phoneQuery) && normalizePortalLoginPhone(account.contactPhone ?? '').includes(phoneQuery)
+  })
+
+  const resetFilters = () => {
+    setSearch('')
+    setTypeFilter('all')
+    setStatusFilter('all')
+  }
 
   const refreshAccountList = async () => {
     await bootstrapFromApi(authSessionScope(), true)
@@ -347,6 +371,35 @@ export default function Accounts() {
       </div>
 
       <Card className="overflow-hidden">
+        <div className="grid items-end gap-3 border-b border-border-light px-4 py-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_10rem_9rem_auto]">
+          <FormField label="搜索账号" className="sm:col-span-2 lg:col-span-1">
+            <input
+              type="search"
+              className={formInput()}
+              placeholder="客户代码、名称、联系人、手机号或邮箱"
+              value={search}
+              onChange={event => setSearch(event.target.value)}
+            />
+          </FormField>
+          <FormField label="账号类型">
+            <select className={formSelect()} value={typeFilter} onChange={event => setTypeFilter(event.target.value)}>
+              <option value="all">全部类型</option>
+              {Object.entries(ACCOUNT_TYPE_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+          </FormField>
+          <FormField label="账号状态">
+            <select className={formSelect()} value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+              <option value="all">全部状态</option>
+              <option value="active">启用</option>
+              <option value="disabled">已禁用</option>
+            </select>
+          </FormField>
+          <Button variant="secondary" size="sm" className="justify-self-start" disabled={!search && !hasFilters} onClick={resetFilters}>
+            重置筛选
+          </Button>
+        </div>
         <Table>
           <thead className="table-head">
             <tr>
@@ -362,11 +415,18 @@ export default function Accounts() {
             </tr>
           </thead>
           <tbody className="table-body">
-            {accounts.map(acc => (
+            {filteredAccounts.length === 0 && (
+              <tr>
+                <td colSpan={9} className="px-4 py-8 text-center text-sm text-text-muted">
+                  {hasFilters ? '没有符合搜索或筛选条件的账号' : '暂无客户账号'}
+                </td>
+              </tr>
+            )}
+            {filteredAccounts.map(acc => (
               <tr key={acc.id} className={`table-row ${acc.status === 'disabled' ? 'opacity-60' : ''}`}>
                 <td className="table-cell">
                   <MonoCode>{acc.code}</MonoCode>
-                  <p className="mt-0.5 text-[11px] text-text-muted">{acc.contact}</p>
+                  <p className="mt-0.5 text-[11px] text-text-muted">{acc.name}</p>
                 </td>
                 <td className="table-cell">
                   <Badge
@@ -455,7 +515,7 @@ export default function Accounts() {
             ))}
           </tbody>
         </Table>
-        <TableFooter total={accounts.length} />
+        <TableFooter total={filteredAccounts.length} />
       </Card>
 
       {creating && (
