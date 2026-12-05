@@ -40,6 +40,7 @@ import { InventoryMutationService } from '../../common/inventory/inventory-mutat
 import { ERP_MASTER_PRODUCT_WHERE, OMS_MANAGED_PRODUCT_WHERE } from '../../common/product-source.util'
 import type { InventoryTx } from '../../common/inventory/inventory-mutation.types'
 import { inventoryOwnerKey, matchesOmsInventoryQuantity, omsInventoryWithoutErpDuplicates } from './inventory-source.util'
+import { openReturnQtyByOwner } from '../returns/return-pipeline-qty.util'
 import { skuOperationStatusLabel } from './sku-operation-status.util'
 import {
   assertLogisticsWarehouse,
@@ -104,25 +105,22 @@ export class InventoryService {
     let productIdFilter = [...inboundMeta.productIds]
     let erpItems: Array<Record<string, unknown>> = []
 
-    // 物流中转仓库存由收货直接写 inventory，不会产生海外仓上架记录。
-    // 不能使用 inbound_putaway 作为 productId 唯一入口，否则真实中转库存会被查询层隐藏。
-    if (!productIdFilter.length) {
-      const requestedWarehouses = await this.prisma.warehouse.findMany({
-        where: {
-          ...(whList.length ? { warehouseCode: { in: whList } } : {}),
-          ...(q.warehouseType ? { warehouseType: q.warehouseType } : {}),
-        },
-        select: { warehouseCode: true, warehouseType: true },
+    // 期初和中转库存可能没有上架记录，仓内有其他上架记录时也要纳入查询。
+    const requestedWarehouses = await this.prisma.warehouse.findMany({
+      where: {
+        ...(whList.length ? { warehouseCode: { in: whList } } : {}),
+        ...(q.warehouseType ? { warehouseType: q.warehouseType } : {}),
+      },
+      select: { warehouseCode: true },
+    })
+    const inventoryWarehouseCodes = requestedWarehouses.map((warehouse) => warehouse.warehouseCode)
+    if (inventoryWarehouseCodes.length) {
+      const inventoryProducts = await this.prisma.inventory.findMany({
+        where: { warehouseCode: { in: inventoryWarehouseCodes } },
+        select: { productId: true },
+        distinct: ['productId'],
       })
-      const inventoryWarehouseCodes = requestedWarehouses.map((warehouse) => warehouse.warehouseCode)
-      if (inventoryWarehouseCodes.length) {
-        const inventoryProducts = await this.prisma.inventory.findMany({
-          where: { warehouseCode: { in: inventoryWarehouseCodes } },
-          select: { productId: true },
-          distinct: ['productId'],
-        })
-        productIdFilter = inventoryProducts.map((row) => row.productId)
-      }
+      productIdFilter = [...new Set([...productIdFilter, ...inventoryProducts.map((row) => row.productId)])]
     }
 
     const customerKeyword = q.customerKeyword?.trim().toUpperCase()
@@ -268,6 +266,11 @@ export class InventoryService {
     const customerNameByCode = new Map(
       erpCustomers.map((c) => [String(c.customerCode).toUpperCase(), c.customerName] as const),
     )
+    const openReturns = await this.prisma.returnOrder.findMany({
+      where: { status: { notIn: ['cancelled', 'completed'] } },
+      select: { status: true, omsCustomerCode: true, returnWarehouse: true, items: { select: { sku: true, quantity: true } } },
+    })
+    const returnQtyByOwner = openReturnQtyByOwner(openReturns)
 
     erpItems = rows.map((r) => {
       const prod = prodMap.get(Number(r.productId))
@@ -297,6 +300,7 @@ export class InventoryService {
         total: r.totalQty,
         inTransit: pipeline.inTransit,
         pendingPutaway: pipeline.pendingPutaway,
+        returnQty: returnQtyByOwner.get(inventoryOwnerKey(owner, r.sku, r.warehouseCode)) ?? 0,
         fallbackSupplierCode: supplier?.supplierCode,
         fallbackSupplierName: supplier?.supplierName,
         customerNameByCode,

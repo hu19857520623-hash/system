@@ -10,11 +10,24 @@ function fixture(){
  const customer={id:256n,customerCode:'TKL0444',customerName:'客户甲'}
  const product={id:647n,sku:'FUR-LVR-SID-011',productName:'床头柜',finalPrice:999}
  const db:any={customer:{findMany:jest.fn().mockResolvedValue([customer])},productPricing:{findMany:jest.fn().mockResolvedValue([product])},omsCatalogOrder:{findMany:jest.fn().mockResolvedValue([order]),count:jest.fn().mockResolvedValue(1),aggregate:jest.fn().mockResolvedValue({_sum:{quantity:9}})}}
+ db.operationLog={findMany:jest.fn().mockResolvedValue([])}
  const prisma:any={$transaction:jest.fn().mockImplementation((fn:any)=>fn(db))}
  return {prisma,db,order,customer,product}
 }
 beforeEach(()=>{jest.clearAllMocks();(readCatalogRefunds as jest.Mock).mockResolvedValue([])})
 describe('OMS货盘采购记录只读查询',()=>{
+ it('已归档订单从列表、计数及数量汇总排除，支持按单号筛选',async()=>{
+  const f=fixture()
+  f.db.operationLog.findMany.mockResolvedValue([{targetId:f.order.orderNo}])
+  f.db.omsCatalogOrder.findMany.mockResolvedValue([])
+  f.db.omsCatalogOrder.count.mockResolvedValue(0)
+  f.db.omsCatalogOrder.aggregate.mockResolvedValue({_sum:{quantity:null}})
+  await expect(readCatalogPurchases(f.prisma,{orderNo:f.order.orderNo})).resolves.toMatchObject({items:[],total:0,summary:{quantity:0}})
+  const where={AND:[{orderNo:{notIn:[f.order.orderNo]}},{orderNo:{contains:f.order.orderNo}}]}
+  expect(f.db.omsCatalogOrder.findMany).toHaveBeenCalledWith(expect.objectContaining({where}))
+  expect(f.db.omsCatalogOrder.count).toHaveBeenCalledWith({where})
+  expect(f.db.omsCatalogOrder.aggregate).toHaveBeenCalledWith({where,_sum:{quantity:true}})
+ })
  it('保留原成交价格与档位，不使用商品当前售价，已退5件展示净4件436元',async()=>{
   const f=fixture();(readCatalogRefunds as jest.Mock).mockResolvedValue([{referenceNo:'RCL-1',createdAt:new Date(),allocations:[{orderId:9,quantity:5,amountCents:54500}]}])
   const r=await readCatalogPurchases(f.prisma,{page:1,pageSize:20});expect(r.items[0]).toMatchObject({orderNo:f.order.orderNo,quantity:9,unitPrice:109,priceTier:'B',productName:'床头柜',refundedQuantity:5,refundAmount:545,netQuantity:4,netAmount:436,refundVerified:true,refunds:[{referenceNo:'RCL-1',quantity:5,amount:545}]});expect(r.items[0]).not.toHaveProperty('totalAmount');expect(r.summary).toEqual({quantity:9});expect(f.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function),expect.objectContaining({isolationLevel:'RepeatableRead'}));expect(f.order.quantity).toBe(9)

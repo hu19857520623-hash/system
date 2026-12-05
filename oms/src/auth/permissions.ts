@@ -110,7 +110,7 @@ const ECOMMERCE_PERMISSIONS: Permission[] = [
   'inventory:read',
   'logistics:read',
   'returns:read', 'returns:write',
-  'billing:read',
+  'billing:read', 'billing:recharge',
 ]
 
 const CATALOG_PERMISSIONS: Permission[] = [
@@ -123,7 +123,7 @@ const CATALOG_PERMISSIONS: Permission[] = [
   'outbound:read', 'outbound:write',
   'inventory:read',
   'logistics:read',
-  'billing:read',
+  'billing:read', 'billing:recharge',
 ]
 
 const HYBRID_PERMISSIONS: Permission[] = [
@@ -195,9 +195,12 @@ export function resolveRoutePermission(pathname: string): Permission | null {
 }
 
 export function canAccessRoute(role: OmsRole, pathname: string, customPermissions?: Permission[]): boolean {
-  const basePath = pathname.split('?')[0]
+  const basePath = pathname.split('?')[0].replace(/\/+$/, '') || '/'
   if (basePath === '/platform-bindings') {
     return can(role, 'platform:read', customPermissions)
+  }
+  if (basePath === '/billing/recharge') {
+    return can(role, 'billing:recharge', customPermissions) || can(role, 'billing:read', customPermissions)
   }
   const permission = resolveRoutePermission(pathname)
   if (!permission) return true
@@ -212,6 +215,9 @@ export function navPermissionForRoute(to: string): Permission {
 export function canAccessNavRoute(role: OmsRole, to: string, customPermissions?: Permission[]): boolean {
   if (to === '/codes' || to === '/platform-bindings') {
     return can(role, 'platform:read', customPermissions)
+  }
+  if (to === '/billing/recharge') {
+    return can(role, 'billing:recharge', customPermissions) || can(role, 'billing:read', customPermissions)
   }
   return can(role, navPermissionForRoute(to), customPermissions)
 }

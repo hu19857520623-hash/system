@@ -151,9 +151,7 @@ export class CustomerProvisioningService {
     )
     let normalizedUsername = data.username || data.loginEmail
       ? this.requireUsername(data.username || data.loginEmail)
-      : data.contactPhone?.trim()
-        ? this.requireUsername(this.resolvePortalUsernameFromPhone(data.contactPhone))
-        : undefined
+      : undefined
     const passwordHash = data.temporaryPassword
       ? await this.hashTemporaryPassword(data.temporaryPassword)
       : undefined
@@ -201,9 +199,22 @@ export class CustomerProvisioningService {
           return { customer, oms }
         }
 
-        if (normalizedUsername) {
-          await this.assertUsernameAvailable(tx, normalizedUsername, account.id)
+        if (!normalizedUsername && data.contactPhone?.trim()) {
+          const desiredUsername = this.resolvePortalUsernameFromPhone(data.contactPhone)
+          const phoneChanged = desiredUsername !== normalizePortalLoginPhone(existing.contactPhone)
+          if (account.portalUserId && phoneChanged) {
+            try {
+              await this.assertUsernameAvailable(tx, desiredUsername, account.id)
+              normalizedUsername = desiredUsername
+            } catch (error) {
+              if (!(error instanceof ConflictException)) throw error
+              normalizedUsername = this.requireUsername(customer.customerCode)
+            }
+          } else if (!account.portalUserId) {
+            normalizedUsername = desiredUsername
+          }
         }
+        if (normalizedUsername) await this.assertUsernameAvailable(tx, normalizedUsername, account.id)
 
         const portalType = requestedPortalType || this.asPortalType(account.type)
         const warehouse = data.warehouse?.trim() || account.warehouse
@@ -236,24 +247,6 @@ export class CustomerProvisioningService {
         let mustChangePassword: boolean | null = account.portalUserId
           ? Boolean(account.portalMustChangePassword)
           : null
-        if (account.portalUserId && customer.contactPhone?.trim()) {
-          let desiredPhoneUsername = ''
-          try {
-            desiredPhoneUsername = this.requireUsername(
-              this.resolvePortalUsernameFromPhone(customer.contactPhone),
-            )
-          } catch {
-            desiredPhoneUsername = ''
-          }
-          if (desiredPhoneUsername && desiredPhoneUsername !== portalUsername) {
-            normalizedUsername = await this.resolveAvailablePortalUsername(
-              tx,
-              customer.contactPhone,
-              customer.customerCode,
-              account.id,
-            )
-          }
-        }
         if (account.portalUserId) {
           const now = new Date().toISOString()
           if (passwordHash) {
@@ -337,12 +330,15 @@ export class CustomerProvisioningService {
 
         const username = data.username || data.loginEmail
           ? this.requireUsername(data.username || data.loginEmail)
-          : await this.resolveAvailablePortalUsername(
+          : account.portalUsername || account.portalLoginEmail || (customer.contactPhone?.trim()
+            ? await this.resolveAvailablePortalUsername(
             tx,
             customer.contactPhone ?? undefined,
             customer.customerCode,
             account.id,
           )
+            : this.requireUsername(customer.customerCode))
+        await this.assertUsernameAvailable(tx, username, account.id)
         const portalType = this.asPortalType(account.type)
         const status = this.toOmsStatus(customer.status)
         const portalUserId = await this.savePortalUser(

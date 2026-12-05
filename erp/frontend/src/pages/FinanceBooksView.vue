@@ -10,6 +10,7 @@ const CostLedgerView = defineAsyncComponent(() => import('@/pages/CostLedgerView
 const SupplierSeaFreightBillView = defineAsyncComponent(() => import('@/pages/SupplierSeaFreightBillView.vue'))
 const OperatingLedgerView = defineAsyncComponent(() => import('@/pages/OperatingLedgerView.vue'))
 const CustomerRechargeView = defineAsyncComponent(() => import('@/pages/CustomerRechargeView.vue'))
+const RechargeReviewView = defineAsyncComponent(() => import('@/pages/RechargeReviewView.vue'))
 const ProfitAnalysisView = defineAsyncComponent(() => import('@/pages/ProfitAnalysisView.vue'))
 
 const route = useRoute()
@@ -22,6 +23,7 @@ const tabs = [
   { key: 'operating', label: '经营收支', perm: 'operating_ledger.view' as const, view: OperatingLedgerView },
   { key: 'analysis', label: '利润/采购分析', perm: ['profit_analysis.view', 'reports.view'] as const, view: ProfitAnalysisView },
   { key: 'recharge', label: '客户充值明细', perm: 'budget_credit.view' as const, view: CustomerRechargeView },
+  { key: 'recharge-review', label: '收款审核', perm: 'budget_credit.view' as const, view: RechargeReviewView },
 ]
 
 function canSeeTab(perm: string | readonly string[]) {

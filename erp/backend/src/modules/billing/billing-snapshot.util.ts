@@ -2,6 +2,7 @@ import { readCatalogRefunds } from './catalog-refund-ledger.util'
 import { billingCents, billingPaidChargeIds } from './billing-workflow.util'
 import { parseOmsOutboundPreDeduct } from '../../common/oms-sync-meta.util'
 import { BILLING_CHARGE_TYPE_LABELS } from './billing.constants'
+import { archivedBillingOutbounds } from './billing-outbound-archive.util'
 
 const date = (value: any, fallback: string) => value instanceof Date ? value.toISOString().slice(0, 10) : String(value || fallback).slice(0, 10)
 
@@ -11,11 +12,19 @@ export async function billingSourceSnapshot(db: any, customer: any, now = new Da
   const allCharges: any[] = await db.$queryRawUnsafe("SELECT * FROM billing_charge WHERE customer_id=? AND status IN ('pending','confirmed') ORDER BY id", customer.id)
   const paidIds = await billingPaidChargeIds(db, customer, allCharges)
   const confirmed = allCharges.filter(c => paidIds.has(String(c.id))), pendingRows = allCharges.filter(c => !paidIds.has(String(c.id)))
-  const [outbounds, recharges, refunds]: any[][] = await Promise.all([
+  const [liveOutbounds, recharges, refunds]: any[][] = await Promise.all([
     db.outboundOrder.findMany({ where: { customerId: customer.id }, select: { id: true, outboundNo: true, status: true, remark: true, shippedAt: true, createdAt: true } }),
     db.customerRecharge.findMany({ where: { customerId: customer.id, status: 'confirmed' }, orderBy: { id: 'asc' } }),
     readCatalogRefunds(db, customer),
   ])
+  const archivedRefs = [...new Set(allCharges
+    .filter(c => ['erp', 'wms'].includes(c.source) && c.biz_ref)
+    .map(c => String(c.biz_ref)))]
+  const archived = await archivedBillingOutbounds(db, customer.id, archivedRefs, liveOutbounds)
+  const outbounds = [
+    ...liveOutbounds.map(order => ({ ...order, preDeductCents: billingCents(parseOmsOutboundPreDeduct(order.remark)?.preDeductTotal ?? 0) })),
+    ...archived,
+  ]
   const provisional = new Set(outbounds.filter(order => !order.shippedAt).map(order => order.outboundNo))
   const shippedRefs = new Set(outbounds.filter(order => order.shippedAt).map(order => order.outboundNo))
   const reviewRows = pendingRows.filter(c => ['erp', 'wms'].includes(c.source) && shippedRefs.has(c.biz_ref))
@@ -29,7 +38,7 @@ export async function billingSourceSnapshot(db: any, customer: any, now = new Da
   for (const refund of refunds) feeRecords.push({ id: `erp-ref-${refund.referenceNo}`, date: date(refund.createdAt,today), type: 'catalog_refund', refNo: refund.referenceNo, desc: `收回货盘持有退款 · ${refund.allocations.map((a:any) => `${a.orderNo} × ${a.quantity}`).join('、')}`, amount: refund.amount, method: 'actual', customerCode: customer.customerCode })
   let reservedCents = 0
   for (const order of outbounds) {
-    const pre = billingCents(parseOmsOutboundPreDeduct(order.remark)?.preDeductTotal ?? 0)
+    const pre = order.preDeductCents
     if (pre <= 0) continue
     feeRecords.push({ id: `erp-pre-${order.id}`, date: date(order.createdAt, today), type: 'outbound_pre_deduct', refNo: order.outboundNo, desc: '出库预扣（用于阶段核对，不重复计入实际费用）', amount: -pre / 100, method: 'pre_deduct', customerCode: customer.customerCode })
     if (!order.shippedAt && order.status !== 'cancelled') reservedCents += pre

@@ -233,4 +233,18 @@ describe('CustomerProvisioningService', () => {
     expect(sqlValues(accountWrite)).toContain('["catalog:read"]')
     expect(sqlValues(accountWrite)).toContain('disabled')
   })
+
+  it('keeps a customer-code login when saving the same phone or resetting the password', async () => {
+    const portal = {
+      id: 'erp-customer-cus-042', type: 'ecommerce', warehouse: 'WMS-JHB-01', permissions: '[]',
+      portalUserId: 'erp-portal-cus-042', portalUsername: 'cus-042', portalMustChangePassword: 0,
+    }
+    tx.customer.findUnique.mockResolvedValue(customer)
+    tx.customer.update.mockResolvedValue(customer)
+    tx.$queryRaw.mockResolvedValueOnce([portal]).mockResolvedValueOnce([portal]).mockResolvedValueOnce([])
+    tx.$executeRaw.mockResolvedValue(1)
+
+    await expect(service.update(42, { contactPhone: customer.contactPhone })).resolves.toMatchObject({ oms: { portalUsername: 'cus-042' } })
+    await expect(service.resetTemporaryPassword({ id: customer.id }, { temporaryPassword: 'abcdef' })).resolves.toMatchObject({ oms: { portalUsername: 'cus-042' } })
+  })
 })

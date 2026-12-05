@@ -1,4 +1,4 @@
-import type { RechargeAttempt } from '../data/rechargeWorkflow'
+import { RechargeProofPanel } from '../components/billing/RechargeProofPanel'
 import { authSessionScope } from '../api/client'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { CreditCard, Download, Copy, Check, Pencil, Save, X, ChevronDown, ChevronUp } from 'lucide-react'
@@ -6,8 +6,7 @@ import { Link } from 'react-router-dom'
 import { Button, PageHeader, Card, MonoCode, StatCard, Table, TableFooter, FilterChip, Badge } from '../components/ui'
 import { formInput, formTextarea } from '../components/ui/form'
 import { formatCurrency } from '../data/mockData'
-import { rechargeViaErp, pendingRecharge, rechargeScope, useBilling, refreshBillingFromErp } from '../data/billingStore'
-import { endChangedRecharge } from '../data/rechargeWorkflow'
+import { useBilling, refreshBillingFromErp } from '../data/billingStore'
 import { groupFeeRecordsByOutbound, isOutboundRefNo, summarizeOutboundFeeGroups } from '../data/outboundFeeUtils'
 import { useRole } from '../auth/RoleContext'
 import { useDataScope } from '../auth/useDataScope'
@@ -259,13 +258,6 @@ interface BillingPageProps {
 
 export default function BillingPage({ rechargeOnly }: BillingPageProps) {
   const [feeTab, setFeeTab] = useState('all')
-  const [rechargeAmount, setRechargeAmount] = useState(10000)
-  const [recharging, setRecharging] = useState(false)
-  const rechargeBusy = useRef(false)
-  const [originalRecharge, setOriginalRecharge] = useState<RechargeAttempt | null>(null)
-  const [rechargeStorageError, setRechargeStorageError] = useState('')
-  const [rechargeDraft, setRechargeDraft] = useState<{ customerCode: string; amount: number; paymentMethodId: string; paymentMethodTitle?: string } | null>(null)
-  const [rechargeMsg, setRechargeMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [billingResult, setBillingResult] = useState<{ scope: string; snapshot: ErpBillingSnapshot } | null>(null)
   const [reading, setReading] = useState(false), [readError, setReadError] = useState('')
   const readSequence = useRef(0)
@@ -275,10 +267,6 @@ export default function BillingPage({ rechargeOnly }: BillingPageProps) {
   const globalBilling = useBilling()
   const sessionScope = authSessionScope()
   const billingView = billingResult?.scope === sessionScope ? billingResult.snapshot : null
-  const allMethods = usePaymentMethods()
-  const enabledMethods = allMethods.filter(m => m.enabled).sort((a, b) => a.sortOrder - b.sortOrder)
-  const [payMethodId, setPayMethodId] = useState(enabledMethods[0]?.id ?? 'bank')
-
   const selectedCode = dataScope.isAdmin
     ? dataScope.customerOptions.find(c => c.id === dataScope.customerFilter)?.code || ''
     : getCustomerCode(getCustomerIdForRole(role) || undefined)
@@ -321,39 +309,6 @@ export default function BillingPage({ rechargeOnly }: BillingPageProps) {
     return f.type === feeTab
   })
 
-  const readOriginalRecharge = () => {
-    try { setOriginalRecharge(pendingRecharge());setRechargeStorageError('') }
-    catch (error) { setRechargeStorageError(userFacingError(error)) }
-  }
-  useEffect(() => { if (!dataScope.isAdmin) readOriginalRecharge();setRechargeDraft(null) }, [selectedCode, dataScope.isAdmin])
-  const handleRecharge = () => {
-    if (rechargeBusy.current || originalRecharge || rechargeStorageError) return
-    if (!selectedCode || dataScope.isAdmin) { setRechargeMsg({ ok: false, text: '请使用已绑定客户的原账号充值' });return }
-    if (!Number.isFinite(rechargeAmount) || rechargeAmount <= 0 || !/^\d{1,12}(\.\d{1,2})?$/.test(String(rechargeAmount))) { setRechargeMsg({ok:false,text:'请输入有效充值金额，最多两位小数'});return }
-    const method = enabledMethods.find(m => m.id === payMethodId)
-    if (!method) { setRechargeMsg({ok:false,text:'请选择有效的支付方式'});return }
-    setRechargeDraft({ customerCode: selectedCode, amount: rechargeAmount, paymentMethodId: method.id, paymentMethodTitle: method.title })
-  }
-  const submitRecharge = async (retry = false) => {
-    const request = retry ? originalRecharge : rechargeDraft
-    if (!request || rechargeBusy.current || ('contentChanged' in request && request.contentChanged)) return
-    rechargeBusy.current = true;setRecharging(true);setRechargeMsg(null)
-    try {
-      const result = await rechargeViaErp(request, retry)
-      setRechargeMsg(result.ok ? {ok:!result.pending,text:`${result.message}，当前余额 ${formatCurrency(result.balance)}`} : {ok:false,text:result.error})
-      setRechargeDraft(null);readOriginalRecharge()
-      if (result.ok) await readBilling()
-    }     finally { rechargeBusy.current = false;setRecharging(false) }
-  }
-  const endChangedRechargeRequest = () => {
-    if (!originalRecharge?.contentChanged || rechargeBusy.current) return
-    try {
-      endChangedRecharge(localStorage, rechargeScope(), originalRecharge)
-      setRechargeMsg({ ok: false, text: '已结束这次未能入账的充值。请先核对充值记录和余额；若没有入账，可以重新填写。' })
-      readOriginalRecharge()
-    } catch (error) { setRechargeMsg({ ok: false, text: userFacingError(error) }) }
-  }
-
   const billingReadControls = <div className="mb-4 space-y-2">
     {dataScope.isAdmin && <select className={formInput()} value={dataScope.customerFilter} onChange={e => dataScope.setCustomerFilter(e.target.value)}><option value="all">请选择客户读取账务</option>{dataScope.customerOptions.map(c => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}</select>}
     {readError && <p className="rounded bg-red-50 p-3 text-sm text-red-800">{readError}{ready ? ' 当前保留上次读取结果，导出暂不可用。' : ''}</p>}
@@ -370,67 +325,11 @@ export default function BillingPage({ rechargeOnly }: BillingPageProps) {
         <PageHeader title="账户充值" desc="充值账户余额，用于出库预扣款与待付费用" />
         {billingReadControls}
 
-        <div className="mb-4">
-          <PaymentMethodsCard />
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <Card className="p-6">
-            <p className="text-xs font-medium text-text-muted">当前余额</p>
-            <p className="mt-2 text-3xl font-bold tracking-tight text-emerald-600">{formatCurrency(creditBalance)}</p>
-            <div className="mt-6 space-y-4">
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-text-secondary">支付方式</label>
-                <select
-                  value={payMethodId}
-                  disabled={recharging || !!originalRecharge || !!rechargeDraft || !!rechargeStorageError}
-                  onChange={e => setPayMethodId(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-white px-3 py-2.5 text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20"
-                >
-                  {enabledMethods.map(m => (
-                    <option key={m.id} value={m.id}>{m.title}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-text-secondary">充值金额 (人民币)</label>
-                <input
-                  type="number"
-                  value={rechargeAmount}
-                  disabled={recharging || !!originalRecharge || !!rechargeDraft || !!rechargeStorageError}
-                  min="0.01" step="0.01"
-                  onChange={e => setRechargeAmount(Number(e.target.value))}
-                  className="w-full rounded-lg border border-border bg-white px-3 py-2.5 text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20"
-                />
-              </div>
-              {rechargeStorageError && <p role="alert" className="text-sm text-red-700">{rechargeStorageError}</p>}
-              {originalRecharge && <div role="status" className="space-y-2 rounded bg-amber-50 p-3 text-sm">
-                <p>{originalRecharge.contentChanged ? `原充值内容不同：${originalRecharge.customerCode} · ${originalRecharge.rechargeNo}。请先核对充值记录和余额，不要重试原充值。` : `原充值待核对：${originalRecharge.customerCode} · ${originalRecharge.rechargeNo} · ${formatCurrency(originalRecharge.amount)}。请保留原单号，勿另建单。`}</p>
-                {originalRecharge.contentChanged
-                  ? <Button disabled={recharging} onClick={() => endChangedRechargeRequest()}>已核对记录，结束本次</Button>
-                  : <Button disabled={recharging || !can('billing:recharge')} onClick={() => void submitRecharge(true)}>重试原充值</Button>}
-              </div>}
-              {rechargeDraft && <div role="region" aria-label="核对充值" className="space-y-3 rounded border p-3 text-sm">
-                <p>请核对：客户 {rechargeDraft.customerCode}，{rechargeDraft.paymentMethodTitle}，充值 {formatCurrency(rechargeDraft.amount)}。</p>
-                <Button variant="secondary" disabled={recharging} onClick={() => setRechargeDraft(null)}>返回修改</Button>
-                <Button disabled={recharging || !can('billing:recharge')} onClick={() => void submitRecharge()}>确认入账</Button>
-              </div>}
-              {rechargeMsg && (
-                <p className={`text-xs ${rechargeMsg.ok ? 'text-emerald-600' : 'text-red-600'}`}>
-                  {rechargeMsg.text}
-                </p>
-              )}
-              <div className="flex gap-2">
-                <Link to="/billing" className="flex-1">
-                  <Button variant="secondary" className="w-full">取消</Button>
-                </Link>
-                <Button className="flex-1" disabled={recharging || !!originalRecharge || !!rechargeDraft || !!rechargeStorageError || !can('billing:recharge')} onClick={handleRecharge}>
-                  <CreditCard className="h-4 w-4" /> {recharging ? '提交中…' : '确认充值'}
-                </Button>
-              </div>
-            </div>
-          </Card>
-
+        <p className="mb-4 text-sm text-text-secondary">当前余额 <strong>{ready ? formatCurrency(creditBalance) : '—'}</strong></p>
+        {dataScope.isAdmin
+          ? <PaymentMethodsCard />
+          : <RechargeProofPanel key={sessionScope} canSubmit={can('billing:recharge')} />}
+        <div className="mt-4">
           <Card className="p-6">
             <p className="mb-4 text-sm font-semibold text-text-primary">充值记录</p>
             <ul className="divide-y divide-border-light">
@@ -463,13 +362,12 @@ export default function BillingPage({ rechargeOnly }: BillingPageProps) {
     <div className="page-shell">
       <PageHeader
         title="费用账单"
-        desc="出库提交时预扣试算费用；ERP 发运后按实测实算对账，差额自动补扣或退还"
         action={
           <>
             <Button variant="secondary" size="sm" disabled={!canExport} onClick={() => exportFeeRecordsCsv(filteredFees)}>
               <Download className="h-3.5 w-3.5" /> 导出流水（含对账阶段）
             </Button>
-            {can('billing:recharge') && (
+            {(can('billing:recharge') || can('billing:read')) && (
               <Link to="/billing/recharge"><Button size="sm"><CreditCard className="h-3.5 w-3.5" /> 充值</Button></Link>
             )}
           </>
@@ -477,13 +375,6 @@ export default function BillingPage({ rechargeOnly }: BillingPageProps) {
       />
 
       {billingReadControls}
-      <div className="mb-4 rounded-xl bg-primary-50 px-4 py-3 ring-1 ring-primary-100">
-        <p className="text-xs font-semibold text-primary-900">预扣 + 实算对账</p>
-        <p className="mt-1 text-[11px] leading-relaxed text-primary-800">
-          出库提交时按模板<strong>预扣</strong>操作/物流费；ERP 发运后按实测<strong>实算</strong>入账，
-          系统自动比对预扣与实扣差额（补扣或退还）。预扣与差额用于对账，实际费用只计一次。
-        </p>
-      </div>
 
       <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
         <StatCard label="账户余额" value={ready ? formatCurrency(creditBalance) : '—'} sub="来自账本的当前余额" />

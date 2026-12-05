@@ -296,11 +296,11 @@ export default function Accounts() {
     if (profileDraft.companyName.trim().length > 200) return setProfileError('公司名称最多 200 个字符')
     if (profileDraft.contactName.trim().length > 50) return setProfileError('联系人最多 50 个字符')
     if (profileDraft.contactPhone.trim().length > 30) return setProfileError('联系电话最多 30 个字符')
-    if (!isValidPortalLoginPhone(profileDraft.contactPhone)) {
+    if (profileDraft.contactPhone.trim() && !isValidPortalLoginPhone(profileDraft.contactPhone)) {
       return setProfileError('联系电话须为至少 6 位数字，将作为 OMS 登录手机号')
     }
     const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-    if (!emailPattern.test(profileDraft.email.trim())) return setProfileError('联系邮箱格式无效')
+    if (profileDraft.email.trim() && !emailPattern.test(profileDraft.email.trim())) return setProfileError('联系邮箱格式无效')
     if (profileDraft.email.trim().length > 120) return setProfileError('联系邮箱最多 120 个字符')
     if (!profileDraft.warehouse.trim() || profileDraft.warehouse.trim().length > 100) {
       return setProfileError('仓库编码无效')
@@ -737,7 +737,7 @@ export default function Accounts() {
           <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl ring-1 ring-border-light" onClick={event => event.stopPropagation()}>
             <div className="border-b border-border-light px-6 py-4">
               <h3 className="font-semibold text-text-primary">编辑客户资料 · {profiling.code}</h3>
-              <p className="mt-1 text-xs text-text-muted">客户代码不可修改。联系电话变更后，OMS 登录手机号会一并更新。</p>
+              <p className="mt-1 text-xs text-text-muted">联系电话变更时，号码可用则更新登录名，重号则使用客户代码登录。</p>
             </div>
             <div className="grid grid-cols-1 gap-4 px-6 py-5 sm:grid-cols-2">
               <FormField label="客户名称" required>
@@ -749,10 +749,10 @@ export default function Accounts() {
               <FormField label="联系人">
                 <input className={formInput()} value={profileDraft.contactName} disabled={profileSaving} onChange={event => setProfileDraft(draft => draft && ({ ...draft, contactName: event.target.value }))} />
               </FormField>
-              <FormField label="联系邮箱" required>
+              <FormField label="联系邮箱">
                 <input type="email" autoComplete="off" className={formInput()} value={profileDraft.email} disabled={profileSaving} onChange={event => setProfileDraft(draft => draft && ({ ...draft, email: event.target.value }))} />
               </FormField>
-              <FormField label="联系电话" hint="至少 6 位数字，作为 OMS 登录手机号" required>
+              <FormField label="联系电话" hint="填写时至少 6 位数字">
                 <input type="tel" autoComplete="off" className={formInput()} value={profileDraft.contactPhone} disabled={profileSaving} onChange={event => setProfileDraft(draft => draft && ({ ...draft, contactPhone: event.target.value }))} />
               </FormField>
               <FormField label="客户类型" required>

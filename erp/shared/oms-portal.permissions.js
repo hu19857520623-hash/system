@@ -76,6 +76,7 @@ const ECOMMERCE_PERMISSIONS = [
     'returns:read',
     'returns:write',
     'billing:read',
+    'billing:recharge',
     'report:read',
 ];
 const CATALOG_PERMISSIONS = [
@@ -93,6 +94,7 @@ const CATALOG_PERMISSIONS = [
     'inventory:read',
     'logistics:read',
     'billing:read',
+    'billing:recharge',
     'report:read',
 ];
 exports.OMS_PERMISSION_TEMPLATES = {

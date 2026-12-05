@@ -4,17 +4,19 @@ import { authSessionScope } from '../api/client'
 import { userFacingError } from '../utils/userFacingError'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { RefreshCw } from 'lucide-react'
-import { TableActionLink, actionLinkClass } from '../components/outbound/PodReceiptModals'
+import { RefreshCw, Download } from 'lucide-react'
 import {
   Button, Card, PageHeader, MonoCode, Tabs, Table, TableFooter, Select, StatCard,
 } from '../components/ui'
 import InboundDetailDrawer from '../components/inbound/InboundDetailDrawer'
-import { InboundReceiptStatus } from '../components/inbound/InboundReceiptStatus'
+import { InboundReceiptStatus, isReceivingOrShelvedStatus } from '../components/inbound/InboundReceiptStatus'
 import InboundRecovery from '../components/inbound/InboundRecovery'
 import InboundSaveRecovery from '../components/inbound/InboundSaveRecovery'
 import { useInboundConfirmation } from '../components/inbound/useInboundConfirmation'
-import { InboundPrintLabelMenu } from '../components/inbound/InboundPrintLabelMenu'
+import { INBOUND_DOWNLOAD_ITEMS } from '../data/customerShipFlows'
+import { downloadInboundLabelHtml, type InboundLabelKind } from '../data/inboundLabelPrint'
+import { downloadInboundReceivingList } from '../data/inboundReceivingListPrint'
+import { getCustomerSkuDisplay } from '../data/skuCode'
 import {
   SearchField, FilterActions, DropdownBtn, inputCls, matchText,
 } from '../components/ui/filters'
@@ -40,7 +42,6 @@ import {
   exportInboundOrders,
   parseInboundOrders,
 } from '../data/importTemplates'
-import { ImportTemplateLegend } from '../components/ui/ImportTemplateLegend'
 import { defaultInboundFilters as defaultFilters, inboundListParams, readInboundListLocation, type InboundFilters } from '../data/inboundListLocation'
 import { notifyIfUserError, notifySuccess, notifyError, notifyInfo } from '../utils/userNotify'
 
@@ -48,16 +49,14 @@ const statusTabs = [
   { id: 'all', label: '全部' },
   { id: 'draft', label: '草稿' },
   { id: 'on_the_way', label: '在途' },
-  { id: 'receiving', label: '收货中' },
-  { id: 'completed', label: '收货完成' },
-  { id: 'shelved', label: '上架完成' },
+  { id: 'shelved', label: '收货上架' },
   { id: 'exception', label: '异常' },
   { id: 'voided', label: '作废' },
 ]
 
 function filterByTab(list: InboundOrder[], tab: string) {
   if (tab === 'all') return list
-  if (tab === 'completed') return list.filter(o => ['partial', 'completed'].includes(o.status))
+  if (tab === 'shelved') return list.filter(o => isReceivingOrShelvedStatus(o.status))
   return list.filter(o => o.status === tab)
 }
 
@@ -114,6 +113,37 @@ export default function InboundRecords() {
     setDetail(null); setSelected(new Set()); setSyncing(false); setVoiding(false)
     setWithdrawingId(null); setImporting(false); setImportFeedback(null)
   }, [listScope])
+
+  const handleDownloadReceivingList = (order: InboundOrder) => {
+    try {
+      downloadInboundReceivingList(order, products)
+      notifySuccess('已下载入库清单')
+    } catch (error) {
+      notifyIfUserError(error, '下载入库清单失败')
+    }
+  }
+
+  const handleDownloadLabel = async (order: InboundOrder, kind: InboundLabelKind) => {
+    const currentView = captureView()
+    try {
+      const customerCode = dataScope.getCustomerCode(order.customerId)
+      const targetOrder = kind === 'SKU 标签'
+        ? {
+            ...order,
+            skuHint: getCustomerSkuDisplay({ internalSku: order.skuHint ?? '' }, customerCode),
+            lineItems: order.lineItems?.map(line => {
+              const product = products.find(p => p.internalSku === line.sku && p.customerId === order.customerId)
+              return { ...line, sku: getCustomerSkuDisplay(product ?? { internalSku: line.sku }, customerCode) }
+            }),
+          }
+        : order
+      await downloadInboundLabelHtml(targetOrder, kind)
+      if (!currentView()) return
+      notifySuccess(kind === '箱唛' ? '已下载 100×100mm 箱唛 PDF' : `已下载${kind} HTML 文件`)
+    } catch (error) {
+      if (currentView()) notifyIfUserError(error, `下载${kind}失败`)
+    }
+  }
 
   const handleWithdraw = async (order: InboundOrder) => {
     const currentView = captureView()
@@ -319,12 +349,10 @@ export default function InboundRecords() {
         {importFeedback.text}
       </p>}
 
-      {canWrite && <ImportTemplateLegend columns={INBOUND_ORDER_COLUMNS} />}
-
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
         <StatCard label="草稿" value={tabCounts.draft} sub="未提交的预约单" />
         <StatCard label="在途" value={tabCounts.on_the_way} sub="货物发往海外仓" />
-        <StatCard label="收货中" value={tabCounts.receiving} />
+        <StatCard label="收货上架" value={tabCounts.shelved} sub="海外仓收货与上架进度" />
         <StatCard label="异常" value={tabCounts.exception} alert={tabCounts.exception > 0} />
         <StatCard label="作废" value={tabCounts.voided} sub="已取消，可重新下单" />
       </div>
@@ -424,7 +452,7 @@ export default function InboundRecords() {
               <th>实收/应收</th>
               <th>状态</th>
               <th>创建日期</th>
-              <th className="min-w-[120px] whitespace-nowrap">操作</th>
+              <th className="min-w-[320px] whitespace-nowrap">操作</th>
             </tr>
           </thead>
           <tbody className="table-body">
@@ -458,31 +486,74 @@ export default function InboundRecords() {
                 <td className="table-cell text-xs">{o.boxCount}</td>
                 <td className="table-cell text-xs font-semibold">{o.totalQty}</td>
                 <td className="table-cell text-xs"><span className="font-semibold">{o.receivedQty}</span><span className="text-text-muted"> / {o.totalQty}</span></td>
-                <td className="table-cell"><InboundReceiptStatus order={o} /></td>
+                <td className="table-cell"><InboundReceiptStatus order={o} showFlow /></td>
                 <td className="table-cell text-xs text-text-muted">{o.createdAt}</td>
-                <td className="table-cell align-top">
-                  <div className="flex min-w-[72px] flex-col gap-0.5">
-                    <Link to={detailUrl(o.id)} className={actionLinkClass()}>详情</Link>
-                    <InboundPrintLabelMenu order={o} />
+                <td className="table-cell align-middle">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {canWrite && o.status === 'on_the_way' && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="whitespace-nowrap"
+                        disabled={withdrawingId === o.id}
+                        onClick={() => void handleWithdraw(o)}
+                      >
+                        {withdrawingId === o.id ? '撤回中…' : '撤回为草稿'}
+                      </Button>
+                    )}
                     {canWrite && canEditInboundOrder(o.status) && (
-                      <Link to={`/inbound?edit=${encodeURIComponent(o.id)}`} className={actionLinkClass()}>
-                        编辑
+                      <Link to={`/inbound?edit=${encodeURIComponent(o.id)}`}>
+                        <Button type="button" size="sm" className="whitespace-nowrap">
+                          {o.status === 'draft' ? '编辑' : '修改'}
+                        </Button>
                       </Link>
                     )}
-                    {canWrite && o.status === 'on_the_way' && (
-                      <TableActionLink onClick={() => void handleWithdraw(o)}>
-                        {withdrawingId === o.id ? '撤回中…' : '撤回为草稿'}
-                      </TableActionLink>
+                    {!['draft', 'voided'].includes(o.status) && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="whitespace-nowrap"
+                        onClick={() => handleDownloadReceivingList(o)}
+                      >
+                        <Download className="h-3 w-3" />入库清单
+                      </Button>
                     )}
+                    {o.status !== 'voided' && INBOUND_DOWNLOAD_ITEMS.map(kind => (
+                      <Button
+                        key={kind}
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="whitespace-nowrap"
+                        onClick={() => void handleDownloadLabel(o, kind as InboundLabelKind)}
+                      >
+                        <Download className="h-3 w-3" />{kind}
+                      </Button>
+                    ))}
                     {canWrite && canVoidInboundOrder(o.status) && (
-                      <TableActionLink onClick={() => void handleVoidOrders([o])}>
-                        作废
-                      </TableActionLink>
+                      <Button
+                        type="button"
+                        variant="danger-outline"
+                        size="sm"
+                        className="whitespace-nowrap"
+                        disabled={voiding}
+                        onClick={() => void handleVoidOrders([o])}
+                      >
+                        {voiding ? '作废中…' : '作废'}
+                      </Button>
                     )}
                     {canWrite && canReorderInboundOrder(o.status) && (
-                      <TableActionLink onClick={() => setDetail(o)}>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="whitespace-nowrap"
+                        onClick={() => setDetail(o)}
+                      >
                         重新下单
-                      </TableActionLink>
+                      </Button>
                     )}
                   </div>
                 </td>

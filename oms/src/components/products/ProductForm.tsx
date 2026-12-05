@@ -14,7 +14,7 @@ import { uploadErpProductDraftImage } from '../../api/erp'
 import { useRole } from '../../auth/RoleContext'
 import { getCustomerCode, getCustomerIdForRole } from '../../data/dataScope'
 import { getCustomerSkuDisplay } from '../../data/skuCode'
-import { validateCustomerSku } from '../../data/skuCode'
+import { CUSTOMER_SKU_MAX_LENGTH, validateCustomerSku } from '../../data/skuCode'
 import { readFileAsDataUrl } from '../../data/fileUtils'
 import { notifySuccess } from '../../utils/userNotify'
 import { currentProductWriteScope } from '../../auth/productAccess'
@@ -229,8 +229,8 @@ function ProductEditorForm({ product, mode = 'create' }: ProductFormProps) {
 
       <FormSection num={1} title="产品信息">
         <FormGrid cols={3}>
-          <FormField label="产品 SKU" required hint={submittedProduct ? '商品提交后 SKU 已锁定；如需变更，请创建使用新编号的商品。' : '客户自定义编码，最多 11 位；与所有客户及 ERP SKU 全局不可重复'}>
-            <input value={sku} maxLength={11} disabled={submittedProduct} onChange={e => setSku(e.target.value)} placeholder="如 HX6" className={formInput()} />
+          <FormField label="产品 SKU" required hint={submittedProduct ? '商品提交后 SKU 已锁定；如需变更，请创建使用新编号的商品。' : `客户自定义编码，最多 ${CUSTOMER_SKU_MAX_LENGTH} 位，与所有客户及 ERP SKU 全局不可重复`}>
+            <input value={sku} maxLength={CUSTOMER_SKU_MAX_LENGTH} disabled={submittedProduct} onChange={e => setSku(e.target.value)} placeholder="如 HX6" className={formInput()} />
           </FormField>
           <FormField label="产品名称" required hint="中文/英文/数字/连字符/下划线，最多 150 字符">
             <input value={name} onChange={e => setName(e.target.value)} className={formInput()} />

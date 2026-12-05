@@ -204,6 +204,7 @@ export function requiredWritePermission(method: string, apiPath: string): string
   if (p === '/health' || p.startsWith('/erp/webhooks')) return null
   if (p === '/system-messages/read') return 'dashboard:read'
   if (/^\/erp\/customers\/[^/]+\/recharge\/?$/.test(p)) return 'billing:recharge'
+  if (p === '/recharge-applications') return 'billing:recharge'
   if (p === '/billing' || p.startsWith('/billing/pre-deduct')) return '__readonly_billing__'
   if (p.startsWith('/billing')) return '__unknown_write__'
   if (p.startsWith('/erp/catalog/negative-purchases')) return 'catalog:write'

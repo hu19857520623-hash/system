@@ -81,6 +81,7 @@ const ECOMMERCE_PERMISSIONS: OmsPortalPermission[] = [
   'returns:read',
   'returns:write',
   'billing:read',
+  'billing:recharge',
   'report:read',
 ]
 
@@ -99,6 +100,7 @@ const CATALOG_PERMISSIONS: OmsPortalPermission[] = [
   'inventory:read',
   'logistics:read',
   'billing:read',
+  'billing:recharge',
   'report:read',
 ]
 

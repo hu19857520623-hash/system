@@ -27,6 +27,7 @@ function fixture() {
     outboundPickAllocation: { updateMany: async ({ data }: any) => Object.assign(get().order.pickAllocations[0], data) },
     operationLog: {
       findFirst: async ({ where }: any) => get().operations.find((o: any) => o.module === where.module && o.action === where.action && (!where.operatorId || o.operatorId === where.operatorId) && (!where.targetId || o.targetId === where.targetId) && (!where.detail || o.detail.clientRequestId === where.detail.equals)) || null,
+      findMany: async ({ where }: any) => get().operations.filter((o: any) => o.module === where.module && o.action === where.action && (!where.targetType || o.targetType === where.targetType) && (!where.targetId?.in || where.targetId.in.includes(o.targetId))),
       create: async ({ data }: any) => { if (data.action === fail) throw new Error('末尾凭据失败');get().operations.push(data);return data },
     },
   })

@@ -94,6 +94,13 @@ export class OmsPurchaseService {
       if (!existing) throw new ConflictException('采购编号或费用编号发生冲突，本次已回滚，请核对原采购单后重试')
       same(existing);saved = { order: existing, idempotent: true }
     }
+    if (saved.idempotent) {
+      const archived = await this.prisma.operationLog.findFirst({
+        where: { module: 'pricing', action: 'catalog_purchase_archive', targetType: 'oms_catalog_order', targetId: saved.order.orderNo },
+        select: { id: true },
+      })
+      if (archived) throw new ConflictException('原申购单已归档，请勿重复提交')
+    }
     let syncPending = false
     try { await pushCatalogStockToOms(this.prisma, sku) } catch { syncPending = true }
     if (!await this.billing.pushCustomerBillingToOms(Number(initial.id))) syncPending = true

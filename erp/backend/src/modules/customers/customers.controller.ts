@@ -1,5 +1,5 @@
 import { RechargeRecordQueryDto } from './dto/recharge-record-query.dto'
-import { Body, Controller, Get, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common'
+import { Body, Controller, Get, GoneException, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common'
 import { CustomersService } from './customers.service'
 import { PaginationDto } from '../../common/dto/pagination.dto'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
@@ -98,8 +98,8 @@ export class CustomersController {
   /** OMS P2：客户自助充值 */
   @OmsBridge()
   @Post('oms/by-code/:customerCode/recharge')
-  omsRecharge(@Param('customerCode') customerCode: string, @Body() body: RechargeCustomerDto) {
-    return this.service.rechargeFromOms(customerCode, body)
+  omsRecharge() {
+    throw new GoneException('请在 OMS 账户充值上传凭证，等待财务审核')
   }
 
   /** OMS P2：充值记录 */

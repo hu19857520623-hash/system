@@ -210,6 +210,10 @@ function rowIndex(index: number) {
   return (page.value - 1) * pageSize.value + index + 1
 }
 
+function incomingQty(row: { inTransitQty?: number; pendingPutawayQty?: number }) {
+  return (Number(row.inTransitQty) || 0) + (Number(row.pendingPutawayQty) || 0)
+}
+
 function escapeCsv(val: unknown) {
   const s = String(val ?? '')
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
@@ -220,10 +224,10 @@ function exportRows(list = rows.value) {
     ElMessage.warning('没有可导出的数据')
     return
   }
-  const headers = ['SKU', '商品名', '来源', '品类', '客户代码', '客户名称', '总库存', '锁定', '在途']
+  const headers = ['SKU', '商品名', '来源', '品类', '客户代码', '客户名称', '总库存', '锁定', '在途', '退件数']
   const lines = list.map((r) => [
     r.sku, r.productName, isCatalogPoolCustomerCode(r.customerCode) ? '货盘' : 'OMS', r.category, r.customerCode,
-    r.customerName, r.availableQty ?? 0, r.lockedQty ?? 0, r.inTransitQty ?? 0,
+    r.customerName, r.availableQty ?? 0, r.lockedQty ?? 0, incomingQty(r), r.returnQty ?? 0,
   ])
   const bom = '\uFEFF'
   const content = bom + [headers.join(','), ...lines.map((l) => l.map(escapeCsv).join(','))].join('\n')
@@ -657,7 +661,7 @@ watch([page, pageSize], () => load())
 
         <el-table-column label="来源" min-width="112" align="center" show-overflow-tooltip>
           <template #default="{ row }">
-            <el-tag size="small" :type="row.dataSource === 'erp' ? 'primary' : 'warning'" class="source-tag">
+            <el-tag size="small" type="primary" class="source-tag">
               {{ isCatalogPoolCustomerCode(row.customerCode) ? '货盘' : 'OMS' }}
             </el-tag>
           </template>
@@ -679,7 +683,10 @@ watch([page, pageSize], () => load())
             <template #default="{ row }"><span class="qty-num">{{ row.lockedQty ?? row.pendingOutboundQty ?? 0 }}</span></template>
           </el-table-column>
           <el-table-column label="在途" min-width="64" align="right">
-            <template #default="{ row }"><span class="qty-num">{{ row.inTransitQty ?? 0 }}</span></template>
+            <template #default="{ row }"><span class="qty-num">{{ incomingQty(row) }}</span></template>
+          </el-table-column>
+          <el-table-column label="退件数" min-width="72" align="right">
+            <template #default="{ row }"><span class="qty-num">{{ row.returnQty ?? 0 }}</span></template>
           </el-table-column>
         </el-table-column>
 

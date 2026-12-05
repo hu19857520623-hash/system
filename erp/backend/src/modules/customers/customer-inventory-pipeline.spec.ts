@@ -10,6 +10,7 @@ describe('客户库存同步的在途和待上架数量', () => {
       }))) },
       product: { findMany: jest.fn().mockResolvedValue([{ id: 7n, sku: 'TKL9001-A', productName: '测试商品' }]) },
       inventory: { findMany: jest.fn().mockResolvedValue(stocked ? [{ productId: 7n, availableQty: 2, lockedQty: 0, totalQty: 2 }] : []) },
+      returnOrder: { findMany: jest.fn().mockResolvedValue([]) },
     }
     prisma.$transaction = jest.fn(fn => fn(prisma))
     const service = new CustomersService(prisma as any, null as any)
@@ -55,5 +56,24 @@ describe('客户库存同步的在途和待上架数量', () => {
       { stockSource: 'catalog', quantity: 4, warehouseAvailable: 2 },
       { stockSource: 'owned', warehouseAvailable: 0, warehouseLocked: 0, warehouseTotal: 0, inTransitQty: 40 },
     ])
+  })
+
+  it('退件上架后的自有 SKU 进入可用库存，货盘持有能对上实物 SKU 的可用量', async () => {
+    const { prisma, service } = fixture([], true)
+    prisma.returnOrder.findMany.mockResolvedValue([{ items: [{ sku: 'TKL9001-A' }] }])
+    prisma.product.findMany.mockResolvedValue([
+      { id: 7n, sku: 'TKL9001-A', productName: '自有', remark: '[OMS:TKL9001]' },
+      { id: 8n, sku: 'A', productName: '货盘', remark: null },
+    ])
+    prisma.inventory.findMany.mockResolvedValue([
+      { productId: 7n, availableQty: 3, lockedQty: 0, totalQty: 3 },
+      { productId: 8n, availableQty: 6, lockedQty: 1, totalQty: 7 },
+    ])
+    jest.mocked((service as any).listSkuInventory).mockResolvedValue([{ sku: 'TKL-A', quantity: 6, productName: '货盘' }])
+    const result = await service.inventoryViewForOms('TKL9001')
+    expect(result.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sku: 'TKL-A', stockSource: 'catalog', warehouseAvailable: 6, warehouseTotal: 7 }),
+      expect.objectContaining({ sku: 'TKL9001-A', stockSource: 'owned', warehouseAvailable: 3 }),
+    ]))
   })
 })

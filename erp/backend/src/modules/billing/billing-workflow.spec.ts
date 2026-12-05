@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { randomUUID } from 'crypto'
 import { billingCents, billingFilters, billingGenerationSnapshot, billingSettlementSnapshot, confirmBillingOrder, generateBillingOrders, createManualBillingCharge } from './billing-workflow.util'
+import { outboundBillingArchiveData } from './billing-outbound-archive.util'
 
 function fixture(mode: 'confirm' | 'generate' = 'confirm') {
   const created = new Date('2026-10-23T01:00:00Z')
@@ -43,6 +44,7 @@ function fixture(mode: 'confirm' | 'generate' = 'confirm') {
       update: async ({ where, data }: any) => Object.assign(get().bills.find((b: any) => b.id === where.id), data),
       create: async ({ data }: any) => { const bill = { id: BigInt(get().bills.length + 1), paidAmount: '0.00', ...data, items: data.items.create.map((i: any, index: number) => ({ id: BigInt(index + 1), ...i })) };get().bills.push(bill);return bill } },
     operationLog: { findFirst: async ({ where }: any) => [...get().operations].reverse().find((o: any) => o.module === where.module && (!where.action || (typeof where.action === 'string' ? o.action === where.action : where.action.in.includes(o.action))) && (!where.targetId || o.targetId === where.targetId) && (!where.operatorId || o.operatorId === where.operatorId) && (!where.detail || o.detail.clientRequestId === where.detail.equals)) || null,
+      findMany: async ({ where }: any) => get().operations.filter((o: any) => o.module === where.module && o.action === where.action && o.targetType === where.targetType && where.targetId.in.includes(o.targetId)),
       create: async ({ data }: any) => { if (fail) throw new Error('账务凭据末尾写入失败');const op = { id: BigInt(get().operations.length + 1), ...data };get().operations.push(op);return op } },
   })
   const prisma: any = db(() => state)
@@ -57,6 +59,27 @@ function fixture(mode: 'confirm' | 'generate' = 'confirm') {
 }
 
 describe('账单生成与仅扣未付费用', () => {
+  it.each([true, false])('删除发运原单后仍按原支付凭据核对账单（有凭据=%s）', async hasReceipt => {
+    const f = fixture()
+    if (!hasReceipt) f.state().receipts = []
+    const original = await f.preview()
+    const [order] = f.state().outbounds
+    f.state().operations.push(outboundBillingArchiveData({ ...order, createdAt: order.shippedAt }, 0))
+    f.state().outbounds = []
+    expect(await f.preview()).toEqual(original)
+    if (!hasReceipt) {
+      await expect(f.confirm()).rejects.toThrow('已付记录尚未完整核对')
+      expect(f.state().customer.balance).toBe('100.00')
+    }
+  })
+  it('归档单号被其他出库单复用时拒绝沿用旧单支付凭据', async () => {
+    const f = fixture()
+    const [order] = f.state().outbounds
+    f.state().operations.push(outboundBillingArchiveData({ ...order, createdAt: order.shippedAt }, 0))
+    f.state().outbounds = [{ ...order, id: 2n }]
+    await expect(f.preview()).rejects.toThrow('出库单号与账务归档冲突')
+    expect(f.state().customer.balance).toBe('100.00')
+  })
   it('货盘采购已在订单事务扣款时不重复扣，凭据不全也不猜测为未付', async () => {
     const f = fixture();Object.assign(f.state().charges[2], { source: 'oms', charge_type: 'catalog_purchase', biz_ref: 'BUY-1' })
     f.state().purchases = [{ orderNo: 'BUY-1', customerCode: 'TKL-TEST', status: 'confirmed', totalAmount: '10.00', balanceBefore: '100.00', balanceAfter: '90.00' }]

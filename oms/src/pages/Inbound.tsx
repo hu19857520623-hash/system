@@ -25,7 +25,6 @@ import {
   downloadInboundLineTemplate,
   parseInboundLines,
 } from '../data/importTemplates'
-import { ImportTemplateLegend } from '../components/ui/ImportTemplateLegend'
 import OutboundSkuPickerModal, { type OutboundSkuPickerConfirmRow, type OutboundSkuPickerLine } from '../components/outbound/OutboundSkuPickerModal'
 import type { DeliveryMethod, FileAttachment, InboundStatus, InboundType } from '../data/mockData'
 import { CUSTOMER_INBOUND_TYPES, sanitizeCustomerInboundType } from '../data/mockData'
@@ -443,7 +442,6 @@ export default function Inbound() {
             </div>
           }
         >
-          <ImportTemplateLegend columns={INBOUND_LINE_COLUMNS} />
           <p className="mb-3 text-xs text-text-muted">新增货品自动生成箱号。箱号从 1 连续编号，同箱多个 SKU 可使用相同箱号。</p>
           {lines.length > 0 && <div className="mb-3 flex justify-end"><Button variant="secondary" size="sm" onClick={() => setLines([])}>清除货品</Button></div>}
 

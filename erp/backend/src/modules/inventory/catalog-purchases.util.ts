@@ -19,6 +19,12 @@ export async function readCatalogPurchases(prisma: any,q: CatalogPurchaseQueryDt
   if(start && end && start>end) throw new BadRequestException('开始日期不能晚于结束日期')
   return prisma.$transaction(async (db:any)=>{
     const and:any[]=[], sku=q.sku?.trim(), code=q.customerCode?.trim(), customerKeyword=q.customerKeyword?.trim(), productKeyword=q.productKeyword?.trim()
+    const archived: { targetId: string }[] = await db.operationLog.findMany({
+      where: { module: 'pricing', action: 'catalog_purchase_archive', targetType: 'oms_catalog_order', targetId: { not: null } },
+      select: { targetId: true },
+      distinct: ['targetId'],
+    })
+    if (archived.length) and.push({ orderNo: { notIn: archived.map(row => row.targetId) } })
     if(sku)and.push({sku:{in:skuKeys(sku)}})
     for(const filter of [{value:code,exact:true},{value:customerKeyword,exact:false}]) {
       if(!filter.value)continue

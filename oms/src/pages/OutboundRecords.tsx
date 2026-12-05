@@ -147,7 +147,6 @@ export default function OutboundRecords() {
     <div className="page-shell">
       <PageHeader
         title="订单与出库"
-        desc="出库单、物流回传与签收单（POD）统一在此查看；运单号由海外仓发货后自动回传"
         action={
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" size="sm" disabled={syncing} onClick={() => void syncLogisticsFromErp()}>

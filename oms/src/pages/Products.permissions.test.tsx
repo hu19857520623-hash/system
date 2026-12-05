@@ -126,10 +126,27 @@ for (const role of ['ecommerce', 'catalog', 'hybrid'] as const) test(`${role}: �
   assert.ok(labels(recovery).includes('核对原请求回执')); assert.ok(!labels(recovery).includes('取消待核对请求'))
 })
 
-test('入库写入账号保留在途编辑、撤回及原请求重试', t => {
-  environment(t, ['inbound:read', 'inbound:write']); setInboundOrders([inbound]); t.after(() => setInboundOrders([])); pendingInbound()
+test('入库写入账号保留在途直接操作按钮、收货上架状态与原请求重试', t => {
+  environment(t, ['inbound:read', 'inbound:write'])
+  setInboundOrders([
+    inbound,
+    { ...inbound, id: 'inbound-shelved', inboundNo: 'RVTKL9001-SHELVED', status: 'shelved', receivedQty: 1 },
+  ])
+  t.after(() => setInboundOrders([]))
+  pendingInbound()
   const list = render(<InboundRecords />, '/inbound/records')
-  assert.ok(/href="\/inbound\?edit=/.test(list)); assert.ok(labels(list).includes('撤回为草稿'))
+  assert.ok(/href="\/inbound\?edit=/.test(list))
+  const listButtons = labels(list)
+  for (const label of ['撤回为草稿', '修改', '入库清单', '箱唛', 'SKU 标签', '作废']) {
+    assert.ok(listButtons.includes(label), `missing list button: ${label}`)
+  }
+  assert.ok(!listButtons.includes('打印标签'))
+  assert.ok(list.includes('收货上架'))
+  assert.ok(list.includes('入库流程：在途'))
+  assert.ok(list.includes('入库流程：收货上架'))
+  const shelvedTab = render(<InboundRecords />, '/inbound/records?tab=shelved')
+  assert.ok(shelvedTab.includes('选择 RVTKL9001-SHELVED'))
+  assert.ok(!shelvedTab.includes(`选择 ${inbound.inboundNo}`))
   const detail = render(<InboundDetailDrawer order={inbound} mode="page" onClose={() => {}} />)
   assert.ok(labels(detail).includes('修改')); assert.ok(labels(detail).includes('撤回为草稿'))
   assert.ok(labels(render(<InboundRecovery orders={[inbound]} />)).includes('重试原请求'))

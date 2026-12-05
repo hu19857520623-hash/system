@@ -15,6 +15,8 @@ import {
   warehouseFilterOptions, warehouseLabel,
 } from '../data/mockData'
 import { refreshInventoryFromErp, useInventoryItems } from '../data/inventoryStore'
+import { useReturnOrders } from '../data/entityStore'
+import { returnQtyForSku } from '../data/returnQty'
 import { useOutboundOrders } from '../data/outboundStore'
 import { loadSkuOutboundLogs, type SkuOutboundLogRow } from '../data/inventoryOutboundLogs'
 import { useDataScope } from '../auth/useDataScope'
@@ -51,7 +53,11 @@ const defaultFilters: InvFilters = {
 }
 
 const inventoryFilterKeys = Object.keys(defaultFilters) as (keyof InvFilters)[]
-const inventoryTabs = ['all', 'catalogHoldings', 'low', 'out', 'locked', 'pendingShelving']
+const inventoryTabs = ['all', 'catalogHoldings', 'low', 'out', 'locked']
+
+function incomingQty(item: { inTransit: number; pendingShelving: number }) {
+  return item.inTransit + item.pendingShelving
+}
 
 function getMeasuredVolume(sku: string) {
   const prod = findProductByCode(sku)
@@ -70,10 +76,10 @@ function getQtyByType(item: ReturnType<typeof useInventoryItems>[0], type: strin
   switch (type) {
     case 'available': return item.available
     case 'locked': return item.locked
-    case 'pendingShelving': return item.pendingShelving
+    case 'pendingShelving':
+    case 'inTransit': return incomingQty(item)
     case 'pendingOutbound': return item.pendingOutbound
     case 'defective': return item.defective
-    case 'inTransit': return item.inTransit
     case 'shipped': return item.shipped
     default: return item.available
   }
@@ -101,6 +107,7 @@ export default function InventoryPage() {
   const drawerScope = useRef('')
   drawerScope.current = JSON.stringify([scope, dataScope.bindingCustomerId])
   const allInventory = useInventoryItems()
+  const returnOrders = useReturnOrders()
   const allOutbound = useOutboundOrders()
   const scopedInventory = useMemo(() => dataScope.scope(allInventory), [dataScope, allInventory])
   const scopedOutbound = useMemo(() => dataScope.scopeOutbound(allOutbound), [dataScope, allOutbound])
@@ -235,7 +242,6 @@ export default function InventoryPage() {
     if (tab === 'low') list = list.filter(i => getInventoryStatus(i) === 'low')
     if (tab === 'out') list = list.filter(i => getInventoryStatus(i) === 'out')
     if (tab === 'locked') list = list.filter(i => i.locked > 0)
-    if (tab === 'pendingShelving') list = list.filter(i => i.pendingShelving > 0)
     return list
   }, [tab, applied, poolTab, scopedInventory])
 
@@ -254,7 +260,6 @@ export default function InventoryPage() {
     { id: 'low', label: '低库存', count: scopedInventory.filter(i => getInventoryStatus(i) === 'low').length },
     { id: 'out', label: '缺货', count: scopedInventory.filter(i => getInventoryStatus(i) === 'out').length },
     { id: 'locked', label: '有锁定', count: scopedInventory.filter(i => i.locked > 0).length },
-    { id: 'pendingShelving', label: '待上架', count: scopedInventory.filter(i => i.pendingShelving > 0).length },
   ]
 
   const setDraftField = <K extends keyof InvFilters>(key: K, value: InvFilters[K]) => {
@@ -265,10 +270,10 @@ export default function InventoryPage() {
     <div className="page-shell">
       <PageHeader
         title="库存查询"
-        desc={dataScope.isAdmin ? '全平台库存总览，可按客户筛选' : '自有库存看可用量；货盘申购后持有量显示在「货盘持有」列，可出库发货'}
+        desc={dataScope.isAdmin ? '全平台库存总览，可按客户筛选' : undefined}
         action={
           <>
-            <Button variant="secondary" size="sm" disabled={syncing || !!refreshError} onClick={() => exportInventoryCsv(filtered)}>
+            <Button variant="secondary" size="sm" disabled={syncing || !!refreshError} onClick={() => exportInventoryCsv(filtered.map(item => ({ ...item, returnQty: returnQtyForSku(returnOrders, item) })))}>
               <Download className="h-3.5 w-3.5" /> 导出
             </Button>
             <Button variant="secondary" size="sm" disabled={syncing} onClick={() => void syncFromErp()}>
@@ -320,7 +325,6 @@ export default function InventoryPage() {
               <Select label="数量类型" value={draft.qtyType} onChange={v => setDraftField('qtyType', v)} options={[
                 { value: 'available', label: '可用' },
                 { value: 'locked', label: '锁定' },
-                { value: 'pendingShelving', label: '待上架' },
                 { value: 'pendingOutbound', label: '待出库' },
                 { value: 'defective', label: '不良品' },
                 { value: 'inTransit', label: '在途' },
@@ -362,10 +366,10 @@ export default function InventoryPage() {
               <th className="whitespace-nowrap">库存来源</th>
               {showCatalogHoldColumn && <th className="whitespace-nowrap text-right">货盘持有</th>}
               <th className="whitespace-nowrap text-right">可用</th>
-              <th className="whitespace-nowrap text-right">待上架</th>
               <th className="whitespace-nowrap text-right">待出库</th>
               <th className="whitespace-nowrap text-right">锁定</th>
               <th className="whitespace-nowrap text-right">在途</th>
+              <th className="whitespace-nowrap text-right">退件数</th>
               <th className="whitespace-nowrap text-right">不良品</th>
               <th className="whitespace-nowrap text-right">已出库</th>
               <th className="whitespace-nowrap">状态</th>
@@ -376,6 +380,7 @@ export default function InventoryPage() {
             {filtered.map(item => {
               const st = getInventoryStatus(item)
               const measured = getMeasuredVolume(item.sku)
+              const returns = returnQtyForSku(returnOrders, item)
               return (
                 <tr key={item.id} className="table-row">
                   <td className="table-cell">
@@ -416,10 +421,10 @@ export default function InventoryPage() {
                       ? <span className="text-text-muted">—</span>
                       : item.available.toLocaleString()}
                   </td>
-                  <td className="table-cell text-right text-xs">{item.pendingShelving > 0 ? item.pendingShelving : '—'}</td>
                   <td className="table-cell text-right text-xs">{item.pendingOutbound > 0 ? item.pendingOutbound : '—'}</td>
                   <td className="table-cell text-right text-xs">{item.locked > 0 ? <span className="font-medium text-amber-600">{item.locked}</span> : '0'}</td>
-                  <td className="table-cell text-right text-xs text-text-secondary">{item.inTransit > 0 ? item.inTransit : '—'}</td>
+                  <td className="table-cell text-right text-xs text-text-secondary">{incomingQty(item) > 0 ? incomingQty(item) : '—'}</td>
+                  <td className="table-cell text-right text-xs">{returns > 0 ? returns : '—'}</td>
                   <td className="table-cell text-right text-xs">{item.defective > 0 ? <span className="text-red-600">{item.defective}</span> : '—'}</td>
                   <td className="table-cell text-right text-xs text-text-secondary">{item.shipped > 0 ? item.shipped : '—'}</td>
                   <td className="table-cell"><Badge status={st} label={statusLabels[st]} /></td>

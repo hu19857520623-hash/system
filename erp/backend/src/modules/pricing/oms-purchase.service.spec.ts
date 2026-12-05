@@ -24,6 +24,7 @@ function fixture() {
     inboundOrder:{findMany:async()=>get().receipts || [{inboundNo:'RECEIVED',status:'completed',sourceWarehouseCode:'CN',items:[{sku:'TKL-A',actualQty:10,qcStatus:'pass'},{sku:'TKL-B',actualQty:10,qcStatus:'pass'}]}]},
   })
   const prisma = db(() => state)
+  prisma.operationLog = { findFirst: jest.fn().mockResolvedValue(null) }
   prisma.$transaction = (work: any) => { const result = queue.then(async () => { const draft = structuredClone(state), tx = db(() => draft);tx._state = draft;const result = await work(tx);state = draft;return result });queue = result.then(() => undefined, () => undefined);return result }
   const billing: any = { createCharge: jest.fn(async (data: any, tx: any) => { if (fail === 'charge') throw Error('费用写入失败');const charge = { id: BigInt(tx._state.charges.length + 1), ...data, status: 'pending' };tx._state.charges.push(charge);return { id: Number(charge.id), chargeNo: 'CHG-'+charge.id } }), pushCustomerBillingToOms: jest.fn().mockResolvedValue(true) }
   const service = new OmsPurchaseService(prisma, billing), body = { orderNo: 'CAT-TEST-1', customerCode: 'TKL9001', sku: 'A', quantity: 1, unitPrice: 10 }
@@ -57,6 +58,15 @@ describe('货盘采购的事务、价格与原请求恢复', () => {
   it('同一原采购并发只增加一次持有与费用', async () => {
     const f = fixture();const results = await Promise.all([f.service.recordPurchase(f.body), f.service.recordPurchase(f.body)])
     expect(results.filter(r => r.idempotent)).toHaveLength(1);expect(f.state().customers[0].balance).toBe('40.00');expect(f.state().charges).toHaveLength(1);expect(f.state().holdings[0].quantity).toBe(1)
+  })
+  it('已归档的原单不能通过重试恢复业务记录或重复扣款', async () => {
+    const f=fixture()
+    await f.service.recordPurchase(f.body)
+    f.prisma.operationLog.findFirst.mockResolvedValue({ id: 1n })
+    const before=f.core()
+    await expect(f.service.recordPurchase(f.body)).rejects.toThrow('原申购单已归档')
+    expect(f.core()).toEqual(before)
+    expect(f.billing.pushCustomerBillingToOms).toHaveBeenCalledTimes(1)
   })
   it.each(['charge', 'history', 'receipt'])('%s末尾失败时整个采购回滚', async phase => {
     const f = fixture(), before = f.core();f.fail(phase);await expect(f.service.recordPurchase(f.body)).rejects.toThrow('失败');expect(f.core()).toEqual(before)

@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client'
 import { createHash } from 'node:crypto'
 import { comparableProductMetadata } from '../src/data/productSaveContract.js'
 import { validateImportedProduct } from '../src/data/productImportContract.js'
+import { validateCustomerSku } from '../src/data/skuCode.js'
 import { InventoryWriteError, inventoryProductsInput, saveInventoryProductsInTransaction } from './inventory-write.util.js'
 import { isCatalogPoolScope } from './customer-scope.util.js'
 
@@ -42,7 +43,9 @@ export async function saveProductWithReceipt(db: { $transaction: any }, id: unkn
       if (previous.productStatus === 'discarded' || comparableProductMetadata(previous) !== body.expected) throw new InventoryWriteError('商品资料已变化，旧保存不能覆盖新资料；请取消原保存请求后从列表重新打开', 409)
       if (previous.productStatus !== 'draft' && row.productStatus !== previous.productStatus) throw new InventoryWriteError('商品状态已变化，请返回列表核对后继续', 409)
     }
-    if (!row.name?.trim() || !row.customerSku?.trim() || row.customerSku.trim().length >= 12) throw new InventoryWriteError('请填写商品名称与少于12位的客户SKU')
+    if (!row.name?.trim()) throw new InventoryWriteError('请填写商品名称')
+    const skuError = typeof row.customerSku === 'string' ? validateCustomerSku(row.customerSku) : '请填写 SKU'
+    if (skuError) throw new InventoryWriteError(skuError)
     if (!previous || previous.productStatus === 'draft') {
       if (!['draft', 'available'].includes(row.productStatus)) throw new InventoryWriteError('请选择保存草稿或提交商品')
     }

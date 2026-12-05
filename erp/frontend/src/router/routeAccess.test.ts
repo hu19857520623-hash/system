@@ -80,8 +80,12 @@ describe('ERP路由与现有岗位菜单范围一致', () => {
     h.app.applyAuthUser({ id: 7, username: 'custom', realName: '验收', roleCode: 'viewer', permissions: ['cost.view'] })
     await h.router.push('/finance-books/purchase'); expect(h.router.currentRoute.value.name).toBe('FinanceBooks')
   })
-  it('旧充值链接转入账本充值明细并保留查询和锚点，仅充值查看权限也可访问', async () => {
+  it('旧充值链接转入账本充值明细并保留查询和锚点，仅充值查看权限也可访问，左侧财务显示独立收款审核菜单', async () => {
     const h=harness(account('viewer',['budget_credit.view']))
+    const financeGroup = h.app.visibleNav.find(g => g.label === '财务')
+    expect(financeGroup?.items.some(item => item.id === 'recharge_review' && item.name === '收款审核')).toBe(true)
+    await h.router.push('/recharge-review')
+    expect(h.router.currentRoute.value.name).toBe('RechargeReview')
     await h.router.push('/customer-recharge?customerId=256#history')
     expect(h.router.currentRoute.value.name).toBe('FinanceBooks')
     expect(h.router.currentRoute.value.params.tab).toBe('recharge')

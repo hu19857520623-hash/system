@@ -780,6 +780,16 @@ export type ErpRechargeItem = {
   createdAt: string
 }
 
+export function getRechargeBankAccounts() {
+  return erpRequest<unknown[]>('/recharge-applications/oms/banks')
+}
+
+export function rechargeApplications(customerCode: string, application?: unknown) {
+  return erpRequest<unknown>(`/recharge-applications/oms/${encodeURIComponent(customerCode)}`, application === undefined ? undefined : {
+    method: 'POST', body: JSON.stringify(application),
+  })
+}
+
 export type ErpAnnouncementItem = {
   id: number
   title: string

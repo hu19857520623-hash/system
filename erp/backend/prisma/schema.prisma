@@ -1184,6 +1184,34 @@ model CustomerRecharge {
   @@map("customer_recharge")
 }
 
+model CustomerRechargeApplication {
+  id                  BigInt   @id @default(autoincrement())
+  rechargeNo          String   @unique(map: "uk_recharge_application_no") @map("recharge_no") @db.VarChar(30)
+  customerId          BigInt   @map("customer_id")
+  amount              Decimal  @db.Decimal(14, 2)
+  paymentMethodId     String   @map("payment_method_id") @db.VarChar(50)
+  bankName            String   @map("bank_name") @db.VarChar(100)
+  accountName         String   @map("account_name") @db.VarChar(100)
+  accountNumber       String   @map("account_number") @db.VarChar(100)
+  bankReference       String   @map("bank_reference") @db.VarChar(100)
+  approvedReference   String?  @map("approved_reference") @db.VarChar(100)
+  approvedProofSha256 String?  @unique(map: "uk_recharge_application_proof") @map("approved_proof_sha256") @db.Char(64)
+  proofFilename       String   @map("proof_filename") @db.VarChar(150)
+  proofMime           String   @map("proof_mime") @db.VarChar(30)
+  proofSha256         String   @map("proof_sha256") @db.Char(64)
+  proofData           Bytes    @map("proof_data") @db.MediumBlob
+  status              String   @default("pending") @db.VarChar(20)
+  reviewNote          String?  @map("review_note") @db.VarChar(300)
+  reviewedBy          BigInt?  @map("reviewed_by")
+  reviewedAt          DateTime? @map("reviewed_at") @db.DateTime(3)
+  createdAt           DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  @@unique([accountNumber, approvedReference], map: "uk_recharge_application_bank_ref")
+  @@index([status, id], map: "idx_recharge_application_status")
+  @@index([customerId, id], map: "idx_recharge_application_customer")
+  @@map("customer_recharge_application")
+}
+
 // ───────────── 成本台账 ─────────────
 
 model CostLedger {

@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
 import { PrismaService } from '../../common/prisma/prisma.service'
+import { locationPath } from '../../common/location-path.util'
 import { OperationLogService } from '../operation-log/operation-log.service'
 
 const LOCATION_STATUSES = new Set(['available', 'disabled', 'locked'])
@@ -59,6 +60,7 @@ export class WarehouseLocationService {
       zoneCode: r.zone.zoneCode,
       zoneName: r.zone.zoneName,
       zoneType: r.zone.zoneType,
+      path: locationPath(r),
       skuCount: skuCounts.get(Number(r.id)) ?? 0,
       inventoryLineCount: r._count.inventoryItems,
     }))

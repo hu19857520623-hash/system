@@ -13,7 +13,7 @@ import { notifyOms } from '../../common/oms-notify.util'
 import { readableDisplayText } from '../../common/display-text.util'
 import { buildInboundPipelineQtyMap, INBOUND_PIPELINE_STATUSES } from '../../common/inbound-pipeline.util'
 import { resolveCustomerIdentity } from '../../common/inventory-row-mapper.util'
-import { CATALOG_CUSTOMER_CODE } from '../../common/catalog-customer.util'
+import { CATALOG_CUSTOMER_CODE, catalogBaseSkuFromInternal, catalogSkuLookupKeys, isCatalogInternalSku } from '../../common/catalog-customer.util'
 import {
   buildOmsOnlyListItem,
   enrichErpWithOms,
@@ -175,7 +175,7 @@ export class CustomersService {
   }
 
   private async inventoryViewSnapshot(tx: Prisma.TransactionClient, customer: { id: number; customerCode: string; customerName: string }, warehouseCode: string) {
-    const [holdings, inboundOrders, registeredOwned] = await Promise.all([
+    const [holdings, inboundOrders, registeredOwned, returnRows] = await Promise.all([
       this.listSkuInventory(BigInt(customer.id), tx),
       tx.inboundOrder.findMany({
         where: {
@@ -190,20 +190,26 @@ export class CustomersService {
         },
       }),
       tx.$queryRaw<{ sku: string }[]>`SELECT p.internalSku AS sku FROM oms_product p JOIN oms_customeraccount a ON a.id=p.customerId WHERE a.code=${customer.customerCode} AND p.inCatalog=0`,
+      tx.returnOrder.findMany({
+        where: { customerId: BigInt(customer.id), omsCustomerCode: customer.customerCode },
+        select: { items: { select: { sku: true } } },
+      }),
     ])
     const inboundItems = inboundOrders.flatMap(order => order.items)
     const pipeline = buildInboundPipelineQtyMap(inboundOrders)
-    const catalogSkus = holdings.map((holding) => holding.sku)
+    const catalogSkus = [...new Set(holdings.flatMap(holding => catalogSkuLookupKeys(holding.sku)))]
+    const returnSkus = [...new Set(returnRows.flatMap(order => order.items.map(item => item.sku)).filter(sku => sku && !isCatalogInternalSku(sku)))]
     const ownedProductIdValues = [...new Set(inboundItems.map(item => item.productId.toString()))]
     const ownedProductIds = ownedProductIdValues.map(BigInt)
     const ownedSkus = new Set(registeredOwned.map(product => product.sku))
-    const products = catalogSkus.length || ownedProductIds.length || ownedSkus.size
+    const products = catalogSkus.length || ownedProductIds.length || ownedSkus.size || returnSkus.length
       ? await tx.product.findMany({
         where: {
           OR: [
             ...(catalogSkus.length ? [{ sku: { in: catalogSkus } }] : []),
             ...(ownedProductIds.length ? [{ id: { in: ownedProductIds } }] : []),
             ...(ownedSkus.size ? [{ sku: { in: [...ownedSkus] } }] : []),
+            ...(returnSkus.length ? [{ sku: { in: returnSkus } }] : []),
           ],
         },
       })
@@ -220,7 +226,7 @@ export class CustomersService {
     )
 
     const catalogItems = holdings.map((holding) => {
-      const product = productBySku.get(holding.sku)
+      const product = productBySku.get(holding.sku) || productBySku.get(catalogBaseSkuFromInternal(holding.sku))
       const inventory = product
         ? inventoryByProductId.get(Number(product.id))
         : undefined
@@ -238,8 +244,9 @@ export class CustomersService {
     // products, including return-only stock without a first ASN. Catalog holdings
     // remain separate; not-yet-stocked submitted goods keep their pipeline counts.
     const ownedProductIdSet = new Set(ownedProductIdValues)
+    const returnSkuSet = new Set(returnSkus)
     const ownedItems = products
-      .filter(product => ownedProductIdSet.has(product.id.toString()) || ownedSkus.has(product.sku))
+      .filter(product => ownedProductIdSet.has(product.id.toString()) || ownedSkus.has(product.sku) || returnSkuSet.has(product.sku))
       .map((product) => {
         const owner = resolveCustomerIdentity({
           sku: product.sku,

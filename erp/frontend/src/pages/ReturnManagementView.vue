@@ -10,7 +10,7 @@ import { displaySku, displaySkuText, formatSku } from '@erp/shared/sku-display'
 import { ref, computed, watch, onScopeDispose } from 'vue'
 import { ElMessage } from 'element-plus'
 import { erpConfirm } from '@/utils/messageBox'
-import { returnsApi, operationLogApi, triggerBrowserDownload } from '@/api/client.js'
+import { returnsApi, locationApi, operationLogApi, triggerBrowserDownload } from '@/api/client.js'
 import { useReturnList } from '@/composables/useReturnList.ts'
 import { useAppStore } from '@/stores/app'
 import ListPagination from '@/components/ListPagination.vue'
@@ -107,7 +107,30 @@ watch(returnActionScope, () => {
 }, { flush: 'sync' })
 onScopeDispose(() => processRead.invalidate())
 const processStockRows = ref<{ sku: string; name: string; remaining: number; qty: string; locationCode: string }[]>([])
+const putawayLocations = ref<any[]>([])
+const putawayLocationError = ref('')
 const processNeedsStock = computed(() => ['restock', 'relabel'].includes(processResultForm.value))
+function skuPutawayChoice(row: any) {
+  return ['restock', 'relabel'].includes(row?.customerProcessChoice)
+}
+function locationLabel(loc: any) {
+  const path = String(loc?.path || '').trim()
+  return path && path !== loc.locationCode ? `${loc.locationCode} · ${path}` : loc.locationCode
+}
+function locationPathOf(code: string) {
+  const loc = putawayLocations.value.find(item => String(item.locationCode || '').toUpperCase() === String(code || '').trim().toUpperCase())
+  return String(loc?.path || '')
+}
+async function loadPutawayLocations() {
+  putawayLocationError.value = ''
+  try {
+    const rows = await locationApi.list({ warehouseCode: 'WMS-JHB-01', status: 'available' })
+    putawayLocations.value = Array.isArray(rows) ? rows : (rows?.items || [])
+  } catch (error: any) {
+    putawayLocations.value = []
+    putawayLocationError.value = userFacingError(error, undefined, '库位列表读取失败，请稍后重试')
+  }
+}
 
 const detailVisible = ref(false)
 const detailRow = ref<any>(null)
@@ -832,6 +855,7 @@ async function refreshProcessTarget() {
     processTarget.value = result
     processResultForm.value = processTarget.value.customerProcessChoice || processTarget.value.processResult || processTarget.value.requestedProcess || 'restock'
     prepareProcessStockRows(processTarget.value)
+    if (processNeedsStock.value) await loadPutawayLocations()
     processUncertain.value = false
     processFeedback.value = processTarget.value.status === 'completed' ? '该退件已处理完成，可关闭并返回列表查看结果。' : ''
   } catch (error: any) {
@@ -851,7 +875,8 @@ function applyProcessResult(result: any) {
     ElMessage.success(processNeedsStock.value ? `退件返库完成，累计入库 ${result.restockedQty} 件` : '处理完成')
     processDialog.value = false
   } else {
-    processFeedback.value = `本次上架已保存，累计入库 ${result.restockedQty} 件，剩余 ${result.remainingRestockQty} 件；请继续填写实际库位和数量。`
+    const placed = (result.putawayLines || []).map((line: any) => `${line.sku} ${line.locationCode}${line.path ? `（${line.path}）` : ''}`).join('，')
+    processFeedback.value = `本次上架已保存，累计入库 ${result.restockedQty} 件，剩余 ${result.remainingRestockQty} 件${placed ? `。已上架路径：${placed}` : ''}；请继续填写实际库位和数量。`
     prepareProcessStockRows(result)
   }
 }
@@ -1191,6 +1216,7 @@ void _removeExtraFeeLine
               <span>已返库: {{ row.status === 'completed' && !row.restockedQty ? '历史数据待核对' : row.restockedQty }}</span>
               <span>待返库: {{ row.status === 'completed' && !row.restockedQty ? '待核对' : row.remainingRestockQty }}</span>
             </template>
+            <div v-for="line in row.putawayLines || []" :key="`${line.sku}-${line.locationCode}`">上架 {{ displaySku(line) }} · {{ line.qty }} · {{ line.path || line.locationCode }}</div>
           </div>
           <span v-if="!row.items?.length" class="muted">—</span>
         </template>
@@ -1266,13 +1292,13 @@ void _removeExtraFeeLine
               type="button"
               class="op-link success"
               @click="openProcess(row)"
-            >继续仓库作业</button>
+            >{{ skuPutawayChoice(row) ? 'SKU上架' : '继续仓库作业' }}</button>
             <button
               v-if="['arrived', 'processing'].includes(row.status) && app.hasPerm('return.process')"
               type="button"
               class="op-link success"
               @click="openProcess(row)"
-            >完成处理</button>
+            >{{ skuPutawayChoice(row) ? 'SKU上架' : '完成处理' }}</button>
             <template v-if="row.attachments?.length">
               <button
                 v-for="att in row.attachments"
@@ -1763,7 +1789,7 @@ void _removeExtraFeeLine
       </template>
     </el-dialog>
 
-    <el-dialog v-model="processDialog" title="退件处理" width="760px" :close-on-click-modal="!processSubmitting" :close-on-press-escape="!processSubmitting" :show-close="!processSubmitting">
+    <el-dialog v-model="processDialog" :title="processNeedsStock ? 'SKU上架' : '退件处理'" width="860px" :close-on-click-modal="!processSubmitting" :close-on-press-escape="!processSubmitting" :show-close="!processSubmitting">
       <p v-if="processFeedback" role="alert" class="mb-3 text-sm text-amber-700">{{ processFeedback }}</p>
       <el-form label-width="90px" :disabled="processSubmitting || processLoading || processUncertain">
         <el-form-item label="退件单号">
@@ -1777,14 +1803,23 @@ void _removeExtraFeeLine
         <template v-if="processNeedsStock">
           <el-form-item label="实际返库仓">JHB 海外仓</el-form-item>
           <p class="mb-3 text-sm">实收 {{ processTarget?.receivedQty ?? '—' }} 件，已返库 {{ processTarget?.restockedQty ?? 0 }} 件，剩余 {{ processTarget?.remainingRestockQty ?? '—' }} 件。仅填写本次实际上架的数量；未上架部分可稍后继续。</p>
+          <p v-if="putawayLocationError" class="mb-3 text-sm text-amber-700">{{ putawayLocationError }}</p>
           <el-table :data="processStockRows" border>
             <el-table-column prop="sku" label="仓库 SKU" min-width="150" />
             <el-table-column prop="remaining" label="明细剩余" width="90" />
             <el-table-column label="本次上架数量" width="145">
               <template #default="{ row }"><el-input v-model="row.qty" type="number" min="0" :max="row.remaining" :aria-label="`${row.sku} 本次上架数量`" /></template>
             </el-table-column>
-            <el-table-column label="实际库位" min-width="150">
-              <template #default="{ row }"><el-input v-model="row.locationCode" placeholder="填写实际库位" :aria-label="`${row.sku} 实际库位`" /></template>
+            <el-table-column label="实际库位" min-width="220">
+              <template #default="{ row }">
+                <el-select v-if="putawayLocations.length" v-model="row.locationCode" filterable placeholder="选择库位" style="width: 100%" :aria-label="`${row.sku} 实际库位`">
+                  <el-option v-for="loc in putawayLocations" :key="loc.id || loc.locationCode" :label="locationLabel(loc)" :value="loc.locationCode" />
+                </el-select>
+                <el-input v-else v-model="row.locationCode" placeholder="填写实际库位" :aria-label="`${row.sku} 实际库位`" />
+              </template>
+            </el-table-column>
+            <el-table-column label="路径" min-width="120">
+              <template #default="{ row }">{{ locationPathOf(row.locationCode) || '—' }}</template>
             </el-table-column>
           </el-table>
         </template>

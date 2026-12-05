@@ -10,9 +10,17 @@ export const defaultInboundFilters: InboundFilters = {
   inboundNo: '', inboundNoMode: 'fuzzy', referenceNo: '', referenceNoMode: 'fuzzy', sku: '', skuMode: 'fuzzy',
   trackingNo: '', warehouse: 'all', inboundType: 'all', dateFrom: '', dateTo: '',
 }
-const tabs = new Set(['all', 'draft', 'on_the_way', 'receiving', 'completed', 'shelved', 'exception', 'voided'])
+const tabs = new Set(['all', 'draft', 'on_the_way', 'shelved', 'exception', 'voided'])
+const legacyTabAlias: Record<string, string> = {
+  submitted: 'on_the_way',
+  receiving: 'shelved',
+  partial: 'shelved',
+  completed: 'shelved',
+  receiving_shelved: 'shelved',
+}
 export function readInboundListLocation(params: URLSearchParams) {
-  const raw = params.get('tab') === 'submitted' ? 'on_the_way' : params.get('tab') || 'all'
+  const param = params.get('tab') || 'all'
+  const raw = legacyTabAlias[param] || param
   const filters = { ...defaultInboundFilters }
   for (const key of Object.keys(filters) as (keyof InboundFilters)[]) {
     const value = params.get(key)

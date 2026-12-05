@@ -3,6 +3,7 @@ import type { InventoryTx } from '../../common/inventory/inventory-mutation.type
 import type { InventoryMutationService } from '../../common/inventory/inventory-mutation.service'
 import { parseOmsCustomerCodeFromRemark } from '../../common/oms-sync-meta.util'
 import { catalogSkuLookupKeys, isCatalogInternalSku } from '../../common/catalog-customer.util'
+import { locationPath } from '../../common/location-path.util'
 import type { Product, WarehouseLocation } from '@prisma/client'
 
 export type ReturnStockLine = { sku: string; qty: number; locationCode: string }
@@ -80,11 +81,16 @@ export async function restockReturnToLocations(tx: InventoryTx, row: ReturnForSt
       catalogSkus.add(sku)
     } else if (owner !== code) throw new BadRequestException(`${sku} 不属于该退件客户，请核对商品编码`)
   }
-  const resolved: (ReturnStockLine & { location: WarehouseLocation; product: Product })[] = []
+  const resolved: (ReturnStockLine & { location: WarehouseLocation; product: Product; path: string })[] = []
   for (const line of normalized) {
-    const location = await tx.warehouseLocation.findFirst({ where: { warehouseCode, locationCode: line.locationCode, status: 'available' } })
-    if (!location) throw new BadRequestException(`库位 ${line.locationCode} 不可用或不属于所选返库仓库`)
-    resolved.push({ ...line, location, product: productBySku.get(line.sku)! })
+    const location = await tx.warehouseLocation.findFirst({
+      where: { warehouseCode, locationCode: line.locationCode, status: 'available' },
+      include: { zone: { select: { status: true, warehouseCode: true } } },
+    })
+    if (!location || location.zone?.status !== 1 || location.zone.warehouseCode !== warehouseCode) {
+      throw new BadRequestException(`库位 ${line.locationCode} 不可用或不属于所选返库仓库`)
+    }
+    resolved.push({ ...line, locationCode: location.locationCode, location, product: productBySku.get(line.sku)!, path: locationPath(location) })
   }
   // Serialize against other return/inventory writers, including creation of a missing warehouse balance.
   for (const product of [...products].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
@@ -106,5 +112,13 @@ export async function restockReturnToLocations(tx: InventoryTx, row: ReturnForSt
       update: { quantity: { increment: line.qty } },
     })
   }
-  return { batchQty, stockLines: normalized, restockedQty: before.restockedQty + batchQty, remainingRestockQty: before.remainingRestockQty - batchQty }
+  const availableByProduct = new Map<string, number>()
+  for (const product of [...productBySku.values()]) {
+    const after = await tx.inventory.findUnique({ where: { productId_warehouseCode: { productId: product.id, warehouseCode } }, select: { availableQty: true } })
+    availableByProduct.set(String(product.id), Number(after?.availableQty ?? 0))
+  }
+  return { batchQty, stockLines: resolved.map(line => ({
+    sku: line.sku, qty: line.qty, locationCode: line.locationCode, path: line.path,
+    availableQty: availableByProduct.get(String(line.product.id)) ?? 0,
+  })), restockedQty: before.restockedQty + batchQty, remainingRestockQty: before.remainingRestockQty - batchQty }
 }

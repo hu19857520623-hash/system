@@ -543,6 +543,12 @@ export const operationLogApi = {
 
 // ── 客户 ──
 
+export const rechargeApplicationApi = {
+  list: (params) => api.get('/recharge-applications', params),
+  proof: (no) => downloadRequest(`/recharge-applications/${encodeURIComponent(no)}/proof`),
+  review: (no, data) => api.post(`/recharge-applications/${encodeURIComponent(no)}/review`, data),
+}
+
 export const customerApi = {
   rechargeRecords: (params) => api.get('/customers/recharges', params),
   list: (params) => api.get('/customers', params),

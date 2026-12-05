@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { randomUUID } from 'crypto'
 import { OutboundBillingService } from './outbound-billing.service'
 import { billingPaidChargeIds } from '../billing/billing-workflow.util'
+import { outboundBillingArchiveData } from '../billing/billing-outbound-archive.util'
 
 function fixture() {
   let state: any = {
@@ -22,9 +23,11 @@ function fixture() {
       return []
     },
     customer: { findUnique: async () => get().customer, update: jest.fn(async ({ data }: any) => { get().customer.balance = (Number(get().customer.balance) + Number(data.balance.increment)).toFixed(2); return get().customer }) },
-    outboundOrder: { findUnique: async () => get().order, findMany: async () => [get().order] },
+    outboundOrder: { findUnique: async () => get().order, findMany: async () => get().order ? [get().order] : [] },
     billingOrder: { findMany: async () => [] },
     operationLog: {
+      findMany: async ({ where }: any) => get().operations.filter((o: any) => o.module === where.module && o.action === where.action && o.targetType === where.targetType &&
+        (where.targetId ? where.targetId.in.includes(o.targetId) : o.detail.outboundId === where.detail.equals)),
       findFirst: async ({ where }: any) => [...get().operations].reverse().find((o: any) => o.module === where.module && o.action === where.action && (!where.targetId || o.targetId === where.targetId)
         && (!where.detail || o.detail?.clientRequestId === where.detail.equals)) || null,
       create: async ({ data }: any) => { get().operations.push(data); return data },
@@ -43,6 +46,17 @@ function fixture() {
 const valid = () => ({ clientRequestId: randomUUID(), reason: '已与原发运扣款流水核对一致', confirmedTotal: 10 })
 
 describe('财务核对补记历史发运支付凭据', () => {
+  it('出库原单归档后仍能补记原支付凭据，且不改变余额或费用', async () => {
+    const { service, prisma, state } = fixture()
+    const order = state().order
+    state().operations.push(outboundBillingArchiveData({ ...order, createdAt: order.shippedAt }, 0))
+    state().order = null
+    expect([...(await billingPaidChargeIds(prisma, state().customer, state().charges))]).toEqual([])
+    await expect(service.verifyHistoricShipPayment(1, valid(), 7)).resolves.toMatchObject({ verified: true, balanceDelta: 0 })
+    expect([...(await billingPaidChargeIds(prisma, state().customer, state().charges))]).toEqual(['1', '2'])
+    expect(state().customer.balance).toBe('20.00')
+    expect(state().charges.map((c: any) => c.amount)).toEqual(['3.00', '7.00'])
+  })
   it('补记只写凭据：余额不动、费用不动，逐笔分配可供账务识别为已付', async () => {
     const { service, prisma, state } = fixture()
     const result = await service.verifyHistoricShipPayment(1, valid(), 7)

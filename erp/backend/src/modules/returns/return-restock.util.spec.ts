@@ -12,8 +12,8 @@ function setup() {
     customer: { findUnique: jest.fn().mockResolvedValue({ customerCode: 'TKL9001', status: 1 }) },
     customerSkuInventory: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn() },
     omsCatalogOrder: { findFirst: jest.fn().mockResolvedValue(null) },
-    warehouseLocation: { findFirst: jest.fn().mockResolvedValue({ id: 42n, locationCode: 'A-01' }) },
-    inventory: { findUnique: jest.fn().mockResolvedValue({ avgCostRmb: 8 }) },
+    warehouseLocation: { findFirst: jest.fn().mockResolvedValue({ id: 42n, locationCode: 'A-01', aisle: 'A', rack: '01', bin: '01', zone: { status: 1, warehouseCode: 'WMS-JHB-01' } }) },
+    inventory: { findUnique: jest.fn().mockResolvedValue({ avgCostRmb: 8, availableQty: 9 }) },
     $queryRaw: jest.fn().mockResolvedValue([]),
   }
   const mutation = { addLocationStock: jest.fn().mockResolvedValue(undefined) }
@@ -38,7 +38,7 @@ describe('return restock actual locations and quantities', () => {
     expect(mutation.addLocationStock).not.toHaveBeenCalled()
   })
   it('adds a partial return to a location and warehouse together while preserving remaining work', async () => {
-    const { run, mutation } = setup();expect(await run()).toMatchObject({ batchQty: 1, restockedQty: 1, remainingRestockQty: 1 })
+    const { run, mutation } = setup();expect(await run()).toMatchObject({ batchQty: 1, restockedQty: 1, remainingRestockQty: 1, stockLines: [{ sku: 'TKL9001-A', qty: 1, locationCode: 'A-01', path: 'A-01-01', availableQty: 9 }] })
     expect(mutation.addLocationStock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ productId: 681n, qty: 1, locationId: 42n, batchNo: 'RETURN-2', unitCostRmb: 8 }), expect.objectContaining({ changeType: 'return_restock', referenceNo: row.returnNo, operatorId: 7 }))
   })
   it('continuing after a previous batch restores only the received remaining quantity', async () => {
@@ -56,7 +56,7 @@ describe('return restock actual locations and quantities', () => {
     await expect(run({ ...row, receivedQty: 3, items: [{ sku: 'TKL9001-A', quantity: 1 }, { sku: 'TKL9001-B', quantity: 2 }] }, { ...body, stockLines: [{ ...body.stockLines[0], qty: 2 }] })).rejects.toThrow('累计上架数量超出退件明细')
   })
   it('validates all locations before any line is applied', async () => {
-    const { tx, run, mutation } = setup();tx.warehouseLocation.findFirst.mockResolvedValueOnce({ id: 42n, locationCode: 'A-01' }).mockResolvedValueOnce(null)
+    const { tx, run, mutation } = setup();tx.warehouseLocation.findFirst.mockResolvedValueOnce({ id: 42n, locationCode: 'A-01', zone: { status: 1, warehouseCode: 'WMS-JHB-01' } }).mockResolvedValueOnce(null)
     await expect(run(row, { ...body, stockLines: [body.stockLines[0], { ...body.stockLines[0], locationCode: 'INVALID' }] })).rejects.toThrow('库位 INVALID 不可用')
     expect(mutation.addLocationStock).not.toHaveBeenCalled()
   })

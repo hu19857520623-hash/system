@@ -80,7 +80,8 @@ import {
   createErpOutbound,
   cancelErpOutbound,
   uploadErpOmsProductImage,
-  createErpRecharge,
+  getRechargeBankAccounts,
+  rechargeApplications,
   createErpReturn,
   cancelErpReturn as cancelErpReturnApi,
   decideErpReturn as decideErpReturnApi,
@@ -1281,33 +1282,23 @@ app.get('/api/erp/customers/:customerCode/bills', async (req, res) => {
 })
 
 /** P2：充值 */
-app.post('/api/erp/customers/:customerCode/recharge', async (req, res) => {
-  try {
-    const body = req.body as {
-      amount?: number
-      paymentMethod?: string
-      paymentMethodId?: string
-      paymentMethodTitle?: string
-      remark?: string
-      rechargeNo?: string
-    }
-    if (typeof body.amount !== 'number' || !/^\d+(\.\d{1,2})?$/.test(String(body.amount)) || body.amount <= 0 || typeof body.rechargeNo !== 'string' || !/^[A-Za-z0-9_-]{1,30}$/.test(body.rechargeNo)) {
-      return res.status(400).json({ error: '请核对充值金额（最多两位小数）和原充值单号' })
-    }
-    const result = await createErpRecharge(req.params.customerCode, {
-      amount: body.amount,
-      paymentMethod: body.paymentMethod || body.paymentMethodId || 'bank',
-      paymentMethodTitle: body.paymentMethodTitle,
-      remark: body.remark,
-      rechargeNo: body.rechargeNo,
-    })
-    // ERP owns the atomic receipt and webhook mirror. Never overwrite its latest
-    // balance here with a response that may predate another purchase or debit.
+app.post('/api/erp/customers/:customerCode/recharge', (_req, res) => {
+  res.status(410).json({ error: '请在 OMS 账户充值上传凭证，等待财务审核' })
+})
 
-    res.json(result)
-  } catch (e) {
-    sendErpError(res, e)
-  }
+app.get('/api/recharge-applications/banks', async (req: AuthenticatedRequest, res) => {
+  if (!req.auth || !canReadData(req.auth, 'recharges')) return res.status(403).json({ error: '没有充值查看权限' })
+  try { res.json(await getRechargeBankAccounts()) } catch (e) { sendErpError(res, e) }
+})
+
+app.get('/api/recharge-applications', async (req: AuthenticatedRequest, res) => {
+  if (!req.auth?.customerCode || !canReadData(req.auth, 'recharges')) return res.status(403).json({ error: '请使用客户账号查看充值申请' })
+  try { res.json(await rechargeApplications(req.auth.customerCode)) } catch (e) { sendErpError(res, e) }
+})
+
+app.post('/api/recharge-applications', async (req: AuthenticatedRequest, res) => {
+  if (!req.auth?.customerCode || req.auth.impersonatedBy || req.auth.role === 'sys_admin') return res.status(403).json({ error: '请使用原客户账号提交充值申请' })
+  try { res.status(201).json(await rechargeApplications(req.auth.customerCode, req.body || {})) } catch (e) { sendErpError(res, e) }
 })
 
 app.get('/api/erp/customers/:customerCode/recharges', async (req, res) => {

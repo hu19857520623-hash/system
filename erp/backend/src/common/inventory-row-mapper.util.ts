@@ -190,6 +190,7 @@ export type ErpWarehouseRowInput = {
   total?: number
   inTransit: number
   pendingPutaway: number
+  returnQty?: number
   fallbackSupplierCode?: string | null
   fallbackSupplierName?: string | null
   customerNameByCode?: ReadonlyMap<string, string>
@@ -241,6 +242,7 @@ export function buildErpWarehouseInventoryRow(input: ErpWarehouseRowInput) {
     referenceNo: input.referenceNo || '',
     inboundNo: input.inboundNo || '',
     putawayQty: input.putawayQty ?? 0,
+    returnQty: input.returnQty ?? 0,
     finalPrice: input.finalPrice ?? null,
     dataSource: 'erp' as const,
     dataSourceLabel: inventoryDataSourceLabel('erp'),

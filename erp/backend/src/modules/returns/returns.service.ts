@@ -35,7 +35,8 @@ import { buildMeasurePhaseFeeLines, buildFeePreviewContext, defaultMeasureFeeRul
 import { ReturnsChargeService } from './returns-charge.service'
 import { InventoryMutationService } from '../../common/inventory/inventory-mutation.service'
 import { restockReturnToLocations, returnProcessFingerprint, returnRestockProgress, type ReturnProcessInput } from './return-restock.util'
-import { isCatalogInternalSku } from '../../common/catalog-customer.util'
+import { catalogSkuLookupKeys, isCatalogInternalSku } from '../../common/catalog-customer.util'
+import { locationPath } from '../../common/location-path.util'
 
 function round2Amount(n: number) {
   return Math.round(n * 100) / 100
@@ -1397,12 +1398,21 @@ export class ReturnsService {
     return this.enrichRow(updated)
   }
 
-  private async withRestockProgress<T extends { returnNo: string; receivedQty: number | null; items: { sku: string; quantity: number }[] }>(rows: T[]) {
+  private async withRestockProgress<T extends { id?: number | bigint; returnNo: string; receivedQty: number | null; items: { sku: string; quantity: number }[] }>(rows: T[]) {
     if (!rows.length) return []
     const logs = await this.prisma.inventoryLog.findMany({ where: { changeType: 'return_restock', referenceNo: { in: rows.map(row => row.returnNo) } }, select: { referenceNo: true, sku: true, changeQty: true } })
+    const places = await this.prisma.inventoryLocation.findMany({
+      where: { batchNo: { in: rows.map(row => `RETURN-${row.id}`) }, qty: { gt: 0 } },
+      select: { batchNo: true, sku: true, qty: true, locationCode: true, location: { select: { locationCode: true, aisle: true, rack: true, level: true, bin: true } } },
+    })
     return rows.map(row => {
       const progress = returnRestockProgress(row, logs)
-      return { ...row, ...progress, items: row.items.map(item => ({ ...item, restockedQty: progress.restockedBySku[item.sku] || 0 })) }
+      const batch = `RETURN-${row.id}`
+      const putawayLines = places.filter(place => place.batchNo === batch).map(place => {
+        const matches = row.items.filter(item => item.sku === place.sku || (isCatalogInternalSku(item.sku) && catalogSkuLookupKeys(item.sku).includes(place.sku)))
+        return { sku: matches.length === 1 ? matches[0].sku : place.sku, qty: place.qty, locationCode: place.locationCode, path: locationPath(place.location || { locationCode: place.locationCode }) }
+      })
+      return { ...row, ...progress, putawayLines, items: row.items.map(item => ({ ...item, restockedQty: progress.restockedBySku[item.sku] || 0 })) }
     })
   }
 

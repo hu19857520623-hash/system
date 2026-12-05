@@ -210,7 +210,7 @@ export default function Layout() {
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
     const init: Record<string, boolean> = {}
     for (const g of accordionNav) {
-      init[g.id] = groupContainsPath(g, pathname)
+      init[g.id] = groupContainsPath(g, pathname) || g.id === 'billing'
     }
     return init
   })
@@ -350,12 +350,19 @@ export default function Layout() {
           })}
         </nav>
 
-        {(admin || can('billing:read')) && <div className="border-t border-border-light p-3">
+        {(admin || can('billing:read') || can('billing:recharge')) && <div className="border-t border-border-light p-3">
           <div className="rounded-lg bg-surface-muted/80 px-3 py-2.5">
             {roleLabel === '系统管理员' ? (
               <p className="text-[11px] text-text-muted">管理 {accounts.length} 个客户账号</p>
             ) : (
-              <p className="text-xs font-semibold text-primary-700">{formatCurrency(creditBalance)}{readWarning && <span className="ml-1 text-[10px] text-amber-700">缓存余额，请刷新核对</span>}</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-primary-700">{formatCurrency(creditBalance)}{readWarning && <span className="ml-1 text-[10px] text-amber-700">缓存余额，请刷新核对</span>}</p>
+                {canAccessRoute('/billing/recharge') && (
+                  <Link to="/billing/recharge" className="shrink-0 rounded bg-primary-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-primary-700">
+                    充值
+                  </Link>
+                )}
+              </div>
             )}
           </div>
         </div>}

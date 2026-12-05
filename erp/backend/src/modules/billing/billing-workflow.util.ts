@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client'
 import { createHash, randomUUID } from 'crypto'
 import type { PrismaService } from '../../common/prisma/prisma.service'
 import { BILLING_CHARGE_TYPE_LABELS } from './billing.constants'
+import { archivedBillingOutbounds, isShippedForBilling } from './billing-outbound-archive.util'
 
 const ACTIONS = ['billing_generate', 'billing_confirm', 'billing_manual_charge']
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i
@@ -111,7 +112,9 @@ async function outboundPaidAmounts(db: any, customer: any, charges: any[]) {
   const refs: string[] = [...new Set(charges.filter(c => ['erp', 'wms'].includes(c.source) && c.biz_ref).map(c => String(c.biz_ref)))]
   const result = new Map<string, { amount: number; reason: string; blocked?: string }>()
   if (!refs.length) return result
-  const outbounds = await db.outboundOrder.findMany({ where: { customerId: customer.id, outboundNo: { in: refs } } })
+  const live = await db.outboundOrder.findMany({ where: { customerId: customer.id, outboundNo: { in: refs } } })
+  const archived = await archivedBillingOutbounds(db, customer.id, refs, live)
+  const outbounds = [...live, ...archived]
   for (const order of outbounds) {
     const related = charges.filter(c => c.biz_ref === order.outboundNo && ['erp', 'wms'].includes(c.source))
     const receipt = await db.operationLog.findFirst({ where: { module: 'billing', action: 'outbound_payment', targetId: order.outboundNo }, orderBy: { id: 'desc' } })
@@ -124,7 +127,7 @@ async function outboundPaidAmounts(db: any, customer: any, charges: any[]) {
       }
       continue
     }
-    if (!order.shippedAt || !['shipped', 'delivered', 'partial_delivered', 'delivery_failed', 'exception'].includes(order.status)) {
+    if (!isShippedForBilling(order)) {
       for (const charge of related) result.set(String(charge.id), { amount: 0, reason: '', blocked: '出库尚未完成最终费用结算，请先核对发运或退款结果' })
       continue
     }

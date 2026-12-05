@@ -22,6 +22,7 @@ function serviceWith(rows: any[]) {
     customer: { findMany: jest.fn().mockResolvedValue([{ id: 7n, customerCode: 'TKL0007', customerName: '隔离客户' }]) },
     outboundOrderItem: { findMany: jest.fn().mockResolvedValue([]) },
     omsCatalogOrder: { findMany: jest.fn().mockResolvedValue([]) },
+    returnOrder: { findMany: jest.fn().mockResolvedValue([]) },
   }
   const service = new InventoryService(prisma as any, {} as any, {} as any)
   jest.spyOn(service as any, 'loadInboundReceivedMeta').mockResolvedValue({
@@ -55,15 +56,21 @@ describe('inventory reads past 5000 rows', () => {
     }))
     const { service, prisma } = serviceWith(holdings(1))
     const client = Object.assign(prisma, {
-      product: { findMany: jest.fn().mockResolvedValue([catalog, customer]) },
+      product: { findMany: jest.fn(async ({ where }) => {
+        const ids = where.id?.in || where.AND?.[0]?.id?.in
+        return [catalog, customer].filter(product => !ids || ids.includes(product.id))
+      }) },
       productPricing: { findMany: jest.fn().mockResolvedValue([]) },
-      inventory: { findMany: jest.fn().mockResolvedValue(stock) },
+      inventory: { findMany: jest.fn(async ({ where }) => stock.filter(row => !where.productId?.in || where.productId.in.includes(row.productId))) },
       $queryRawUnsafe: jest.fn().mockResolvedValue([
         { id: 'owned', sku: customer.sku, customerCode: 'TKL0007', stockSource: 'own', warehouse: 'jhb1' },
         { id: 'borrowed', sku: 'TKL-TK-LEGACY', customerCode: 'TKL0007', stockSource: 'catalog', warehouse: 'jhb1' },
       ]),
     })
     prisma.warehouse.findMany.mockResolvedValue([warehouse])
+    jest.spyOn(service as any, 'loadInboundReceivedMeta').mockResolvedValue({
+      productIds: [catalog.id], productIdSet: new Set([catalog.id]), bySkuWh: new Map(),
+    })
     jest.spyOn(service as any, 'loadPipelineQtyMap').mockResolvedValue(new Map())
 
     const catalogResult = await service.query({ dataSource: 'erp', includeSourceCounts: 'true' })
@@ -73,6 +80,7 @@ describe('inventory reads past 5000 rows', () => {
       sourceCounts: { all: 2, erp: 1, oms: 1 },
     })
     expect(customerResult.items).toMatchObject([{ sku: customer.sku, customerCode: 'TKL0007', customerSku: 'OWN', dataSource: 'erp' }])
+    expect(customerResult.summary.available).toBe(3)
     expect(client.$queryRawUnsafe.mock.calls[0][0]).toContain("i.stockSource <> 'catalog'")
     expect(prisma.customerSkuInventory.findMany).not.toHaveBeenCalled()
   })

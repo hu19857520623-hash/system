@@ -1,14 +1,16 @@
-import type { Product } from './mockData'
+type SkuIdentity = { internalSku: string; customerSku?: string | null }
 
 /** 平台货盘客户编码 / OMS 账号 ID */
 export const CATALOG_CUSTOMER_CODE = 'TKL'
 export const CATALOG_CUSTOMER_ID = 'tkl'
 
-/** 客户在 OMS 中填写的 SKU：最多 11 个字符，且不能只由空白组成。 */
+export const CUSTOMER_SKU_MAX_LENGTH = 15
+
+/** 客户在 OMS 中填写的 SKU 不能为空。 */
 export function validateCustomerSku(value: string): string | null {
   const sku = value.trim()
   if (!sku) return '请填写 SKU'
-  if (sku.length >= 12) return '客户 SKU 须少于 12 位'
+  if (sku.length > CUSTOMER_SKU_MAX_LENGTH) return `客户 SKU 最多 ${CUSTOMER_SKU_MAX_LENGTH} 位`
   return null
 }
 
@@ -54,7 +56,7 @@ export function buildInternalSku(
 
 /** OMS 客户端展示用 SKU（隐藏客户代码前缀） */
 export function getCustomerSkuDisplay(
-  product: Pick<Product, 'customerSku' | 'internalSku'>,
+  product: SkuIdentity,
   customerCode?: string,
 ): string {
   if (product.customerSku?.trim()) return product.customerSku.trim()
@@ -68,7 +70,7 @@ export function getCustomerSkuDisplay(
 
 /** Shipping note seller SKU → customer product (customerSku or `{code}-{sku}`). */
 export function productMatchesSellerSku(
-  product: Pick<Product, 'customerSku' | 'internalSku'>,
+  product: SkuIdentity,
   sellerSku: string,
   customerCode?: string,
 ): boolean {
@@ -82,7 +84,7 @@ export function productMatchesSellerSku(
 }
 
 export function listInternalSkusForCustomer(
-  products: Product[],
+  products: Array<{ internalSku: string; customerId?: string | null }>,
   customerId?: string,
 ): string[] {
   return products
@@ -91,11 +93,11 @@ export function listInternalSkusForCustomer(
 }
 
 /** 启动/导入时为旧数据补全 customerSku 与带客户代码前缀的 internalSku */
-export function normalizeProductsWithSkuPrefix(
-  products: Product[],
+export function normalizeProductsWithSkuPrefix<T extends SkuIdentity & { id: string; customerId?: string | null; inCatalog?: boolean }>(
+  products: T[],
   customerCodeById: Map<string, string>,
   defaultCustomerCode = 'TKL0001',
-): Product[] {
+): T[] {
   const existing: string[] = []
   return products.map(p => {
     const mappedCode = p.customerId ? customerCodeById.get(p.customerId) : undefined

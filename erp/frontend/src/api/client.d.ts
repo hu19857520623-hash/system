@@ -170,6 +170,7 @@ export const costApi: ApiGroup
 export const syncApi: ApiGroup
 export const operationLogApi: ApiGroup
 export const customerApi: CustomerApi
+export const rechargeApplicationApi: ApiGroup
 export const billingApi: ApiGroup
 export const freightBillApi: ApiGroup
 export const mingruiApi: ApiGroup

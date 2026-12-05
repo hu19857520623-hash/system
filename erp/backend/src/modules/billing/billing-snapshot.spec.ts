@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { billingSourceSnapshot } from './billing-snapshot.util'
 import { BillingService } from './billing.service'
+import { outboundBillingArchiveData } from './billing-outbound-archive.util'
 function fixture() {
   const customer = { id: 1n, customerCode: 'TKL9001', customerName: '隔离账务', balance: '100.00' }
   const charge = (id: number, amount: string, source: string, ref: string | null, bill: bigint | null, day = '2026-10-23') => ({ id: BigInt(id), customer_id: 1n, charge_no: `CHG-${id}`, amount, source, biz_ref: ref, billing_id: bill, charge_date: day, status: 'confirmed', charge_type: 'handling' })
@@ -37,6 +38,19 @@ describe('权威账务只读快照及统一统计范围', () => {
     const f=fixture();f.charges.push({...f.charges[0],id:900n,amount:'20.00',biz_ref:'DO-4'})
     f.orders.push({...f.orders[0],id:4n,outboundNo:'DO-4',remark:''})
     expect(await billingSourceSnapshot(f.db,f.customer,new Date('2026-10-23'))).toMatchObject({pendingTotal:3.5,reviewAmount:20})
+  })
+  it('账务归档保留已付、待核对、预扣历史和结算差额', async () => {
+    const f = fixture()
+    f.charges.push({ ...f.charges[0], id: 900n, amount: '20.00', biz_ref: 'DO-4' })
+    f.orders.push({ ...f.orders[0], id: 4n, outboundNo: 'DO-4', remark: '' })
+    const now = new Date('2026-10-23')
+    const original = await billingSourceSnapshot(f.db, f.customer, now)
+    const archived = [outboundBillingArchiveData({ ...f.orders[0], shippedAt: f.orders[0].shippedAt! }, 4000),
+      outboundBillingArchiveData({ ...f.orders[3], shippedAt: f.orders[3].shippedAt! }, 0)]
+    f.db.operationLog.findMany = async ({ where }: any) => archived.filter(row => row.action === where.action && where.targetId.in.includes(row.targetId))
+    f.orders.splice(3, 1)
+    f.orders.splice(0, 1)
+    expect(await billingSourceSnapshot(f.db, f.customer, now)).toEqual(original)
   })
   it('正式读取同一客户余额、全量账单及费用，读取接口不修复或写缓存', async () => {
     const f=fixture(), service=new BillingService(f.db)

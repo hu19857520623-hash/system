@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client'
 import { PrismaService } from '../../common/prisma/prisma.service'
 import { BillingService } from '../billing/billing.service'
 import { billingCents, billingPaidChargeIds } from '../billing/billing-workflow.util'
+import { archivedBillingOutboundById, isShippedForBilling } from '../billing/billing-outbound-archive.util'
 import { OUTBOUND_SHIP_BASE, PACK_UNIT_FEE, PICKING_UNIT_FEE, RELABEL_UNIT_FEE } from './outbound.policy'
 import { parseOmsOutboundActualFees, parseOmsOutboundPreDeduct } from '../../common/oms-sync-meta.util'
 
@@ -101,9 +102,10 @@ export class OutboundBillingService {
     if (!Number.isSafeInteger(operator) || operator <= 0) throw new BadRequestException('请重新登录后核对支付凭据')
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM outbound_order WHERE id = ${BigInt(orderId)} FOR UPDATE`
-      const order = await tx.outboundOrder.findUnique({ where: { id: BigInt(orderId) }, include: { items: true } })
+      const order = await tx.outboundOrder.findUnique({ where: { id: BigInt(orderId) } }) ??
+        await archivedBillingOutboundById(tx, BigInt(orderId))
       if (!order) throw new BadRequestException('出库单不存在，请返回列表重新选择')
-      if (!order.shippedAt || !['shipped', 'delivered', 'partial_delivered', 'delivery_failed', 'exception'].includes(order.status)) {
+      if (!isShippedForBilling(order)) {
         throw new BadRequestException('出库尚未完成发运，暂不能补记历史支付凭据；请先核对发运结果')
       }
       if (!order.customerId) throw new BadRequestException('该出库单没有客户费用，无需核对支付凭据')

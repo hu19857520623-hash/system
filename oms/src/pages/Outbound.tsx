@@ -1300,7 +1300,11 @@ export default function Outbound() {
         <div>
           <p className="text-[11px] font-medium tracking-wide text-primary-600">出库单 · 预约发货</p>
           <h1 className="text-2xl font-semibold tracking-tight text-text-primary">{isDetail ? '出库单详情' : '预约发货'}</h1>
-          <p className="mt-1 text-sm text-text-secondary">{isDetail ? `${editOrder?.outboundNo} · ${editOrder?.status === 'locked' ? '待拣货' : statusLabels[editOrder?.status || ''] || editOrder?.status}` : '参考易仓出库单模板填写，提交后锁定库存并由海外仓执行出库'}</p>
+          {isDetail && (
+            <p className="mt-1 text-sm text-text-secondary">
+              {`${editOrder?.outboundNo} · ${editOrder?.status === 'locked' ? '待拣货' : statusLabels[editOrder?.status || ''] || editOrder?.status}`}
+            </p>
+          )}
         </div>
         <Link to="/outbound/records" className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-3 py-2 text-xs font-medium text-text-secondary hover:bg-surface-muted">
           <ListOrdered className="h-3.5 w-3.5" /> 查看出库记录
