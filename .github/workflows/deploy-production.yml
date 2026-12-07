@@ -357,36 +357,27 @@ jobs:
           cd /opt/system/erp
           docker compose up -d --no-deps erp-api erp-web </dev/null
 
-          echo '=== Build store-monitor (skip when unchanged) ==='
+          echo '=== Ensure store-monitor image (reuse existing unless forced) ==='
           cd /opt/system/store-monitor
-          monitor_hash="$(
-            find Dockerfile package.json package-lock.json server web -type f 2>/dev/null \
-              | LC_ALL=C sort \
-              | xargs sha256sum \
-              | sha256sum \
-              | awk '{print $1}'
-          )"
-          current_monitor_hash="$(
-            docker image inspect --format '{{ index .Config.Labels "com.takealot.source-hash" }}' takealot/store-monitor:production 2>/dev/null || true
-          )"
-          if [ "$current_monitor_hash" = "$monitor_hash" ]; then
-            echo "store-monitor unchanged (${monitor_hash:0:12}); skipping docker build."
+          monitor_rebuilt=false
+          if [ "${FORCE_REBUILD_MONITOR:-false}" != "true" ] \
+            && docker image inspect takealot/store-monitor:production >/dev/null 2>&1; then
+            echo 'Reusing existing takealot/store-monitor:production image (set FORCE_REBUILD_MONITOR=true to rebuild).'
           else
-            echo "Building store-monitor (${monitor_hash:0:12})..."
-            timeout 300 docker build \
+            echo 'Building takealot/store-monitor:production...'
+            timeout 600 docker build \
               --build-arg "APK_MIRROR=${APK_MIRROR:-https://mirrors.cloud.tencent.com/alpine}" \
               --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmmirror.com}" \
-              --label "com.takealot.source-hash=${monitor_hash}" \
               -t takealot/store-monitor:production . </dev/null \
-            || timeout 300 docker build \
+            || timeout 600 docker build \
               --build-arg "APK_MIRROR=https://mirrors.aliyun.com/alpine" \
               --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmmirror.com}" \
-              --label "com.takealot.source-hash=${monitor_hash}" \
               -t takealot/store-monitor:production . </dev/null
+            monitor_rebuilt=true
           fi
 
           cd /opt/system/erp
-          if [ "$current_monitor_hash" != "$monitor_hash" ] \
+          if [ "$monitor_rebuilt" = "true" ] \
             || [ "$(docker inspect --format '{{.State.Running}}' takealot-monitor 2>/dev/null || true)" != "true" ]; then
             docker rm -f takealot-monitor >/dev/null 2>&1 || true
             docker run -d \
@@ -397,7 +388,7 @@ jobs:
               -e PORT=3456 \
               takealot/store-monitor:production >/dev/null
           else
-            echo 'takealot-monitor already running with current image.'
+            echo 'takealot-monitor already running with existing image.'
           fi
 
           # Replace the legacy entrypoint name and start TLS + renewal from the

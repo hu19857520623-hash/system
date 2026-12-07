@@ -5,7 +5,8 @@ ARG DOCKER_REGISTRY=docker.io/library/
 FROM ${DOCKER_REGISTRY}node:22-alpine AS runner
 ARG APK_MIRROR=https://mirrors.cloud.tencent.com/alpine
 ARG NPM_REGISTRY=https://registry.npmmirror.com
-RUN sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${APK_MIRROR}#g" /etc/apk/repositories \
+RUN sed -i -E "s#https?://dl-cdn\.alpinelinux\.org/alpine#${APK_MIRROR}#g" /etc/apk/repositories \
+    && cat /etc/apk/repositories \
     && apk add --no-cache \
       ca-certificates \
       chromium \
