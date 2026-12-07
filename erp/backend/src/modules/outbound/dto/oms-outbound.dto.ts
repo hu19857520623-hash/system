@@ -161,6 +161,12 @@ export class CreateOmsOutboundDto {
   takealotBookingRef?: string
 
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  parcelCount?: number
+
+  @IsOptional()
   @IsString()
   remark?: string
 

@@ -2251,6 +2251,7 @@ app.post('/api/erp/outbound', async (req, res) => {
       sellerStoreName?: string
       takealotSellerId?: string
       takealotBookingRef?: string
+      parcelCount?: number
       remark?: string
       stockSource?: 'catalog' | 'owned'
       destType?: string
@@ -2337,6 +2338,7 @@ app.post('/api/erp/outbound', async (req, res) => {
       sellerStoreName: body.sellerStoreName,
       takealotSellerId: body.takealotSellerId,
       takealotBookingRef: body.takealotBookingRef,
+      parcelCount: body.parcelCount,
       remark: body.remark,
       stockSource: body.stockSource,
       destType: body.destType,

@@ -167,6 +167,8 @@ export default function Outbound() {
   const [sellerStoreName, setSellerStoreName] = useState('')
   const [takealotSellerId, setTakealotSellerId] = useState('')
   const [takealotBookingRef, setTakealotBookingRef] = useState('')
+  const [tfsParcelCount, setTfsParcelCount] = useState<number | undefined>()
+  const [recoveredTfsMeta, setRecoveredTfsMeta] = useState<{ courierReference?: string; parcelCount?: number } | null>(null)
   const [shipmentDueDate, setShipmentDueDate] = useState('')
   const [scheduledDeliveryDate, setScheduledDeliveryDate] = useState('')
   const [takealotParseHint, setTakealotParseHint] = useState('')
@@ -302,6 +304,7 @@ export default function Outbound() {
     setSellerStoreName(editOrder.sellerStoreName || '')
     setTakealotSellerId(editOrder.takealotSellerId || '')
     setTakealotBookingRef(editOrder.takealotBookingRef || '')
+    setTfsParcelCount(editOrder.parcelCount)
     setShipmentDueDate(editOrder.shipmentDueDate || '')
     setScheduledDeliveryDate(editOrder.scheduledDeliveryDate || '')
     setRemark(editOrder.remark || '')
@@ -341,6 +344,7 @@ export default function Outbound() {
     if (isDetail || hasTakealotDocuments) return
     setTakealotParseHint('')
     setTakealotParsedDoc(null)
+    setTfsParcelCount(undefined)
     setTakealotLabelResults({})
     setDismissedTakealotSkus(new Set())
     draftSavedSkusRef.current = null
@@ -432,6 +436,8 @@ export default function Outbound() {
     setSellerStoreName('')
     setTakealotSellerId('')
     setTakealotBookingRef('')
+    setTfsParcelCount(undefined)
+    setRecoveredTfsMeta(null)
     setShipmentDueDate('')
     setScheduledDeliveryDate('')
     setTakealotParseHint('')
@@ -479,8 +485,11 @@ export default function Outbound() {
     else if (mode === 'replace') setSellerStoreName('')
     if (doc.sellerId) setTakealotSellerId(doc.sellerId)
     else if (mode === 'replace') setTakealotSellerId('')
-    if (doc.bookingRef) setTakealotBookingRef(doc.bookingRef)
+    const refCode = doc.bookingRef || doc.courierReference
+    if (refCode) setTakealotBookingRef(refCode)
     else if (mode === 'replace') setTakealotBookingRef('')
+    if (doc.parcelCount) setTfsParcelCount(doc.parcelCount)
+    else if (mode === 'replace') setTfsParcelCount(undefined)
     if (doc.shipmentDate) setShipmentDueDate(doc.shipmentDate)
     else if (mode === 'replace') setShipmentDueDate('')
     if (isTfs || doc.courierReference) {
@@ -541,6 +550,47 @@ export default function Outbound() {
     // Restoring once per draft avoids overwriting subsequent edits or reuploads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editOrder?.id, hasTakealotDocuments])
+
+  useEffect(() => {
+    setRecoveredTfsMeta(null)
+    if (!isDetail || !isTfs || !editOrder) return
+    if (editOrder.takealotBookingRef && editOrder.parcelCount) return
+    const tfsAtt = (editOrder.attachments || []).find(att =>
+      att.labelRole !== 'unitCrop'
+      && (
+        att.fileType === TAKEALOT_ATTACHMENT_KINDS.appointment
+        || att.kind === TAKEALOT_ATTACHMENT_KINDS.appointment
+        || /courier|stickers/i.test(att.fileName)
+      ),
+    )
+    if (!tfsAtt) return
+    const fromName = parseTakealotFilename(tfsAtt.fileName)
+    if (fromName.courierReference) {
+      setRecoveredTfsMeta({ courierReference: fromName.courierReference })
+    }
+    if (!tfsAtt.url) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const response = await fetch(tfsAtt.url)
+        if (!response.ok || cancelled) return
+        const blob = await response.blob()
+        if (cancelled) return
+        const file = new File([blob], tfsAtt.fileName, { type: blob.type })
+        const text = /\.pdf$/i.test(file.name) ? await extractPdfTextFromFile(file) : await file.text()
+        if (cancelled || !text.trim()) return
+        const parsed = parseTakealotDocumentText(text, 'TFS 面单')
+        const courierReference = parsed.courierReference || fromName.courierReference
+        const parcelCount = parsed.parcelCount
+        if (courierReference || parcelCount) {
+          setRecoveredTfsMeta({ courierReference, parcelCount })
+        }
+      } catch {
+        // Keep filename fallback or persisted values if attachment binary cannot be read.
+      }
+    })()
+    return () => { cancelled = true }
+  }, [isDetail, isTfs, editOrder?.id, editOrder?.takealotBookingRef, editOrder?.parcelCount, editOrder?.attachments])
 
   const takealotValidationRows = useMemo<TakealotValidationRow[]>(() => {
     if (!takealotParsedDoc) return []
@@ -1272,7 +1322,8 @@ export default function Outbound() {
       sellerStoreName: sellerStoreName.trim() || undefined,
       takealotDestWarehouse,
       takealotSellerId: takealotSellerId.trim() || undefined,
-      takealotBookingRef: takealotBookingRef.trim() || undefined,
+      takealotBookingRef: (takealotBookingRef.trim() || takealotParsedDoc?.courierReference || '').trim() || undefined,
+      parcelCount: tfsParcelCount ?? takealotParsedDoc?.parcelCount ?? undefined,
       shipmentDueDate: shipmentDueDate || undefined,
       takealotLabelValidation: hasTakealotDocuments ? {
         expectedQty: expectedTotal,
@@ -1820,10 +1871,18 @@ export default function Outbound() {
             {isTfs && (
               <>
                 <FormField label="TFS 快递参考号" hint="从快递面单 Reference 自动识别">
-                  <input className={formInput()} value={takealotParsedDoc?.courierReference || ''} readOnly />
+                  <input
+                    className={formInput()}
+                    value={takealotParsedDoc?.courierReference || takealotBookingRef || recoveredTfsMeta?.courierReference || ''}
+                    readOnly
+                  />
                 </FormField>
                 <FormField label="包裹数" hint="从面单 Parcels 识别，与货品件数分别统计">
-                  <input className={formInput()} value={takealotParsedDoc?.parcelCount || ''} readOnly />
+                  <input
+                    className={formInput()}
+                    value={takealotParsedDoc?.parcelCount ?? tfsParcelCount ?? recoveredTfsMeta?.parcelCount ?? ''}
+                    readOnly
+                  />
                 </FormField>
               </>
             )}

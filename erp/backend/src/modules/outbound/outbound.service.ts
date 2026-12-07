@@ -2360,6 +2360,7 @@ export class OutboundService {
       sellerStoreName: order.sellerStoreName,
       takealotSellerId: order.takealotSellerId,
       takealotBookingRef: order.takealotBookingRef,
+      parcelCount: meta.parcelCount ? Number(meta.parcelCount) : null,
       recipient: parseRecipient(order.recipientJson),
       shipmentDueDate: formatWorkDate(order.shipmentDueDate),
       remark: stripOmsSystemTags(order.remark),
@@ -2470,6 +2471,7 @@ export class OutboundService {
         source: data.source?.trim(),
         orderNo: data.orderNo?.trim(),
         destRegion: preDeduct?.destRegion,
+        parcelCount: data.parcelCount ? String(data.parcelCount) : undefined,
       },
       preDeduct,
     })

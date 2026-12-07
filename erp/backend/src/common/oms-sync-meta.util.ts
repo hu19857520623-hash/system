@@ -14,6 +14,7 @@ export type OmsOutboundMeta = {
   source?: string
   orderNo?: string
   destRegion?: string
+  parcelCount?: string
 }
 
 export type OmsOutboundPreDeductLine = {

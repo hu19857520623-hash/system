@@ -266,6 +266,8 @@ export function parseTakealotFilename(fileName: string): Partial<TakealotParsedD
 
   const booking = fileName.match(/^(TAL[A-Z0-9]+)\.pdf$/i)
   if (booking) out.bookingRef = booking[1].toUpperCase()
+  const tfsSticker = fileName.match(/(?:^|_)stickers_\d+_([A-Z0-9-]+)(?:\s*\(\d+\))?\.pdf$/i)
+  if (tfsSticker) out.courierReference = tfsSticker[1].toUpperCase()
 
   return out
 }

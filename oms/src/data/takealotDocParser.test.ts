@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { parseTakealotDocumentModel } from './takealotShipmentPdf.ts'
 import type { TakealotPdfTextModel } from './takealotPdfText.ts'
-import { detectTakealotDocKind, mergeTakealotParsed, parseTakealotDocumentText, takealotIdentityConflicts, takealotLabelPresenceIssues, takealotMissingFields } from './takealotDocParser.ts'
+import { detectTakealotDocKind, mergeTakealotParsed, parseTakealotDocumentText, parseTakealotFilename, takealotIdentityConflicts, takealotLabelPresenceIssues, takealotMissingFields } from './takealotDocParser.ts'
 
 test('booking confirmation uses delivered units rather than collected units', () => {
   const parsed = parseTakealotDocumentText(`
@@ -132,4 +132,15 @@ test('three-page TFS courier label supplies delivery fields without fake shipmen
   assert.deepEqual(takealotIdentityConflicts([shipping, parsed]), [])
   const wrongPo = parseTakealotDocumentText(tfsCourierText.replace(/190035967/g, '190035968'), kind)
   assert.ok(takealotIdentityConflicts([shipping, wrongPo]).some(issue => issue.includes('PO 单号')))
+})
+
+test('TFS courier sticker filename extracts courierReference for detail fallback', () => {
+  assert.equal(
+    parseTakealotFilename('takealot_courier_service_Stickers_25_GZ7LKM.pdf').courierReference,
+    'GZ7LKM',
+  )
+  assert.equal(
+    parseTakealotFilename('Stickers_25_GLJJTT(2).pdf').courierReference,
+    'GLJJTT',
+  )
 })

@@ -393,6 +393,7 @@ export type ErpOutboundOrder = {
   sellerStoreName: string | null
   takealotSellerId: string | null
   takealotBookingRef: string | null
+  parcelCount?: number | null
   shipmentDueDate: string | null
   trackingNo: string | null
   carrier: string | null
@@ -646,6 +647,7 @@ export function createErpOutbound(body: {
   sellerStoreName?: string
   takealotSellerId?: string
   takealotBookingRef?: string
+  parcelCount?: number
   remark?: string
   stockSource?: 'catalog' | 'owned'
   destType?: string

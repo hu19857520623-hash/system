@@ -206,6 +206,52 @@ describe('OutboundService cropped label storage', () => {
     ])
   })
 
+  it('persists TFS courier reference and parcelCount across createFromOms and mapOutboundForOms', async () => {
+    const { service, prisma } = buildService()
+    prisma.product = {
+      findUnique: jest.fn().mockResolvedValue({ id: 11n, sku: 'SKU-A', productName: '商品A' }),
+    }
+    prisma.$queryRaw = jest.fn().mockResolvedValue([])
+    prisma.$transaction = jest.fn(async (work: any) => work(prisma))
+    prisma.customer.findUnique.mockResolvedValue({ id: 1n, customerCode: 'CUST-1', customerName: '客户1', status: 1, balance: 1000 })
+    let storedRow: any = null
+    prisma.outboundOrder.findUnique
+      .mockResolvedValueOnce(null)
+      .mockImplementation(async () => storedRow)
+    const createSpy = jest.spyOn(service, 'create').mockImplementation(async (dto: any) => {
+      storedRow = {
+        id: 100n,
+        outboundNo: dto.outboundNo,
+        status: 'pending',
+        platform: dto.platform,
+        fbaNo: dto.fbaNo,
+        takealotBookingRef: dto.takealotBookingRef,
+        remark: dto.remark,
+        items: [],
+        attachments: [],
+      }
+      return storedRow
+    })
+
+    const mapped = await service.createFromOms({
+      customerCode: 'CUST-1',
+      stockSource: 'owned',
+      outboundNo: 'OUT-TFS-1',
+      platform: 'TFS',
+      fbaNo: '197453511',
+      takealotBookingRef: 'GZ7LKM',
+      parcelCount: 2,
+      remark: 'LT订单',
+      items: [{ sku: 'SKU-A', qty: 2, needsRelabel: false }],
+    })
+
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    expect(createSpy.mock.calls[0][0].takealotBookingRef).toBe('GZ7LKM')
+    expect(mapped.takealotBookingRef).toBe('GZ7LKM')
+    expect(mapped.parcelCount).toBe(2)
+    expect(mapped.remark).toBe('LT订单')
+  })
+
   it('scopes unit-label lookup to both outbound and SKU', async () => {
     const { service, prisma, files } = buildService()
     prisma.outboundOrder.findUnique.mockResolvedValue({

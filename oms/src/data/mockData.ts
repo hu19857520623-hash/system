@@ -852,6 +852,8 @@ export interface OutboundOrder {
   takealotDestWarehouse?: string
   takealotSellerId?: string
   takealotBookingRef?: string
+  /** TFS 快递面单包裹数（与货品件数分别统计） */
+  parcelCount?: number
   /** 发货清单 Due Date */
   shipmentDueDate?: string
   remark?: string
