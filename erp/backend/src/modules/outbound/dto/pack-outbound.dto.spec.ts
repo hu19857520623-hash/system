@@ -12,4 +12,10 @@ describe('复核打包边界', () => {
     const dto = plainToInstance(PackOutboundDto, { ...body, cartons: [{ lengthCm: '30', widthCm: '20', heightCm: '10', grossWeightKg: '0' }] })
     expect(await validate(dto)).toHaveLength(0);expect(dto.cartons?.[0].grossWeightKg).toBe(0);expect(dto.palletInfo).toBe('')
   })
+  it('接受不打包按客户原数据计算的请求并拒绝非法 skipPack', async () => {
+    const okDto = plainToInstance(PackOutboundDto, { ...body, skipPack: true, cartons: [] })
+    expect(await validate(okDto)).toHaveLength(0);expect(okDto.skipPack).toBe(true)
+    const badDto = plainToInstance(PackOutboundDto, { ...body, skipPack: 'yes' })
+    expect((await validate(badDto)).length).toBeGreaterThan(0)
+  })
 })

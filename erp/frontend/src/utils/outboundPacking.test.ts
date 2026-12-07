@@ -101,4 +101,20 @@ describe('复核打包原请求保存与恢复', () => {
     await expect(operatePackAttempt(api, s, 59, readPackAttempts(s, 59)[0], 'retry', () => {})).rejects.toThrow('不要重试原复核')
     expect(api.pack).toHaveBeenCalledOnce()
   })
+  it('不打包按客户原数据计算的请求允许空外箱并正常保存与重放', async () => {
+    const skipAttempt: PackAttempt = {
+      ...original,
+      payload: { clientRequestId: 'skip-pack-1', reviewSource: 'pick_list', isPalletized: false, palletInfo: '', skipPack: true, cartons: [] },
+    }
+    const s = storage()
+    savePackAttempt(s, 59, skipAttempt)
+    expect(readPackAttempts(s, 59)).toEqual([skipAttempt])
+    const api = {
+      packRequest: vi.fn().mockResolvedValueOnce({ ...receipt('unknown'), requestId: 'skip-pack-1' }).mockResolvedValue({ ...receipt('confirmed'), requestId: 'skip-pack-1' }),
+      pack: vi.fn().mockResolvedValue({}),
+    }
+    await expect(operatePackAttempt(api, s, 59, skipAttempt, 'retry', () => {})).resolves.toMatchObject({ outcome: 'confirmed' })
+    expect(api.pack).toHaveBeenCalledExactlyOnceWith(61, skipAttempt.payload)
+    expect(readPackAttempts(s, 59)).toEqual([])
+  })
 })

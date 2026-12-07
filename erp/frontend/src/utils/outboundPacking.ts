@@ -5,7 +5,7 @@ type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 export type PackAttempt = {
   outboundId: number; outboundNo: string; stale?: boolean
   order: { id: number; outboundNo: string; status?: string; needsRelabel?: boolean; omsPreDeduct?: any; omsActualFees?: any }
-  payload: { clientRequestId: string; reviewSource: 'pda' | 'pick_list'; isPalletized: boolean; palletInfo: string;
+  payload: { clientRequestId: string; reviewSource: 'pda' | 'pick_list'; isPalletized: boolean; palletInfo: string; skipPack?: boolean;
     cartons: { lengthCm: number; widthCm: number; heightCm: number; grossWeightKg: number }[] }
 }
 const positive = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0
@@ -19,7 +19,8 @@ function valid(row: PackAttempt) {
     && typeof row.payload?.clientRequestId === 'string' && !!row.payload.clientRequestId.trim() && row.payload.clientRequestId.length <= 100
     && ['pda', 'pick_list'].includes(row.payload.reviewSource) && typeof row.payload.isPalletized === 'boolean'
     && typeof row.payload.palletInfo === 'string' && row.payload.palletInfo.length <= 500 && Array.isArray(row.payload.cartons)
-    && (!row.order.omsPreDeduct || row.payload.cartons.length > 0)
+    && (row.payload.skipPack === undefined || typeof row.payload.skipPack === 'boolean')
+    && (row.payload.skipPack ? row.payload.cartons.length === 0 : (!row.order.omsPreDeduct || row.payload.cartons.length > 0))
     && row.payload.cartons.every(c => [c.lengthCm, c.widthCm, c.heightCm].every(n => Number.isFinite(n) && n > 0)
       && Number.isFinite(c.grossWeightKg) && c.grossWeightKg >= 0)
 }

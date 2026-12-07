@@ -41,6 +41,10 @@ export class PackOutboundDto {
   reviewSource?: 'pda' | 'pick_list'
 
   @IsOptional()
+  @IsBoolean({ message: '不打包标识须为是或否' })
+  skipPack?: boolean
+
+  @IsOptional()
   @IsArray({ message: '请填写外箱尺寸和重量明细' })
   @ValidateNested({ each: true })
   @Type(() => PackCartonDto)

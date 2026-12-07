@@ -23,7 +23,9 @@ function readPending() {
 function restoreOriginal() {
   if (!pending.value) return
   detail.value = pending.value.order;isPalletized.value = pending.value.payload.isPalletized;palletInfo.value = pending.value.payload.palletInfo
-  cartons.value = pending.value.payload.cartons.map(c => ({ lengthCm: String(c.lengthCm), widthCm: String(c.widthCm), heightCm: String(c.heightCm), grossWeightKg: String(c.grossWeightKg) }))
+  cartons.value = pending.value.payload.cartons.length
+    ? pending.value.payload.cartons.map(c => ({ lengthCm: String(c.lengthCm), widthCm: String(c.widthCm), heightCm: String(c.heightCm), grossWeightKg: String(c.grossWeightKg) }))
+    : [blank()]
 }
 watch(() => [props.modelValue, props.order?.id, app.profileRevision], () => {
   generation++;loading.value = false;error.value = '';detail.value = null;cartons.value = [blank()];isPalletized.value = false;palletInfo.value = ''
@@ -61,7 +63,7 @@ function buildCartons() {
     return line
   })
 }
-async function run(mode: 'retry' | 'check' | 'cancel') {
+async function run(mode: 'retry' | 'check' | 'cancel', skipPack = false) {
   if (!props.order || !props.canPack || busy.value || loading.value || storageError.value) return
   const version = generation, expectedRequest = pending.value?.payload.clientRequestId
   busy.value = true;error.value = ''
@@ -75,13 +77,22 @@ async function run(mode: 'retry' | 'check' | 'cancel') {
         if (mode !== 'retry' || detail.value?.status !== 'reviewing') throw new Error('请重新读取原单复核状态后继续')
         const d = detail.value, attempt: PackAttempt = { outboundId: d.id, outboundNo: d.outboundNo,
           order: { id: d.id, outboundNo: d.outboundNo, status: d.status, needsRelabel: d.needsRelabel, omsPreDeduct: d.omsPreDeduct, omsActualFees: d.omsActualFees },
-          payload: { clientRequestId: crypto.randomUUID(), reviewSource: 'pick_list', isPalletized: isPalletized.value, palletInfo: isPalletized.value ? palletInfo.value.trim() : '', cartons: buildCartons() } }
+          payload: {
+            clientRequestId: crypto.randomUUID(),
+            reviewSource: 'pick_list',
+            isPalletized: isPalletized.value,
+            palletInfo: isPalletized.value ? palletInfo.value.trim() : '',
+            skipPack: skipPack || undefined,
+            cartons: skipPack ? [] : buildCartons(),
+          } }
         savePackAttempt(localStorage, actor, attempt);readPending();restoreOriginal()
       }
       const result = await operatePackAttempt(outboundApi, localStorage, actor, pending.value!, mode, guard)
       guard();readPending()
-      if (result.outcome === 'unknown') { error.value = '尚未查到原请求的完成记录。可重试原尺寸和重量，或取消原请求；请勿另建复核操作。';emit('pending');return }
-      ElMessage.success(result.outcome === 'confirmed' ? '原复核已完成，请查看原单最新状态和实测费用' : '原复核请求已取消，不再接受迟到提交；已完成的作业保持原结果')
+      if (result.outcome === 'unknown') { error.value = '尚未查到原请求的完成记录。可重试原请求，或取消原请求；请勿另建复核操作。';emit('pending');return }
+      ElMessage.success(result.outcome === 'confirmed'
+        ? (skipPack ? '已按客户原数据完成复核，请查看原单最新状态和费用' : '原复核已完成，请查看原单最新状态和实测费用')
+        : '原复核请求已取消，不再接受迟到提交；已完成的作业保持原结果')
       emit('success');emit('update:modelValue', false)
     })
   } catch (e) {
@@ -95,9 +106,9 @@ async function run(mode: 'retry' | 'check' | 'cancel') {
     :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" @update:model-value="emit('update:modelValue', $event)">
     <el-alert v-if="error || storageError" :title="error || storageError" type="error" :closable="false" />
     <el-alert v-if="pending?.stale" title="原复核资料不能更改，或出库单状态已变化。请查询原结果，或取消原请求后重新读取，不要重试原复核。" type="warning" :closable="false" />
-    <el-alert v-else-if="pending" title="原尺寸、重量和打托资料已保存。请查询原结果或重试原资料；取消只终止这次原请求。" type="warning" :closable="false" />
+    <el-alert v-else-if="pending" :title="pending.payload.skipPack ? '原「不打包（按客户原数据计算）」复核请求已保存。请查询原结果或重试原请求；取消只终止这次原请求。' : '原尺寸、重量和打托资料已保存。请查询原结果或重试原资料；取消只终止这次原请求。'" type="warning" :closable="false" />
     <p v-if="detail?.needsRelabel">复核完成后进入「待换标」，确认换标后再发运。</p>
-    <p v-if="detail?.omsPreDeduct">已预扣 ¥{{ Number(detail.omsPreDeduct.preDeductTotal || 0).toFixed(2) }}，请录入实测外箱尺寸和重量，系统按原收费模板计算实际费用。</p>
+    <p v-if="detail?.omsPreDeduct">已预扣 ¥{{ Number(detail.omsPreDeduct.preDeductTotal || 0).toFixed(2) }}，请录入实测外箱尺寸和重量，系统按原收费模板计算实际费用；如无需重新打包，可直接点击「不打包」按客户原数据计算。</p>
     <p v-if="detail?.omsActualFees">已实测实算合计 ¥{{ Number(detail.omsActualFees.actualTotal || 0).toFixed(2) }}</p>
     <el-form v-loading="loading" label-width="80px" :disabled="busy || loading || !!pending || !!storageError || detail?.status !== 'reviewing'">
       <el-form-item label="外箱实测" :required="!!detail?.omsPreDeduct">
@@ -119,6 +130,7 @@ async function run(mode: 'retry' | 'check' | 'cancel') {
       <el-button v-if="pending" :disabled="busy || !canPack || !!storageError" @click="run('check')">查询原复核结果</el-button>
       <el-button v-if="pending" :disabled="busy || !canPack || !!storageError" @click="run('cancel')">取消原复核请求</el-button>
       <el-button v-if="error && !pending && !storageError" :disabled="busy || loading || !canPack" @click="loadFresh">重新读取原单</el-button>
+      <el-button v-if="!pending" type="warning" plain :loading="busy" :disabled="!canPack || loading || !!storageError || detail?.status !== 'reviewing'" @click="run('retry', true)">{{ detail?.needsRelabel ? '不打包（按原数据），去换标' : '不打包，按原数据计算' }}</el-button>
       <el-button v-if="!pending?.stale" type="primary" :loading="busy" :disabled="!canPack || loading || !!storageError || (!pending && detail?.status !== 'reviewing')" @click="run('retry')">{{ pending ? '核对并重试原复核' : detail?.needsRelabel ? '确认复核，去换标' : '确认复核打包' }}</el-button>
     </template>
   </el-dialog>

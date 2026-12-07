@@ -80,4 +80,24 @@ describe('复核打包原请求和状态推进', () => {
     await expect(f.service.pack(62, { ...f.payload, isPalletized: true, palletInfo: null as any }, 61)).resolves.toMatchObject({ status: 'packed' })
     expect(f.order.palletInfo).toBeNull()
   })
+  it('不打包时直接按客户原预扣数据计算实际费用，无需录入外箱尺寸', async () => {
+    const f = fixture()
+    f.order.needsRelabel = true
+    f.order.remark = '[oms_pre_deduct:{"destRegion":"cpt","preDeductTotal":4,"totalVolumeM3":0.02,"totalWeightKg":1.5,"lines":[{"type":"handling","label":"操作费","amount":0,"detail":"基础 ¥0"},{"type":"shipping","label":"物流费","amount":4,"detail":"CPT · 快递 · 最低收费 ¥4.00"}]}] LT订单'
+    await expect(f.service.pack(62, { clientRequestId: 'skip-pack-1', reviewSource: 'pick_list', isPalletized: false, palletInfo: '', skipPack: true, cartons: [] }, 61))
+      .resolves.toMatchObject({ status: 'pending_relabel' })
+    expect(f.order.status).toBe('pending_relabel')
+    expect(f.order.remark).toContain('[oms_measure:')
+    expect(f.order.remark).toContain('"totalVolumeM3":0.02')
+    expect(f.order.remark).toContain('"totalWeightKg":1.5')
+    expect(f.order.remark).toContain('[oms_actual_fees:')
+    expect(f.order.remark).toContain('"actualTotal":4')
+    expect(f.order.remark).toContain('不打包 · 按客户原数据')
+    // 同一请求不能切换为实测打包重试
+    await expect(f.service.pack(62, { ...f.payload, clientRequestId: 'skip-pack-1', skipPack: false }, 61)).rejects.toThrow('不能更改')
+  })
+  it('不打包时若同时传入外箱尺寸则拒绝，防止误解计费依据', async () => {
+    const f = fixture()
+    await expect(f.service.pack(62, { ...f.payload, skipPack: true }, 61)).rejects.toThrow('选择不打包时无需录入实测外箱尺寸')
+  })
 })

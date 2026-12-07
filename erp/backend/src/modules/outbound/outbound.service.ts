@@ -1676,6 +1676,7 @@ export class OutboundService {
       isPalletized?: boolean
       palletInfo?: string
       reviewSource?: ReviewSource
+      skipPack?: boolean
       cartons?: OutboundCartonInput[]
       clientRequestId?: string
     },
@@ -1703,13 +1704,79 @@ export class OutboundService {
       let remark = order.remark || ''
       const preDeduct = parseOmsOutboundPreDeduct(remark)
       const meta = parseOmsOutboundMeta(remark)
+      const skipPack = Boolean(payload?.skipPack)
       const cartonsInput = Array.isArray(payload?.cartons) ? payload!.cartons! : []
 
-      if (preDeduct && cartonsInput.length === 0) {
+      if (skipPack && cartonsInput.length > 0) {
+        throw new BadRequestException('选择不打包时无需录入实测外箱尺寸')
+      }
+
+      if (preDeduct && !skipPack && cartonsInput.length === 0) {
         throw new BadRequestException('OMS 出库单请录入外箱实测尺寸与重量')
       }
 
-      if (cartonsInput.length > 0) {
+      if (skipPack && preDeduct) {
+        const measuredAt = new Date().toISOString()
+        const totalVolumeM3 = Number(preDeduct.totalVolumeM3) || 0
+        const totalWeightKg = Number(preDeduct.totalWeightKg) || 0
+        const measure: OmsOutboundMeasure = {
+          cartons: [],
+          totalVolumeM3,
+          totalWeightKg,
+          measuredAt,
+        }
+        let actualFees: OmsOutboundActualFees
+        if (Array.isArray(preDeduct.lines) && preDeduct.lines.length > 0) {
+          const mapChargeType = (rawType: string) => {
+            const raw = String(rawType || '').trim().toLowerCase()
+            if (raw.includes('ship') || raw === 'freight' || raw === 'shipping') return 'outbound_ship'
+            if (raw.includes('pick')) return 'picking'
+            if (raw.includes('relabel') || raw.includes('label')) return 'relabel'
+            return 'handling'
+          }
+          const lines = preDeduct.lines.map(l => ({
+            type: l.type,
+            label: l.label || (l.type === 'shipping' ? '物流费' : '操作费'),
+            amount: Math.round((Number(l.amount) || 0) * 100) / 100,
+            detail: `不打包 · 按客户原数据 · ${l.detail || '原预扣计费'}`,
+            chargeType: mapChargeType(l.type),
+          }))
+          const actualTotal = Math.round(lines.reduce((s, l) => s + Math.round(l.amount * 100), 0)) / 100
+          actualFees = {
+            lines,
+            actualTotal,
+            calculatedAt: measuredAt,
+          }
+        } else {
+          const totalQty = order.items.reduce((s, i) => s + (i.pickedQty || i.qty), 0)
+          const snapshot = resolveFeeTemplateSnapshot(preDeduct.templateSnapshot, {
+            shippingMethod: meta.shippingMethod || order.logisticsProduct || undefined,
+            destRegion: preDeduct.destRegion || meta.destRegion,
+          })
+          const { lines, total } = calculateOutboundActualFees({
+            totalVolumeM3,
+            totalWeightKg,
+            totalQty,
+            skuLineCount: order.items.length,
+            snapshot,
+          })
+          actualFees = {
+            lines: lines.map(l => ({
+              type: l.type,
+              label: l.label,
+              amount: l.amount,
+              detail: `不打包 · 按客户原数据 · ${l.detail}`,
+              chargeType: l.chargeType,
+            })),
+            actualTotal: total,
+            calculatedAt: measuredAt,
+          }
+        }
+        remark = upsertOutboundActualFeesInRemark(
+          upsertOutboundMeasureInRemark(remark, measure),
+          actualFees,
+        )
+      } else if (cartonsInput.length > 0) {
         const computed = computeOutboundCartonMeasures(cartonsInput)
         const totals = sumOutboundCartonTotals(computed)
         const measuredAt = new Date().toISOString()
@@ -1770,7 +1837,7 @@ export class OutboundService {
           action: 'pack',
           targetType: 'outbound_order',
           targetId: order.outboundNo,
-          detail: { reviewSource, cartonCount: cartonsInput.length, clientRequestId, requestFingerprint },
+          detail: { reviewSource, cartonCount: cartonsInput.length, skipPack, clientRequestId, requestFingerprint },
         },
       })
       return false
@@ -1781,7 +1848,8 @@ export class OutboundService {
 
   private packFingerprint(id: number, payload: any) {
     return createHash('sha256').update(JSON.stringify([id, payload?.isPalletized ?? null, String(payload?.palletInfo || '').trim(),
-      payload?.reviewSource === 'pda' ? 'pda' : 'pick_list', (payload?.cartons || []).map((c: any) => [Number(c.lengthCm), Number(c.widthCm), Number(c.heightCm), Number(c.grossWeightKg)])])).digest('hex')
+      payload?.reviewSource === 'pda' ? 'pda' : 'pick_list', Boolean(payload?.skipPack),
+      (payload?.cartons || []).map((c: any) => [Number(c.lengthCm), Number(c.widthCm), Number(c.heightCm), Number(c.grossWeightKg)])])).digest('hex')
   }
 
   private async packReceipt(db: any, order: any, requestId: string, actor: number) {
