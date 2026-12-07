@@ -92,7 +92,11 @@ import { apiPut } from '../api/client'
 import { notifyIfUserError, notifySuccess, notifyInfo } from '../utils/userNotify'
 import { getFulfillmentWarehouses } from '../data/fulfillmentWarehouseConfig'
 import { restoreTakealotDraftAttachments } from '../data/takealotDraftRestore'
-import { mergeTakealotGeneratedLines, shouldSkipTakealotSkuLabelIssue } from '../data/outboundTakealotLines'
+import {
+  filterOutboundSubmitAttachments,
+  mergeTakealotGeneratedLines,
+  shouldSkipTakealotSkuLabelIssue,
+} from '../data/outboundTakealotLines'
 
 const SHIP_WAREHOUSE_ID = 'jhb'
 const DEFAULT_TAKEALOT_DEST_WAREHOUSE = 'jhb3'
@@ -688,27 +692,31 @@ export default function Outbound() {
   }
   const missingTakealotDocs = documentItems
     .filter(item => {
-      if (item.fileType === TAKEALOT_ATTACHMENT_KINDS.skuLabel && !skuLabelRequired) return false
+      if (item.fileType === TAKEALOT_ATTACHMENT_KINDS.skuLabel) return false
       return !sourceAttachmentTypes.has(item.fileType)
     })
     .map(item => item.label)
+  const missingSkuLabelDoc = skuLabelRequired && !sourceAttachmentTypes.has(TAKEALOT_ATTACHMENT_KINDS.skuLabel)
   const labelBlockingStates = Object.values(takealotLabelResults)
     .flatMap(result => result.blockingStates)
   const parsedParts = [...takealotParsedParts.current.values()].flat()
   const identityConflicts = takealotParseConflicts(parsedParts)
-  const takealotWarnings = takealotParsedDoc ? takealotParseWarnings(takealotParsedDoc) : []
   const expectedTotal = takealotValidationRows.reduce((sum, row) => sum + row.expectedQty, 0)
   const observedTotal = takealotValidationRows.reduce((sum, row) => sum + row.observedQty, 0)
+  const takealotWarnings = [
+    ...(takealotParsedDoc ? takealotParseWarnings(takealotParsedDoc) : []),
+    ...(missingSkuLabelDoc ? ['尚未上传 SKU 标签，未匹配到标签的 SKU 将无标签出库'] : []),
+    ...(skuLabelRequired ? labelBlockingStates.map(state => state.message) : []),
+    ...takealotValidationRows.flatMap(row => rowDisplayIssues(row).map(issue => `${row.barcode}：${issue}（未匹配将无标签）`)),
+    ...(takealotParsedDoc?.totalUnits != null && takealotParsedDoc.totalUnits !== expectedTotal
+      ? [`预约单总件数 ${takealotParsedDoc.totalUnits} 与清单 ${expectedTotal} 不一致`]
+      : []),
+  ].filter((message, index, list) => list.indexOf(message) === index)
   const takealotValidationBlockers = [
     ...missingTakealotDocs.map(label => `缺少${label}`),
     ...parseErrors,
     ...identityConflicts,
-    ...(skuLabelRequired ? labelBlockingStates.map(state => state.message) : []),
     ...(takealotParsedDoc ? takealotMissingFields(takealotParsedDoc, isTfs ? 'tfs' : 'takealot').map(field => `缺少${field}`) : ['尚未解析 Takealot 文件']),
-    ...takealotValidationRows.flatMap(row => rowDisplayIssues(row).map(issue => `${row.barcode}：${issue}`)),
-    ...(takealotParsedDoc?.totalUnits != null && takealotParsedDoc.totalUnits !== expectedTotal
-      ? [`预约单总件数 ${takealotParsedDoc.totalUnits} 与清单 ${expectedTotal} 不一致`]
-      : []),
   ].filter((message, index, list) => list.indexOf(message) === index)
 
   const onPickGeneralAttachments = async (files: FileList | null) => {
@@ -1224,6 +1232,9 @@ export default function Outbound() {
           regionDispatchRules,
         )
 
+    const submitAttachments = asDraft
+      ? attachments
+      : filterOutboundSubmitAttachments(attachments, lines, hasTakealotDocuments)
     const localOrder: OutboundOrder = {
       id: identity.id,
       customerId: submitCustomerId,
@@ -1280,7 +1291,7 @@ export default function Outbound() {
         note: l.note || undefined,
         needsRelabel: hasTakealotDocuments ? l.needsRelabel : false,
       })),
-      attachments: attachments.length ? attachments : undefined,
+      attachments: submitAttachments.length ? submitAttachments : undefined,
     }
 
     if (asDraft) await executeSubmission(localOrder, true)

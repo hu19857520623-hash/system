@@ -145,32 +145,65 @@ describe('OutboundService cropped label storage', () => {
     expect(mapped.downloadable).toBe(false)
   })
 
-  it('rejects OMS requests before persistence when a required SKU has no label', async () => {
+  it('allows OMS requests when SKU labels do not match and drops unmatched cropped labels', async () => {
     const { service, prisma } = buildService()
+    prisma.product = {
+      findUnique: jest.fn()
+        .mockResolvedValueOnce({ id: 11n, sku: 'SKU-A', productName: '商品A' })
+        .mockResolvedValueOnce({ id: 12n, sku: 'SKU-B', productName: '商品B' }),
+    }
+    prisma.$queryRaw = jest.fn().mockResolvedValue([])
+    prisma.$transaction = jest.fn(async (work: any) => work(prisma))
+    prisma.customer.findUnique.mockResolvedValue({ id: 1n, customerCode: 'CUST-1', customerName: '客户1', status: 1, balance: 1000 })
+    prisma.outboundOrder.findUnique.mockResolvedValue(null)
+    const createSpy = jest.spyOn(service, 'create').mockResolvedValue({
+      id: 99n,
+      outboundNo: 'OUT-99',
+      items: [],
+      attachments: [],
+    } as any)
+    jest.spyOn(service as any, 'mapOutboundForOms').mockReturnValue({ id: 99, outboundNo: 'OUT-99' })
 
-    await expect(service.createFromOms({
+    await service.createFromOms({
       customerCode: 'CUST-1',
-      items: [{ sku: 'SKU-A', qty: 2 }, { sku: 'SKU-B', qty: 1 }],
-      attachments: [{
-        fileType: 'skuLabel',
-        fileName: 'label.pdf',
-        contentBase64: PDF_BASE64,
-        sku: 'SKU-A',
-        unitIndex: 1,
-      }],
-    })).rejects.toThrow(BadRequestException)
-    await expect(service.createFromOms({
-      customerCode: 'CUST-1',
-      items: [{ sku: 'SKU-A', qty: 2 }, { sku: 'SKU-B', qty: 1 }],
-      attachments: [{
-        fileType: 'skuLabel',
-        fileName: 'label.pdf',
-        contentBase64: PDF_BASE64,
-        sku: 'SKU-A',
-        unitIndex: 1,
-      }],
-    })).rejects.toThrow('SKU-B 需要至少 1 张可用标签，收到 0 张')
-    expect(prisma.customer.findUnique).not.toHaveBeenCalled()
+      stockSource: 'owned',
+      outboundNo: 'OUT-99',
+      items: [
+        { sku: 'SKU-A', qty: 2, needsRelabel: true },
+        { sku: 'SKU-B', qty: 1, needsRelabel: true },
+      ],
+      attachments: [
+        {
+          fileType: 'skuLabel',
+          fileName: 'sku-a-1.pdf',
+          contentBase64: PDF_BASE64,
+          sku: 'SKU-A',
+          unitIndex: 1,
+          labelRole: 'unitCrop',
+        },
+        {
+          fileType: 'skuLabel',
+          fileName: 'removed-sku-1.pdf',
+          contentBase64: PDF_BASE64,
+          sku: 'AFU0028-710682-2',
+          unitIndex: 1,
+          labelRole: 'unitCrop',
+        },
+        {
+          fileType: 'skuLabel',
+          fileName: 'source-labels.pdf',
+          contentBase64: PDF_BASE64,
+          labelRole: 'sourceDocument',
+        },
+      ],
+    })
+
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    const createdArg = createSpy.mock.calls[0][0]
+    expect(createdArg.attachments?.map((att: any) => att.fileName)).toEqual([
+      'sku-a-1.pdf',
+      'source-labels.pdf',
+    ])
   })
 
   it('scopes unit-label lookup to both outbound and SKU', async () => {

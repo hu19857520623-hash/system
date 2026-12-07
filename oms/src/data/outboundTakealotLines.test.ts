@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  filterOutboundSubmitAttachments,
   mergeTakealotGeneratedLines,
   shouldSkipTakealotSkuLabelIssue,
   type TakealotOutboundLine,
@@ -90,4 +91,26 @@ test('用户通过选择器重新加回此前删除的 SKU 时保留用户数量
   assert.equal(synced[0].qty, 5)
   assert.equal(synced[0].needsRelabel, false)
   assert.equal(synced[0].source, 'manual')
+})
+
+test('提交出库时仅保留已匹配且需换标 SKU 的裁切标签，自动过滤未匹配或已删 SKU 标签', () => {
+  const attachments = [
+    { fileName: 'outer.pdf', labelRole: 'sourceDocument' },
+    { fileName: 'labels-source.pdf', labelRole: 'sourceDocument' },
+    { fileName: 'sku-a-1.pdf', labelRole: 'unitCrop', sku: 'AFU0028-710545' },
+    { fileName: 'removed-sku-1.pdf', labelRole: 'unitCrop', sku: 'AFU0028-710682-2' },
+    { fileName: 'no-relabel-sku-1.pdf', labelRole: 'unitCrop', sku: 'AFU0028-9902252336368' },
+    { fileName: 'unbound-1.pdf', labelRole: 'unitCrop' },
+  ]
+  const lines = [
+    line({ sku: 'AFU0028-710545', needsRelabel: true }),
+    line({ sku: 'AFU0028-9902252336368', needsRelabel: false }),
+    line({ sku: 'AFU0028-NO-LABEL', needsRelabel: true }),
+  ]
+
+  const kept = filterOutboundSubmitAttachments(attachments, lines, true)
+  assert.deepEqual(
+    kept.map(item => item.fileName),
+    ['outer.pdf', 'labels-source.pdf', 'sku-a-1.pdf'],
+  )
 })

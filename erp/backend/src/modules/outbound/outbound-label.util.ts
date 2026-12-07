@@ -159,51 +159,41 @@ export function normalizeOmsOutboundAttachments(
   })
 }
 
-export function assertSkuLabelCounts(
-  items: { sku: string; qty: number; needsRelabel?: boolean }[],
-  attachments: NormalizedOutboundAttachment[],
-) {
-  const skuLabels = attachments.filter(
-    (attachment) =>
-      attachment.fileType === 'skuLabel'
-      && attachment.sku != null
-      && attachment.unitIndex != null
-      && attachment.labelRole !== 'sourceDocument',
+function isCroppedSkuLabel(attachment: NormalizedOutboundAttachment) {
+  return (
+    attachment.fileType === 'skuLabel'
+    && attachment.labelRole !== 'sourceDocument'
+    && (attachment.labelRole === 'unitCrop' || attachment.sku != null || attachment.unitIndex != null)
   )
-  if (!skuLabels.length) return
+}
 
-  const skipSkus = new Set(
+/**
+ * Keeps all source documents and only those cropped SKU labels whose SKU matches
+ * an outbound line requiring relabeling. Missing or extra SKU labels never block
+ * submission; unmatched lines simply proceed without cropped SKU labels.
+ */
+export function filterMatchedSkuLabelAttachments(
+  items: { sku: string; qty?: number; needsRelabel?: boolean }[],
+  attachments: NormalizedOutboundAttachment[],
+): NormalizedOutboundAttachment[] {
+  const relabelSkus = new Set(
     (items || [])
-      .filter((item) => item.needsRelabel === false)
+      .filter((item) => item.needsRelabel !== false)
       .map((item) => String(item.sku || '').trim())
       .filter(Boolean),
   )
-  const expected = new Map<string, number>()
-  for (const item of items || []) {
-    const sku = String(item.sku || '').trim()
-    if (!sku || item.needsRelabel === false) continue
-    expected.set(sku, (expected.get(sku) || 0) + Math.floor(Number(item.qty) || 0))
-  }
-  if (!expected.size) return
+  return attachments.filter((attachment) => {
+    if (!isCroppedSkuLabel(attachment)) return true
+    return Boolean(attachment.sku && attachment.unitIndex != null && relabelSkus.has(attachment.sku))
+  })
+}
 
-  const actual = new Map<string, number>()
-  for (const label of skuLabels) {
-    const sku = label.sku!
-    actual.set(sku, (actual.get(sku) || 0) + 1)
-  }
-
-  const mismatches = new Set<string>()
-  for (const [sku] of expected) {
-    const labelCount = actual.get(sku) || 0
-    if (labelCount < 1) mismatches.add(`${sku} 需要至少 1 张可用标签，收到 ${labelCount} 张`)
-  }
-  for (const [sku, labelCount] of actual) {
-    if (skipSkus.has(sku)) continue
-    if (!expected.has(sku)) mismatches.add(`${sku} 不在出库明细中，但收到 ${labelCount} 张`)
-  }
-  if (mismatches.size) {
-    throw new OutboundLabelValidationError(`SKU 标签数量不匹配：${[...mismatches].join('；')}`)
-  }
+export function assertSkuLabelCounts(
+  _items: { sku: string; qty: number; needsRelabel?: boolean }[],
+  _attachments: NormalizedOutboundAttachment[],
+) {
+  // SKU label count mismatches are allowed (out-of-stock or partial shipments).
+  // Unmatched cropped labels are filtered out by filterMatchedSkuLabelAttachments.
 }
 
 function sortableIndex(value: number | null | undefined) {

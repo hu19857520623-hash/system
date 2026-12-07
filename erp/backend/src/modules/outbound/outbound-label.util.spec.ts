@@ -1,6 +1,6 @@
 import {
-  OutboundLabelValidationError,
   assertSkuLabelCounts,
+  filterMatchedSkuLabelAttachments,
   mergePdfBuffers,
   normalizeOmsOutboundAttachments,
   sortStoredLabels,
@@ -93,7 +93,7 @@ describe('outbound label utilities', () => {
     )).not.toThrow()
   })
 
-  it('accepts a single template for many units and rejects a SKU with no template', () => {
+  it('allows mismatched SKU labels and keeps only labels matching relabel lines plus source documents', () => {
     const attachments = normalizeOmsOutboundAttachments([
       {
         fileType: 'skuLabel',
@@ -101,18 +101,34 @@ describe('outbound label utilities', () => {
         contentBase64: PDF_BASE64,
         sku: 'SKU-A',
         unitIndex: 1,
+        labelRole: 'unitCrop',
+      },
+      {
+        fileType: 'skuLabel',
+        fileName: 'extra-deleted-sku-1.pdf',
+        contentBase64: PDF_BASE64,
+        sku: 'AFU0028-710682-2',
+        unitIndex: 1,
+        labelRole: 'unitCrop',
+      },
+      {
+        fileType: 'skuLabel',
+        fileName: 'original-label-sheet.pdf',
+        contentBase64: PDF_BASE64,
+        labelRole: 'sourceDocument',
       },
     ])
 
-    expect(() => assertSkuLabelCounts([{ sku: 'SKU-A', qty: 14 }], attachments)).not.toThrow()
-    expect(() => assertSkuLabelCounts([
-      { sku: 'SKU-A', qty: 2 },
-      { sku: 'SKU-B', qty: 1 },
-    ], attachments)).toThrow(
-      new OutboundLabelValidationError(
-        'SKU 标签数量不匹配：SKU-B 需要至少 1 张可用标签，收到 0 张',
-      ),
-    )
+    const items = [
+      { sku: 'SKU-A', qty: 2, needsRelabel: true },
+      { sku: 'SKU-B', qty: 1, needsRelabel: true },
+    ]
+    expect(() => assertSkuLabelCounts(items, attachments)).not.toThrow()
+    const filtered = filterMatchedSkuLabelAttachments(items, attachments)
+    expect(filtered.map((item) => item.fileName)).toEqual([
+      'sku-a-1.pdf',
+      'original-label-sheet.pdf',
+    ])
   })
 
   it('orders the full label set by outbound line then unit index', () => {

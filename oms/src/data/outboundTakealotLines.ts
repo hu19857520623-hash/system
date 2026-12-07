@@ -87,3 +87,26 @@ export function shouldSkipTakealotSkuLabelIssue(input: {
   }
   return !anyNeedsRelabel
 }
+
+/**
+ * Filters attachments sent on actual outbound submission so unmatched cropped
+ * SKU labels (for deleted, out-of-stock, or non-relabel SKUs) are omitted while
+ * keeping all source documents and matched relabel crops intact.
+ */
+export function filterOutboundSubmitAttachments<T extends { labelRole?: string; sku?: string }>(
+  attachments: T[],
+  lines: ReadonlyArray<Pick<TakealotOutboundLine, 'sku' | 'needsRelabel'>>,
+  hasTakealotDocuments: boolean,
+): T[] {
+  if (!hasTakealotDocuments) return attachments
+  const relabelSkus = new Set(
+    lines
+      .filter(line => line.needsRelabel)
+      .map(line => line.sku.trim())
+      .filter(Boolean),
+  )
+  return attachments.filter(attachment => {
+    if (attachment.labelRole !== 'unitCrop') return true
+    return Boolean(attachment.sku && relabelSkus.has(attachment.sku.trim()))
+  })
+}

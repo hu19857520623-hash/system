@@ -78,8 +78,8 @@ import {
 import { CreateOmsOutboundDto } from './dto/oms-outbound.dto'
 import {
   OutboundLabelValidationError,
-  assertSkuLabelCounts,
   decodeAttachmentBase64,
+  filterMatchedSkuLabelAttachments,
   mergePdfBuffers,
   normalizeOmsOutboundAttachments,
   safePdfFilename,
@@ -2385,14 +2385,6 @@ export class OutboundService {
     const lines = Array.isArray(data.items) ? data.items : []
     if (!lines.length) throw new BadRequestException('请添加出库明细')
     const normalizedAttachments = this.normalizeAttachmentInputs(data.attachments)
-    try {
-      assertSkuLabelCounts(lines, normalizedAttachments)
-    } catch (error) {
-      if (error instanceof OutboundLabelValidationError) {
-        throw new BadRequestException(error.message)
-      }
-      throw error
-    }
 
     const customerCode = String(data.customerCode || '').trim()
     if (!customerCode) throw new BadRequestException('缺少客户编码')
@@ -2521,6 +2513,8 @@ export class OutboundService {
       }
     }
 
+    const matchedAttachments = filterMatchedSkuLabelAttachments(resolved, normalizedAttachments)
+
     const { created, fresh } = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM customer WHERE id = ${customer.id} FOR UPDATE`
       const created = await this.create(
@@ -2548,7 +2542,7 @@ export class OutboundService {
             qty: l.qty,
             needsRelabel: l.needsRelabel !== false,
           })),
-          attachments: normalizedAttachments,
+          attachments: matchedAttachments,
         },
         undefined,
         tx,
