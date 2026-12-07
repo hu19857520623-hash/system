@@ -92,6 +92,7 @@ import { apiPut } from '../api/client'
 import { notifyIfUserError, notifySuccess, notifyInfo } from '../utils/userNotify'
 import { getFulfillmentWarehouses } from '../data/fulfillmentWarehouseConfig'
 import { restoreTakealotDraftAttachments } from '../data/takealotDraftRestore'
+import { mergeTakealotGeneratedLines, shouldSkipTakealotSkuLabelIssue } from '../data/outboundTakealotLines'
 
 const SHIP_WAREHOUSE_ID = 'jhb'
 const DEFAULT_TAKEALOT_DEST_WAREHOUSE = 'jhb3'
@@ -182,6 +183,8 @@ export default function Outbound() {
   const [shipmentBindings, setShipmentBindings] = useState<PlatformSkuMapping[]>([])
   const [attachments, setAttachments] = useState<FileAttachment[]>([])
   const [lines, setLines] = useState<LineItem[]>([])
+  const [dismissedTakealotSkus, setDismissedTakealotSkus] = useState<Set<string>>(() => new Set())
+  const draftSavedSkusRef = useRef<Set<string> | null>(null)
   const [destRegion, setDestRegion] = useState('jhb')
   const [dispatchRuleId, setDispatchRuleId] = useState('')
   const [quickBindTarget, setQuickBindTarget] = useState<{ barcode: string; title?: string } | null>(null)
@@ -313,6 +316,10 @@ export default function Outbound() {
     setRecipientEmail(editOrder.recipient?.email || '')
     setShipmentBindings((editOrder.lineItems || []).flatMap(line => line.shipmentBarcodeBindings || []))
     setAttachments(editOrder.attachments || [])
+    setDismissedTakealotSkus(new Set())
+    draftSavedSkusRef.current = editOrder.lineItems?.length
+      ? new Set(editOrder.lineItems.map(line => line.sku))
+      : null
     setLines((editOrder.lineItems || []).map((line, index) => ({
       id: `${editOrder.id}-${index}`,
       sku: line.sku,
@@ -331,6 +338,8 @@ export default function Outbound() {
     setTakealotParseHint('')
     setTakealotParsedDoc(null)
     setTakealotLabelResults({})
+    setDismissedTakealotSkus(new Set())
+    draftSavedSkusRef.current = null
     setParseErrors([])
     takealotParsedParts.current.clear()
     setAttachments(prev => prev.filter(attachment => {
@@ -424,6 +433,8 @@ export default function Outbound() {
     setTakealotParseHint('')
     setTakealotParsedDoc(null)
     setTakealotLabelResults({})
+    setDismissedTakealotSkus(new Set())
+    draftSavedSkusRef.current = null
     setParseErrors([])
     setParseBusy(false)
     takealotParsedParts.current.clear()
@@ -439,6 +450,8 @@ export default function Outbound() {
     setRecipientEmail('')
     setShipmentBindings([])
     setAttachments([])
+    setDismissedTakealotSkus(new Set())
+    draftSavedSkusRef.current = null
     setLines([])
     setDestRegion('jhb')
     setDispatchRuleId(activeDispatchRules[0]?.id ?? '')
@@ -584,6 +597,7 @@ export default function Outbound() {
   useEffect(() => {
     if (isDetail) return
     if (!takealotParsedDoc) {
+      setDismissedTakealotSkus(prev => (prev.size ? new Set() : prev))
       setLines(previous => {
         if (!previous.some(line => line.source === 'takealot')) return previous
         return previous.filter(line => line.source !== 'takealot')
@@ -613,29 +627,18 @@ export default function Outbound() {
       })
     }
     const mapped = [...grouped.values()]
-    const mappedSkus = new Set(mapped.map(line => line.sku))
-    setLines(previous => {
-      const existingBySku = new Map(previous.map(line => [line.sku, line]))
-      const merged = mapped.map(line => {
-        const existing = existingBySku.get(line.sku)
-        if (!existing) return line
-        return {
-          ...line,
-          id: existing.id,
-          qty: existing.qty,
-          declaredName: existing.declaredName || line.declaredName,
-          declaredValue: existing.declaredValue || line.declaredValue,
-          note: existing.note || line.note,
-          source: existing.source === 'manual' ? 'manual' : line.source,
-          needsRelabel: existing.needsRelabel,
-        }
-      })
-      return [
-        ...previous.filter(line => line.source !== 'takealot' && !mappedSkus.has(line.sku)),
-        ...merged,
-      ]
-    })
-  }, [takealotParsedDoc, takealotValidationRows])
+    let effectiveDismissed = dismissedTakealotSkus
+    if (draftSavedSkusRef.current && mapped.length > 0) {
+      const savedSkus = draftSavedSkusRef.current
+      draftSavedSkusRef.current = null
+      const missingInDraft = mapped.map(line => line.sku).filter(sku => !savedSkus.has(sku))
+      if (missingInDraft.length > 0) {
+        effectiveDismissed = new Set([...dismissedTakealotSkus, ...missingInDraft])
+        setDismissedTakealotSkus(effectiveDismissed)
+      }
+    }
+    setLines(previous => mergeTakealotGeneratedLines(previous, mapped, effectiveDismissed))
+  }, [isDetail, takealotParsedDoc, takealotValidationRows, dismissedTakealotSkus])
 
   useEffect(() => {
     if (isDetail) return
@@ -669,9 +672,15 @@ export default function Outbound() {
   const anyNeedsRelabel = lines.some(line => line.needsRelabel)
   const skuLabelRequired = hasTakealotDocuments && anyNeedsRelabel
   const skipSkuLabelQtyIssue = (row: TakealotValidationRow) => {
-    const sku = row.resolution.status === 'resolved' ? row.resolution.product.internalSku : ''
-    if (sku) return lines.find(line => line.sku === sku)?.needsRelabel === false
-    return !anyNeedsRelabel
+    const resolvedSku = row.resolution.status === 'resolved' ? row.resolution.product.internalSku : ''
+    return shouldSkipTakealotSkuLabelIssue({
+      barcode: row.barcode,
+      resolvedSku,
+      lines,
+      dismissedSkus: dismissedTakealotSkus,
+      anyNeedsRelabel,
+      displaySkuForLine: sku => displaySku(sku, customerId),
+    })
   }
   const rowDisplayIssues = (row: TakealotValidationRow) => {
     if (!skipSkuLabelQtyIssue(row)) return row.issues
@@ -729,6 +738,10 @@ export default function Outbound() {
       }
       return attachment.fileName !== fileName
     }))
+    if (fileType === TAKEALOT_ATTACHMENT_KINDS.deliveryList) {
+      setDismissedTakealotSkus(new Set())
+      draftSavedSkusRef.current = null
+    }
     if (fileType === TAKEALOT_ATTACHMENT_KINDS.skuLabel) {
       setTakealotLabelResults(previous => {
         if (!(fileName in previous) && Object.keys(previous).length === 0) return previous
@@ -898,7 +911,11 @@ export default function Outbound() {
         for (const key of takealotParsedParts.current.keys()) {
           if (key.startsWith(`${fileType}:`)) takealotParsedParts.current.delete(key)
         }
-        if (fileType === TAKEALOT_ATTACHMENT_KINDS.skuLabel) {
+        if (fileType === TAKEALOT_ATTACHMENT_KINDS.deliveryList) {
+      setDismissedTakealotSkus(new Set())
+      draftSavedSkusRef.current = null
+    }
+    if (fileType === TAKEALOT_ATTACHMENT_KINDS.skuLabel) {
           for (const name of Object.keys(nextLabelResults)) delete nextLabelResults[name]
         }
       }
@@ -949,6 +966,10 @@ export default function Outbound() {
             `未找到客户商品 ${bindResult.unmatchedSkus.length} 个：${preview}`,
           ].filter(Boolean).join(' · ')
         }
+      }
+      if (uploadedTypes.has(TAKEALOT_ATTACHMENT_KINDS.deliveryList)) {
+        setDismissedTakealotSkus(new Set())
+        draftSavedSkusRef.current = null
       }
       applyTakealotParsed(merged)
       if (bindHint) {
@@ -1055,12 +1076,24 @@ export default function Outbound() {
     if (source === 'owned') {
       const mapping = next.find(m => m.platformBarcode === form.platformBarcode.trim() && m.lines === validLines)
       if (mapping) setShipmentBindings(prev => [...prev.filter(m => m.platformBarcode !== mapping.platformBarcode), { ...mapping, status: 'active' }])
+      setDismissedTakealotSkus(prev => {
+        if (!prev.size) return prev
+        const updated = new Set(prev)
+        for (const l of validLines) updated.delete(l.internalSku)
+        return updated
+      })
       setQuickBindTarget(null)
       return
     }
     setPlatformSkuMappings(next)
     try {
       await apiPut('/platform-sku-mappings', next)
+      setDismissedTakealotSkus(prev => {
+        if (!prev.size) return prev
+        const updated = new Set(prev)
+        for (const l of validLines) updated.delete(l.internalSku)
+        return updated
+      })
       setQuickBindTarget(null)
     } catch (error) {
       setPlatformSkuMappings(before)
@@ -1254,7 +1287,37 @@ export default function Outbound() {
     else setPendingSubmission(localOrder)
   }
 
+  const removeLine = (line: LineItem) => {
+    setDismissedTakealotSkus(prev => {
+      const next = new Set(prev)
+      next.add(line.sku)
+      return next
+    })
+    setLines(prev => prev.filter(item => item.id !== line.id))
+  }
+
+  const clearLines = () => {
+    setDismissedTakealotSkus(prev => {
+      const next = new Set(prev)
+      for (const item of lines) next.add(item.sku)
+      for (const row of takealotValidationRows) {
+        if (row.resolution.status === 'resolved') next.add(row.resolution.product.internalSku)
+      }
+      return next
+    })
+    setLines([])
+  }
+
   const applySkuPickerLines = (rows: OutboundSkuPickerConfirmRow[]) => {
+    const nextSkus = new Set(rows.map(row => row.sku))
+    setDismissedTakealotSkus(prev => {
+      const next = new Set(prev)
+      for (const item of lines) {
+        if (!nextSkus.has(item.sku)) next.add(item.sku)
+      }
+      for (const sku of nextSkus) next.delete(sku)
+      return next
+    })
     setLines(rows.map((row, index) => ({
       id: row.existingId || `${Date.now()}-${index}`,
       sku: row.sku,
@@ -1272,6 +1335,13 @@ export default function Outbound() {
     try {
       const result = await importCsvFile(OUTBOUND_LINE_COLUMNS, parseOutboundLines)
       await reportLineImportResult(result, () => {
+        const uploadedSkus = result.data.map(row => resolveLineSku(row.sku))
+        setDismissedTakealotSkus(prev => {
+          if (!prev.size) return prev
+          const next = new Set(prev)
+          for (const sku of uploadedSkus) next.delete(sku)
+          return next
+        })
         setLines(prev => [...prev, ...result.data.map(row => ({
           ...row,
           sku: resolveLineSku(row.sku),
@@ -1807,7 +1877,7 @@ export default function Outbound() {
           action={
             <div className="flex flex-wrap gap-2">
               <Button size="sm" onClick={() => setSkuPickerOpen(true)}><Plus className="h-3.5 w-3.5" /> 增加</Button>
-              <Button variant="secondary" size="sm" onClick={() => setLines([])}>清除</Button>
+              <Button variant="secondary" size="sm" onClick={clearLines}>清除</Button>
               {hasTakealotDocuments && lines.length > 0 && (
                 <>
                   <Button variant="secondary" size="sm" onClick={() => setLines(prev => prev.map(l => ({ ...l, needsRelabel: true })))}>全部换标</Button>
@@ -1887,8 +1957,9 @@ export default function Outbound() {
                     <td className="table-cell">
                       <button
                         type="button"
-                        onClick={() => setLines(prev => prev.filter(l => l.id !== row.id))}
+                        onClick={() => removeLine(row)}
                         className="text-red-500 hover:text-red-700"
+                        aria-label={`删除 ${displaySku(row.sku, customerId)}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
