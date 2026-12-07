@@ -156,6 +156,7 @@ const NAV: NavGroup[] = [
     items: [
       { id: 'customers', name: '客户列表' },
       { id: 'billing', name: '仓库作业费用明细', badgeKey: 'billing' },
+      { id: 'manual_recharge', name: '客户充值' },
       { id: 'recharge_review', name: '收款审核' },
       { id: 'finance_books', name: '账本分析' },
     ],
@@ -206,6 +207,7 @@ const NAV_ROUTE_MAP: Record<string, string> = {
   operation_log: '/operation-logs',
   billing: '/billing',
   customers: '/customers',
+  manual_recharge: '/manual-recharge',
   recharge_review: '/recharge-review',
   receivable_payable: '/finance-books/freight',
   reports: '/finance-books/analysis',
@@ -448,6 +450,7 @@ export const useAppStore = defineStore('app', {
         operation_log: 'operation_log.view',
         billing: 'billing.view',
         customers: ['budget_credit.view', 'billing.view'],
+        manual_recharge: 'budget_credit.create',
         recharge_review: 'budget_credit.view',
         receivable_payable: 'receivable_payable.view',
         reports: ['reports.view', 'profit_analysis.view'],

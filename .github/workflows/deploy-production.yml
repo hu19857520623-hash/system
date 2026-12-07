@@ -340,10 +340,7 @@ jobs:
           test -f "$recharge_app_sql" || { echo "Missing $recharge_app_sql"; exit 1; }
           cat "$recharge_app_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
 
-          echo '=== Build store-monitor ==='
-          cd /opt/system/store-monitor
-          docker build -t takealot/store-monitor:production . </dev/null
-
+          echo '=== Restart OMS and ERP ==='
           cd /opt/system/oms
           if ! docker compose up -d --no-deps oms-api oms-web </dev/null; then
             docker logs --tail 100 oms-api || true
@@ -358,16 +355,50 @@ jobs:
             oms-api npx tsx server/reset-bootstrap-admin-cli.ts </dev/null
 
           cd /opt/system/erp
-          docker rm -f takealot-monitor >/dev/null 2>&1 || true
           docker compose up -d --no-deps erp-api erp-web </dev/null
 
-          docker run -d \
-            --name takealot-monitor \
-            --restart unless-stopped \
-            --network takealot-production \
-            -e LISTEN_HOST=0.0.0.0 \
-            -e PORT=3456 \
-            takealot/store-monitor:production >/dev/null
+          echo '=== Build store-monitor (skip when unchanged) ==='
+          cd /opt/system/store-monitor
+          monitor_hash="$(
+            find Dockerfile package.json package-lock.json server web -type f 2>/dev/null \
+              | LC_ALL=C sort \
+              | xargs sha256sum \
+              | sha256sum \
+              | awk '{print $1}'
+          )"
+          current_monitor_hash="$(
+            docker image inspect --format '{{ index .Config.Labels "com.takealot.source-hash" }}' takealot/store-monitor:production 2>/dev/null || true
+          )"
+          if [ "$current_monitor_hash" = "$monitor_hash" ]; then
+            echo "store-monitor unchanged (${monitor_hash:0:12}); skipping docker build."
+          else
+            echo "Building store-monitor (${monitor_hash:0:12})..."
+            timeout 300 docker build \
+              --build-arg "APK_MIRROR=${APK_MIRROR:-https://mirrors.cloud.tencent.com/alpine}" \
+              --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmmirror.com}" \
+              --label "com.takealot.source-hash=${monitor_hash}" \
+              -t takealot/store-monitor:production . </dev/null \
+            || timeout 300 docker build \
+              --build-arg "APK_MIRROR=https://mirrors.aliyun.com/alpine" \
+              --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmmirror.com}" \
+              --label "com.takealot.source-hash=${monitor_hash}" \
+              -t takealot/store-monitor:production . </dev/null
+          fi
+
+          cd /opt/system/erp
+          if [ "$current_monitor_hash" != "$monitor_hash" ] \
+            || [ "$(docker inspect --format '{{.State.Running}}' takealot-monitor 2>/dev/null || true)" != "true" ]; then
+            docker rm -f takealot-monitor >/dev/null 2>&1 || true
+            docker run -d \
+              --name takealot-monitor \
+              --restart unless-stopped \
+              --network takealot-production \
+              -e LISTEN_HOST=0.0.0.0 \
+              -e PORT=3456 \
+              takealot/store-monitor:production >/dev/null
+          else
+            echo 'takealot-monitor already running with current image.'
+          fi
 
           # Replace the legacy entrypoint name and start TLS + renewal from the
           # version-controlled production Compose configuration.

@@ -383,6 +383,10 @@ function goRecharge(row: any) {
   router.push({ path: '/finance-books/recharge', query: { customerId: String(row.id) } })
 }
 
+function goManualRecharge(row: any) {
+  router.push({ path: '/manual-recharge', query: { customerId: String(row.id) } })
+}
+
 async function submitCreate() {
   const f = form.value
   if (!(await validateForm(createFormRef.value))) return
@@ -600,6 +604,7 @@ onMounted(() => {
             >
               {{ row.portalReady ? '重置密码' : '设置密码' }}
             </el-button>
+            <el-button v-if="app.hasPerm('budget_credit.create') && !row.readOnly && row.statusCode === 1" link type="success" size="small" @click="goManualRecharge(row)">充值</el-button>
             <el-button v-if="app.hasPerm('budget_credit.view') && !row.readOnly" link type="primary" size="small" @click="goRecharge(row)">充值记录</el-button>
           </template>
         </el-table-column>

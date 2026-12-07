@@ -10,7 +10,7 @@ export const ROUTE_SCREENS: Record<string, string | readonly string[]> = {
   LogisticsWh: 'logistics_wh', LogisticsInventory: 'logistics_inventory', Mingrui: 'mingrui', WarehouseLocations: 'warehouse_locations', TakealotDest: 'takealot_dest',
   CreateInbound: 'create_inbound', InboundArrivalScan: ['inbound', 'inbound_arrival'], InboundReceipt: 'inbound', ReturnManagement: 'returns', Outbound: 'outbound',
   Pricing: 'pricing', InventoryQuery: 'inventory_query', SkuQuery: 'sku_query', AnhengScale: 'anheng', WmsReports: 'wms_reports', Stocktake: 'stocktake', Capacity: 'capacity',
-  SyncLog: 'sync', OperationLog: 'operation_log', Billing: 'billing', Customers: 'customers', RechargeReview: 'recharge_review', CustomerRecharge: 'budget_credit', FinanceBooks: 'finance_books', StoreMonitor: 'store_monitor', AsyncIo: 'async_io', Permissions: 'permissions',
+  SyncLog: 'sync', OperationLog: 'operation_log', Billing: 'billing', Customers: 'customers', ManualRecharge: 'manual_recharge', RechargeReview: 'recharge_review', CustomerRecharge: 'budget_credit', FinanceBooks: 'finance_books', StoreMonitor: 'store_monitor', AsyncIo: 'async_io', Permissions: 'permissions',
 }
 export const ACCOUNT_ROUTES = new Set(['Login', 'Dashboard', 'ProfileSettings', 'AccessDenied', 'NotFound'])
 export type RouteAccess = { authenticatedUser: { roleCode: string } | null; canViewScreen: (screen: string) => boolean }

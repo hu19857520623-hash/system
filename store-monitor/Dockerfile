@@ -3,7 +3,8 @@
 ARG DOCKER_REGISTRY=docker.io/library/
 
 FROM ${DOCKER_REGISTRY}node:22-alpine AS runner
-ARG APK_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine
+ARG APK_MIRROR=https://mirrors.cloud.tencent.com/alpine
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 RUN sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${APK_MIRROR}#g" /etc/apk/repositories \
     && apk add --no-cache \
       ca-certificates \
@@ -13,6 +14,7 @@ RUN sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${APK_MIRROR}#g" /etc/apk/re
       freetype \
       harfbuzz \
       nss \
+    && npm config set registry ${NPM_REGISTRY} \
     && addgroup -g 1001 -S monitor \
     && adduser -S monitor -u 1001 -G monitor
 WORKDIR /app
