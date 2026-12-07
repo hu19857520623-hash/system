@@ -400,6 +400,7 @@ watch(() => app.authenticatedUser?.id, () => {
 
       <el-form
         label-width="110px"
+        novalidate
         :disabled="submitting || !canRecharge || !!pendingAttempt || !!pendingReadError"
         class="recharge-form"
         @submit.prevent="submitManualRecharge"
@@ -437,6 +438,7 @@ watch(() => app.authenticatedUser?.id, () => {
             v-model="amount"
             :min="0.01"
             :max="999999999999.99"
+            :step="0.01"
             :precision="2"
             :controls="false"
             placeholder="请输入充值金额"
