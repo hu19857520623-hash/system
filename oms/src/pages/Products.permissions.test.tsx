@@ -137,13 +137,14 @@ test('入库写入账号保留在途直接操作按钮、收货上架状态与�
   const list = render(<InboundRecords />, '/inbound/records')
   assert.ok(/href="\/inbound\?edit=/.test(list))
   const listButtons = labels(list)
-  for (const label of ['撤回为草稿', '修改', '入库清单', '箱唛', 'SKU 标签', '作废']) {
+  for (const label of ['撤回为草稿', '修改', '下载标签', '作废']) {
     assert.ok(listButtons.includes(label), `missing list button: ${label}`)
   }
-  assert.ok(!listButtons.includes('打印标签'))
+  for (const label of ['打印标签', '入库清单', '箱唛', 'SKU 标签']) {
+    assert.ok(!listButtons.includes(label), `unexpected inline button: ${label}`)
+  }
   assert.ok(list.includes('收货上架'))
-  assert.ok(list.includes('入库流程：在途'))
-  assert.ok(list.includes('入库流程：收货上架'))
+  assert.ok(!list.includes('入库流程：'))
   const shelvedTab = render(<InboundRecords />, '/inbound/records?tab=shelved')
   assert.ok(shelvedTab.includes('选择 RVTKL9001-SHELVED'))
   assert.ok(!shelvedTab.includes(`选择 ${inbound.inboundNo}`))

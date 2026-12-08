@@ -2,9 +2,10 @@ import { useAsyncViewScope } from '../utils/useAsyncViewScope'
 import { authSessionScope } from '../api/client'
 
 import { userFacingError } from '../utils/userFacingError'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useSearchParams } from 'react-router-dom'
-import { RefreshCw, Download } from 'lucide-react'
+import { RefreshCw, Download, ChevronDown } from 'lucide-react'
 import {
   Button, Card, PageHeader, MonoCode, Tabs, Table, TableFooter, Select, StatCard,
 } from '../components/ui'
@@ -75,6 +76,85 @@ function applyInboundFilters(list: InboundOrder[], f: InboundFilters, forCustome
     if (f.dateTo && o.createdAt > f.dateTo) return false
     return true
   })
+}
+
+function InboundDownloadMenu({
+  items,
+}: {
+  items: { label: string; onClick: () => void }[]
+}) {
+  const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+  const btnRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const updatePosition = () => {
+      const rect = btnRef.current?.getBoundingClientRect()
+      if (!rect) return
+      const menuWidth = 128
+      const menuHeight = items.length * 34 + 12
+      const openUp = window.innerHeight - rect.bottom < menuHeight + 8 && rect.top > menuHeight + 8
+      setPos({
+        top: openUp ? rect.top - menuHeight - 4 : rect.bottom + 4,
+        left: Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)),
+      })
+    }
+    updatePosition()
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (btnRef.current?.contains(target) || menuRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    const onScroll = () => setOpen(false)
+    document.addEventListener('mousedown', onMouseDown)
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', updatePosition)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', updatePosition)
+    }
+  }, [open, items.length])
+
+  if (items.length === 0) return null
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(v => !v)}
+        className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-white px-2 py-1 text-[11px] font-medium text-text-primary shadow-xs ring-1 ring-border transition-all hover:bg-surface-muted active:scale-[0.98]"
+      >
+        <Download className="h-3 w-3" />下载标签<ChevronDown className="h-3 w-3" />
+      </button>
+      {open && pos && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
+          style={{ position: 'fixed', top: pos.top, left: pos.left, width: 128 }}
+          className="z-50 rounded-lg border border-border-light bg-white py-1 shadow-lg"
+        >
+          {items.map(item => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              onClick={() => { setOpen(false); item.onClick() }}
+              className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-xs text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+            >
+              <Download className="h-3 w-3 shrink-0" />
+              {item.label}
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </>
+  )
 }
 
 export default function InboundRecords() {
@@ -469,7 +549,7 @@ export default function InboundRecords() {
               <th>实收/应收</th>
               <th>状态</th>
               <th>创建日期</th>
-              <th className="sticky right-0 z-20 min-w-[240px] border-l border-border-light bg-surface-muted whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)]">操作</th>
+              <th className="sticky right-0 z-20 border-l border-border-light bg-surface-muted whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)]">操作</th>
             </tr>
           </thead>
           <tbody className="table-body">
@@ -503,7 +583,7 @@ export default function InboundRecords() {
                 <td className="table-cell whitespace-nowrap text-xs">{o.boxCount}</td>
                 <td className="table-cell whitespace-nowrap text-xs font-semibold">{o.totalQty}</td>
                 <td className="table-cell whitespace-nowrap text-xs"><span className="font-semibold">{o.receivedQty}</span><span className="text-text-muted"> / {o.totalQty}</span></td>
-                <td className="table-cell whitespace-nowrap"><InboundReceiptStatus order={o} showFlow /></td>
+                <td className="table-cell whitespace-nowrap"><InboundReceiptStatus order={o} /></td>
                 <td className="table-cell whitespace-nowrap text-[11px] text-text-muted">{o.createdAt}</td>
                 <td className="table-cell sticky right-0 z-10 border-l border-border-light bg-white align-middle shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)] group-hover:bg-primary-50">
                   <div className="flex flex-wrap items-center gap-1">
@@ -526,29 +606,19 @@ export default function InboundRecords() {
                         </Button>
                       </Link>
                     )}
-                    {!['draft', 'voided'].includes(o.status) && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="whitespace-nowrap px-2 py-1 text-[11px]"
-                        onClick={() => handleDownloadReceivingList(o)}
-                      >
-                        <Download className="h-3 w-3" />入库清单
-                      </Button>
+                    {o.status !== 'voided' && (
+                      <InboundDownloadMenu
+                        items={[
+                          ...(!['draft', 'voided'].includes(o.status)
+                            ? [{ label: '入库清单', onClick: () => handleDownloadReceivingList(o) }]
+                            : []),
+                          ...INBOUND_DOWNLOAD_ITEMS.map(kind => ({
+                            label: kind,
+                            onClick: () => void handleDownloadLabel(o, kind as InboundLabelKind),
+                          })),
+                        ]}
+                      />
                     )}
-                    {o.status !== 'voided' && INBOUND_DOWNLOAD_ITEMS.map(kind => (
-                      <Button
-                        key={kind}
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="whitespace-nowrap px-2 py-1 text-[11px]"
-                        onClick={() => void handleDownloadLabel(o, kind as InboundLabelKind)}
-                      >
-                        <Download className="h-3 w-3" />{kind}
-                      </Button>
-                    ))}
                     {canWrite && canVoidInboundOrder(o.status) && (
                       <Button
                         type="button"
