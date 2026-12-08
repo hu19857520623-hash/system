@@ -563,7 +563,7 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethod[] = [
     branch: '',
     swiftCode: '',
     customText: '请转账至上述银行账户，上传充值凭证并填写银行交易流水号，财务核实到账后入账。',
-    updatedAt: '2026-12-05',
+    updatedAt: '2026-12-08',
   },
   {
     id: 'pm-alipay',

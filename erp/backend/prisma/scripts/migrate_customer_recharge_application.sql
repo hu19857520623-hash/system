@@ -27,14 +27,14 @@ CREATE TABLE IF NOT EXISTS customer_recharge_application (
   KEY idx_recharge_application_customer (customer_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 补齐默认收款银行账户（已有人工配置时不覆盖）
+-- 写入/同步默认收款银行账户（农行福州桥北支行 · 黄天 · 6228480068617869976；若管理员后续在页面手动更新则不覆盖）
 SET @has_oms_paymentmethod := (
   SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
   WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'oms_paymentmethod'
 );
 SET @pm_sql := IF(
   @has_oms_paymentmethod > 0,
-  'INSERT INTO oms_paymentmethod (id, type, title, enabled, sortOrder, bankName, accountName, accountNumber, branch, swiftCode, qrCodeUrl, accountId, customText, updatedAt) VALUES (''pm-bank'', ''bank_transfer'', ''对公转账'', 1, 0, ''农行福州桥北支行'', ''黄天'', ''6228480068617869976'', '''', '''', NULL, NULL, ''请转账至上述银行账户，上传充值凭证并填写银行交易流水号，财务核实到账后入账。'', ''2026-12-05'') ON DUPLICATE KEY UPDATE enabled = 1, bankName = IF(TRIM(IFNULL(bankName, '''')) = '''', VALUES(bankName), bankName), accountName = IF(TRIM(IFNULL(accountName, '''')) = '''', VALUES(accountName), accountName), accountNumber = IF(TRIM(IFNULL(accountNumber, '''')) = '''', VALUES(accountNumber), accountNumber)',
+  'INSERT INTO oms_paymentmethod (id, type, title, enabled, sortOrder, bankName, accountName, accountNumber, branch, swiftCode, qrCodeUrl, accountId, customText, updatedAt) VALUES (''pm-bank'', ''bank_transfer'', ''对公转账'', 1, 0, ''农行福州桥北支行'', ''黄天'', ''6228480068617869976'', '''', '''', NULL, NULL, ''请转账至上述银行账户，上传充值凭证并填写银行交易流水号，财务核实到账后入账。'', ''2026-12-08'') ON DUPLICATE KEY UPDATE enabled = 1, type = ''bank_transfer'', sortOrder = 0, bankName = IF(IFNULL(updatedAt, '''') < ''2026-12-08'' OR TRIM(IFNULL(bankName, '''')) = '''', VALUES(bankName), bankName), accountName = IF(IFNULL(updatedAt, '''') < ''2026-12-08'' OR TRIM(IFNULL(accountName, '''')) = '''', VALUES(accountName), accountName), accountNumber = IF(IFNULL(updatedAt, '''') < ''2026-12-08'' OR TRIM(IFNULL(accountNumber, '''')) = '''', VALUES(accountNumber), accountNumber), branch = IF(IFNULL(updatedAt, '''') < ''2026-12-08'', '''', branch), swiftCode = IF(IFNULL(updatedAt, '''') < ''2026-12-08'', '''', swiftCode), customText = IF(IFNULL(updatedAt, '''') < ''2026-12-08'' OR TRIM(IFNULL(customText, '''')) = '''', VALUES(customText), customText), updatedAt = IF(IFNULL(updatedAt, '''') < ''2026-12-08'' OR TRIM(IFNULL(accountNumber, '''')) = '''', VALUES(updatedAt), updatedAt)',
   'SELECT 1'
 );
 PREPARE pm_stmt FROM @pm_sql;

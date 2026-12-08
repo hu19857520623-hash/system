@@ -84,7 +84,8 @@ function PaymentMethodsCard() {
   }
 
   const save = () => {
-    updatePaymentMethods(draft)
+    const today = new Date().toISOString().slice(0, 10)
+    updatePaymentMethods(draft.map(m => ({ ...m, updatedAt: today })))
     setEditing(false)
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
