@@ -96,10 +96,15 @@ export default function InboundRecords() {
   const [detail, setDetail] = useState<InboundOrder | null>(null)
   const [syncing, setSyncing] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
   useEffect(() => {
-    setDraft(applied); setSelected(new Set())
+    setDraft(applied); setSelected(new Set()); setPage(1)
     if (applied.trackingNo || applied.dateFrom || applied.dateTo || applied.inboundType !== 'all') setAdvancedOpen(true)
   }, [applied])
+  useEffect(() => {
+    setPage(1)
+  }, [tab])
   const [voiding, setVoiding] = useState(false)
   const [withdrawingId, setWithdrawingId] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
@@ -110,7 +115,7 @@ export default function InboundRecords() {
   const view = useAsyncViewScope(listScope)
   const captureView = () => { const valid = view.capture(); return () => valid() && authSessionScope() === sessionScope }
   useEffect(() => {
-    setDetail(null); setSelected(new Set()); setSyncing(false); setVoiding(false)
+    setDetail(null); setSelected(new Set()); setPage(1); setSyncing(false); setVoiding(false)
     setWithdrawingId(null); setImporting(false); setImportFeedback(null)
   }, [listScope])
 
@@ -250,13 +255,25 @@ export default function InboundRecords() {
     }
   }
 
-  const allVisibleSelected = filtered.length > 0 && filtered.every(o => selected.has(o.id))
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const safePage = Math.min(page, totalPages)
+  const paged = useMemo(() => {
+    const start = (safePage - 1) * pageSize
+    return filtered.slice(start, start + pageSize)
+  }, [filtered, safePage, pageSize])
+
+  const allVisibleSelected = paged.length > 0 && paged.every(o => selected.has(o.id))
   const selectedOrders = filtered.filter(o => selected.has(o.id))
 
   const toggleAll = () => {
     setSelected(prev => {
-      if (filtered.every(o => prev.has(o.id))) return new Set()
-      return new Set(filtered.map(o => o.id))
+      const next = new Set(prev)
+      if (paged.every(o => next.has(o.id))) {
+        for (const o of paged) next.delete(o.id)
+      } else {
+        for (const o of paged) next.add(o.id)
+      }
+      return next
     })
   }
 
@@ -323,7 +340,7 @@ export default function InboundRecords() {
   }
 
   return (
-    <div className="page-shell">
+    <div className="mx-auto w-full max-w-none">
       {confirmation.dialog}
       <PageHeader
         title="入库记录"
@@ -427,10 +444,10 @@ export default function InboundRecords() {
             </div>
           </div>
         )}
-        <Table>
+        <Table className="[&_th]:px-2.5 [&_th]:py-2.5 [&_td]:px-2.5 [&_td]:py-2.5">
           <thead className="table-head">
             <tr>
-              <th className="w-10">
+              <th className="w-9">
                 <input
                   type="checkbox"
                   checked={allVisibleSelected}
@@ -452,12 +469,12 @@ export default function InboundRecords() {
               <th>实收/应收</th>
               <th>状态</th>
               <th>创建日期</th>
-              <th className="min-w-[320px] whitespace-nowrap">操作</th>
+              <th className="sticky right-0 z-20 min-w-[240px] border-l border-border-light bg-surface-muted whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)]">操作</th>
             </tr>
           </thead>
           <tbody className="table-body">
-            {filtered.map(o => (
-              <tr key={o.id} className="table-row">
+            {paged.map(o => (
+              <tr key={o.id} className="table-row group">
                 <td className="table-cell">
                   <input
                     type="checkbox"
@@ -467,35 +484,35 @@ export default function InboundRecords() {
                     aria-label={`选择 ${o.inboundNo}`}
                   />
                 </td>
-                <td className="table-cell">
+                <td className="table-cell whitespace-nowrap">
                   <Link to={detailUrl(o.id)} className="hover:underline" aria-label={`查看 ${o.inboundNo} 详情`}>
                     <MonoCode>{o.inboundNo}</MonoCode>
                   </Link>
                 </td>
                 <AdminCustomerCell customerId={o.customerId} scope={dataScope} />
-                <td className="table-cell text-xs">{warehouseLabel(o.warehouse)}</td>
-                <td className="table-cell text-xs">{dataScope.isAdmin ? o.inboundType : customerInboundTypeLabel(o.inboundType)}</td>
-                <td className="table-cell text-xs">{DELIVERY_METHOD_LABELS[o.deliveryMethod]}</td>
-                <td className="table-cell">
+                <td className="table-cell whitespace-nowrap text-xs">{warehouseLabel(o.warehouse)}</td>
+                <td className="table-cell whitespace-nowrap text-xs">{dataScope.isAdmin ? o.inboundType : customerInboundTypeLabel(o.inboundType)}</td>
+                <td className="table-cell whitespace-nowrap text-xs">{DELIVERY_METHOD_LABELS[o.deliveryMethod]}</td>
+                <td className="table-cell whitespace-nowrap">
                   <span className={`text-[11px] font-semibold ${!dataScope.isAdmin || o.stockSource === 'owned' ? 'text-emerald-700' : 'text-violet-700'}`}>
                     {dataScope.isAdmin ? STOCK_SOURCE_LABELS[o.stockSource] : customerInboundStockLabel(o.stockSource)}
                   </span>
                 </td>
-                <td className="table-cell text-xs">{o.eta ?? '—'}</td>
-                <td className="table-cell text-xs text-text-secondary">{o.trackingNo ?? '—'}</td>
-                <td className="table-cell text-xs">{o.boxCount}</td>
-                <td className="table-cell text-xs font-semibold">{o.totalQty}</td>
-                <td className="table-cell text-xs"><span className="font-semibold">{o.receivedQty}</span><span className="text-text-muted"> / {o.totalQty}</span></td>
-                <td className="table-cell"><InboundReceiptStatus order={o} showFlow /></td>
-                <td className="table-cell text-xs text-text-muted">{o.createdAt}</td>
-                <td className="table-cell align-middle">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                <td className="table-cell whitespace-nowrap text-[11px] text-text-secondary">{o.eta ?? '—'}</td>
+                <td className="table-cell max-w-[140px] truncate text-xs text-text-secondary" title={o.trackingNo ?? undefined}>{o.trackingNo ?? '—'}</td>
+                <td className="table-cell whitespace-nowrap text-xs">{o.boxCount}</td>
+                <td className="table-cell whitespace-nowrap text-xs font-semibold">{o.totalQty}</td>
+                <td className="table-cell whitespace-nowrap text-xs"><span className="font-semibold">{o.receivedQty}</span><span className="text-text-muted"> / {o.totalQty}</span></td>
+                <td className="table-cell whitespace-nowrap"><InboundReceiptStatus order={o} showFlow /></td>
+                <td className="table-cell whitespace-nowrap text-[11px] text-text-muted">{o.createdAt}</td>
+                <td className="table-cell sticky right-0 z-10 border-l border-border-light bg-white align-middle shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)] group-hover:bg-primary-50">
+                  <div className="flex flex-wrap items-center gap-1">
                     {canWrite && o.status === 'on_the_way' && (
                       <Button
                         type="button"
                         variant="secondary"
                         size="sm"
-                        className="whitespace-nowrap"
+                        className="whitespace-nowrap px-2 py-1 text-[11px]"
                         disabled={withdrawingId === o.id}
                         onClick={() => void handleWithdraw(o)}
                       >
@@ -504,7 +521,7 @@ export default function InboundRecords() {
                     )}
                     {canWrite && canEditInboundOrder(o.status) && (
                       <Link to={`/inbound?edit=${encodeURIComponent(o.id)}`}>
-                        <Button type="button" size="sm" className="whitespace-nowrap">
+                        <Button type="button" size="sm" className="whitespace-nowrap px-2 py-1 text-[11px]">
                           {o.status === 'draft' ? '编辑' : '修改'}
                         </Button>
                       </Link>
@@ -514,7 +531,7 @@ export default function InboundRecords() {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        className="whitespace-nowrap"
+                        className="whitespace-nowrap px-2 py-1 text-[11px]"
                         onClick={() => handleDownloadReceivingList(o)}
                       >
                         <Download className="h-3 w-3" />入库清单
@@ -526,7 +543,7 @@ export default function InboundRecords() {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        className="whitespace-nowrap"
+                        className="whitespace-nowrap px-2 py-1 text-[11px]"
                         onClick={() => void handleDownloadLabel(o, kind as InboundLabelKind)}
                       >
                         <Download className="h-3 w-3" />{kind}
@@ -537,7 +554,7 @@ export default function InboundRecords() {
                         type="button"
                         variant="danger-outline"
                         size="sm"
-                        className="whitespace-nowrap"
+                        className="whitespace-nowrap px-2 py-1 text-[11px]"
                         disabled={voiding}
                         onClick={() => void handleVoidOrders([o])}
                       >
@@ -549,7 +566,7 @@ export default function InboundRecords() {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        className="whitespace-nowrap"
+                        className="whitespace-nowrap px-2 py-1 text-[11px]"
                         onClick={() => setDetail(o)}
                       >
                         重新下单
@@ -561,7 +578,13 @@ export default function InboundRecords() {
             ))}
           </tbody>
         </Table>
-        <TableFooter total={filtered.length} />
+        <TableFooter
+          total={filtered.length}
+          page={safePage}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={s => { setPageSize(s); setPage(1) }}
+        />
       </Card>
 
       <InboundDetailDrawer

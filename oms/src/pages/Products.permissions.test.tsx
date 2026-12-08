@@ -153,6 +153,26 @@ test('入库写入账号保留在途直接操作按钮、收货上架状态与�
   assert.ok(labels(render(<InboundRecovery orders={[inbound]} />)).includes('取消待核对请求'))
 })
 
+test('入库记录默认按每页 20 条分页，使用全宽表格与右侧固定操作列', t => {
+  environment(t, ['inbound:read', 'inbound:write'])
+  const many = Array.from({ length: 25 }, (_, i) => ({
+    ...inbound,
+    id: `inbound-page-${i + 1}`,
+    inboundNo: `RVTKL9001-PAGE-${String(i + 1).padStart(2, '0')}`,
+    trackingNo: 'JM15-22,JM26-22,JM17-22,JM27-22,JM53-22,JM54-22',
+  }))
+  setInboundOrders(many)
+  t.after(() => setInboundOrders([]))
+  const html = render(<InboundRecords />, '/inbound/records')
+  assert.ok(html.includes('RVTKL9001-PAGE-01'))
+  assert.ok(html.includes('RVTKL9001-PAGE-20'))
+  assert.ok(!html.includes('RVTKL9001-PAGE-21'))
+  assert.ok(html.includes('共 25 条 · 第 1 / 2 页'))
+  assert.ok(html.includes('100 条/页'))
+  assert.ok(html.includes('max-w-none'))
+  assert.ok(html.includes('sticky right-0'))
+})
+
 test('原入库记录损坏时提供中文核对和返回入口，不提供重试或清除操作', t => {
   environment(t, ['inbound:read', 'inbound:write'])
   localStorage.setItem(inboundPendingKey('readonly', 'TKL9001', inbound.inboundNo), JSON.stringify({ version: 1, kind: 'update', customerCode: 'TKL9001', inboundNo: inbound.inboundNo, body: {}, localOrder: inbound, createdAt: '2026-11-02' }))

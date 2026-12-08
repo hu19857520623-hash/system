@@ -230,7 +230,7 @@ export function TableFooter({
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-light px-4 py-3 text-xs text-text-muted">
-      <span>共 {total} 条</span>
+      <span>{paginated ? `共 ${total} 条 · 第 ${safePage} / ${pages} 页` : `共 ${total} 条`}</span>
       {paginated && (
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-1">
@@ -257,11 +257,12 @@ export function TableFooter({
           <button type="button" onClick={() => go(pages)} disabled={safePage >= pages} className="rounded px-2 py-1 hover:bg-surface-muted disabled:opacity-40">末页</button>
         </div>
         <select
+          aria-label="每页显示条数"
           value={pageSize}
           onChange={e => onPageSizeChange?.(Number(e.target.value))}
           className="rounded-lg border border-border bg-white px-2 py-1 text-xs"
         >
-          {[10, 20, 50].map(s => <option key={s} value={s}>{s} 条/页</option>)}
+          {[10, 20, 50, 100].map(s => <option key={s} value={s}>{s} 条/页</option>)}
         </select>
       </div>
       )}
