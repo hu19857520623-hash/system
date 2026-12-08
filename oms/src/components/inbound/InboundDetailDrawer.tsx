@@ -5,7 +5,7 @@ import { displaySku, displaySkuText } from '../../data/skuDisplay'
 import { sortInboundBoxLines } from '../../data/inboundBoxLines'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { X, Download, Printer } from 'lucide-react'
+import { X, Download } from 'lucide-react'
 import { Button, MonoCode } from '../ui'
 import { InboundReceiptStatus } from './InboundReceiptStatus'
 import {
@@ -13,14 +13,12 @@ import {
   customerInboundTypeLabel, customerInboundStockLabel,
 } from '../../data/mockData'
 import { useRole } from '../../auth/RoleContext'
-import { PrintCodeTypeDialog } from '../PrintCodeTypeDialog'
-import type { LabelCodeType } from '../../data/barcodeLabelTemplate'
 import { useDataScope } from '../../auth/useDataScope'
 import { getCustomerSkuDisplay } from '../../data/skuCode'
 import { isSysAdmin } from '../../data/dataScope'
 import { INBOUND_DOWNLOAD_ITEMS } from '../../data/customerShipFlows'
-import { downloadInboundLabelHtml, printInboundLabels, type InboundLabelKind } from '../../data/inboundLabelPrint'
-import { downloadInboundReceivingList, printInboundReceivingList } from '../../data/inboundReceivingListPrint'
+import { downloadInboundLabelHtml, type InboundLabelKind } from '../../data/inboundLabelPrint'
+import { downloadInboundReceivingList } from '../../data/inboundReceivingListPrint'
 import { useProducts } from '../../data/inventoryStore'
 import { getInboundOrdersSnapshot, setInboundOrders } from '../../data/entityStore'
 import { apiDelete, authSessionScope } from '../../api/client'
@@ -47,7 +45,6 @@ const TIMELINE: Record<string, string[]> = {
 export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mode = 'drawer' }: InboundDetailDrawerProps) {
   const { role, can } = useRole()
   const canWrite = can('inbound:write')
-  const [printKind, setPrintKind] = useState<InboundLabelKind | null>(null)
   const dataScope = useDataScope()
   const customerView = !isSysAdmin(role)
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null)
@@ -64,7 +61,6 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
   useEffect(() => {
     setConfirmReorder(false)
     setFeedback(null)
-    setPrintKind(null)
     setVoiding(false); setWithdrawing(false); setReordering(false)
   }, [order?.id, sessionScope])
 
@@ -86,24 +82,9 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
     setFeedback({ type, text: displaySkuText(type === 'err' ? userFacingError(text) : text) })
   }
 
-  const handlePrint = async (kind: InboundLabelKind, codeType: LabelCodeType) => {
-    const currentView = captureView()
-    const ok = await printInboundLabels(kind === 'SKU 标签' ? skuLabelOrder : order, kind, undefined, codeType)
-    if (ok && currentView()) {
-      showFeedback('ok', `已打开${kind}打印预览`)
-    }
-    return ok
-  }
-
   const handleDownloadReceivingList = () => {
     downloadInboundReceivingList(order, products)
     showFeedback('ok', '已下载入库清单')
-  }
-
-  const handlePrintReceivingList = () => {
-    if (printInboundReceivingList(order, products)) {
-      showFeedback('ok', '已打开入库清单打印预览')
-    }
   }
 
   const handleDownload = async (kind: InboundLabelKind) => {
@@ -343,24 +324,11 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
           {['on_the_way', 'draft'].includes(order.status) && (
             <div className="rounded-xl bg-amber-50 p-4 ring-1 ring-amber-100">
               <p className="text-xs font-semibold text-amber-900">提交后请打印入库清单与标签</p>
-              <p className="mt-1 text-[11px] text-amber-800">在途即可下载入库清单做人工清点；箱唛与 SKU 标签贴于外箱，便于海外仓收货</p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {order.status !== 'draft' && (
-                  <Button variant="secondary" size="sm" onClick={handlePrintReceivingList}>
-                    <Printer className="h-3 w-3" /> 打印入库清单
-                  </Button>
-                )}
-                {INBOUND_DOWNLOAD_ITEMS.map(l => (
-                  <Button key={l} variant="secondary" size="sm" onClick={() => setPrintKind(l as InboundLabelKind)}>
-                    <Printer className="h-3 w-3" /> 打印{l}
-                  </Button>
-                ))}
-              </div>
+              <p className="mt-1 text-[11px] text-amber-800">在途即可在下方下载入库清单做人工清点；箱唛与 SKU 标签贴于外箱，便于海外仓收货</p>
             </div>
           )}
         </div>
 
-        {printKind && <PrintCodeTypeDialog title={printKind} initialType={printKind === '箱唛' ? 'barcode' : 'qr'} onClose={() => setPrintKind(null)} onConfirm={type => handlePrint(printKind, type)} />}
         <div className="border-t border-border-light p-4 flex flex-wrap gap-2">
           {canWrite && order.status === 'on_the_way' && (
             <Button variant="secondary" size="sm" disabled={withdrawing} onClick={() => void handleWithdraw()}>
@@ -385,11 +353,6 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
           {canWrite && canVoidInboundOrder(order.status) && (
             <Button variant="danger-outline" size="sm" disabled={voiding} onClick={() => void handleVoid()}>
               {voiding ? '作废中…' : '作废'}
-            </Button>
-          )}
-          {canWrite && canReorderInboundOrder(order.status) && (
-            <Button size="sm" disabled={!confirmReorder || reordering} onClick={() => void handleReorderSubmit()}>
-              {reordering ? '提交中…' : '提交'}
             </Button>
           )}
           {canWrite && order.status === 'draft' && !order.erpRevision && (
