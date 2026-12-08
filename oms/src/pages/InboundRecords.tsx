@@ -2,9 +2,9 @@ import { useAsyncViewScope } from '../utils/useAsyncViewScope'
 import { authSessionScope } from '../api/client'
 
 import { userFacingError } from '../utils/userFacingError'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { RefreshCw, Download, ChevronDown } from 'lucide-react'
 import {
   Button, Card, PageHeader, MonoCode, Tabs, Table, TableFooter, Select, StatCard,
@@ -78,10 +78,22 @@ function applyInboundFilters(list: InboundOrder[], f: InboundFilters, forCustome
   })
 }
 
-function InboundDownloadMenu({
+interface InboundRowMenuItem {
+  label: string
+  onClick: () => void
+  icon?: ReactNode
+  danger?: boolean
+  disabled?: boolean
+}
+
+function InboundRowMenu({
+  label,
+  icon,
   items,
 }: {
-  items: { label: string; onClick: () => void }[]
+  label: string
+  icon?: ReactNode
+  items: InboundRowMenuItem[]
 }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
@@ -93,7 +105,7 @@ function InboundDownloadMenu({
     const updatePosition = () => {
       const rect = btnRef.current?.getBoundingClientRect()
       if (!rect) return
-      const menuWidth = 128
+      const menuWidth = 132
       const menuHeight = items.length * 34 + 12
       const openUp = window.innerHeight - rect.bottom < menuHeight + 8 && rect.top > menuHeight + 8
       setPos({
@@ -129,13 +141,13 @@ function InboundDownloadMenu({
         onClick={() => setOpen(v => !v)}
         className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-white px-2 py-1 text-[11px] font-medium text-text-primary shadow-xs ring-1 ring-border transition-all hover:bg-surface-muted active:scale-[0.98]"
       >
-        <Download className="h-3 w-3" />下载标签<ChevronDown className="h-3 w-3" />
+        {icon}{label}<ChevronDown className="h-3 w-3" />
       </button>
       {open && pos && typeof document !== 'undefined' && createPortal(
         <div
           ref={menuRef}
           role="menu"
-          style={{ position: 'fixed', top: pos.top, left: pos.left, width: 128 }}
+          style={{ position: 'fixed', top: pos.top, left: pos.left, width: 132 }}
           className="z-50 rounded-lg border border-border-light bg-white py-1 shadow-lg"
         >
           {items.map(item => (
@@ -143,10 +155,15 @@ function InboundDownloadMenu({
               key={item.label}
               type="button"
               role="menuitem"
+              disabled={item.disabled}
               onClick={() => { setOpen(false); item.onClick() }}
-              className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-xs text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+              className={`flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-xs disabled:opacity-40 ${
+                item.danger
+                  ? 'text-red-600 hover:bg-red-50'
+                  : 'text-text-secondary hover:bg-surface-muted hover:text-text-primary'
+              }`}
             >
-              <Download className="h-3 w-3 shrink-0" />
+              {item.icon}
               {item.label}
             </button>
           ))}
@@ -158,6 +175,7 @@ function InboundDownloadMenu({
 }
 
 export default function InboundRecords() {
+  const navigate = useNavigate()
   const dataScope = useDataScope()
   const { role, can } = useRole()
   const canWrite = can('inbound:write')
@@ -586,50 +604,38 @@ export default function InboundRecords() {
                 <td className="table-cell whitespace-nowrap"><InboundReceiptStatus order={o} /></td>
                 <td className="table-cell whitespace-nowrap text-[11px] text-text-muted">{o.createdAt}</td>
                 <td className="table-cell sticky right-0 z-10 border-l border-border-light bg-white align-middle shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)] group-hover:bg-primary-50">
-                  <div className="flex flex-wrap items-center gap-1">
-                    {canWrite && o.status === 'on_the_way' && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="whitespace-nowrap px-2 py-1 text-[11px]"
-                        disabled={withdrawingId === o.id}
-                        onClick={() => void handleWithdraw(o)}
-                      >
-                        {withdrawingId === o.id ? '撤回中…' : '撤回为草稿'}
-                      </Button>
-                    )}
-                    {canWrite && canEditInboundOrder(o.status) && (
-                      <Link to={`/inbound?edit=${encodeURIComponent(o.id)}`}>
-                        <Button type="button" size="sm" className="whitespace-nowrap px-2 py-1 text-[11px]">
-                          {o.status === 'draft' ? '编辑' : '修改'}
-                        </Button>
-                      </Link>
-                    )}
+                  <div className="flex flex-nowrap items-center gap-1">
                     {o.status !== 'voided' && (
-                      <InboundDownloadMenu
+                      <InboundRowMenu
+                        label="下载标签"
+                        icon={<Download className="h-3 w-3" />}
                         items={[
                           ...(!['draft', 'voided'].includes(o.status)
-                            ? [{ label: '入库清单', onClick: () => handleDownloadReceivingList(o) }]
+                            ? [{ label: '入库清单', icon: <Download className="h-3 w-3 shrink-0" />, onClick: () => handleDownloadReceivingList(o) }]
                             : []),
                           ...INBOUND_DOWNLOAD_ITEMS.map(kind => ({
                             label: kind,
+                            icon: <Download className="h-3 w-3 shrink-0" />,
                             onClick: () => void handleDownloadLabel(o, kind as InboundLabelKind),
                           })),
                         ]}
                       />
                     )}
-                    {canWrite && canVoidInboundOrder(o.status) && (
-                      <Button
-                        type="button"
-                        variant="danger-outline"
-                        size="sm"
-                        className="whitespace-nowrap px-2 py-1 text-[11px]"
-                        disabled={voiding}
-                        onClick={() => void handleVoidOrders([o])}
-                      >
-                        {voiding ? '作废中…' : '作废'}
-                      </Button>
+                    {canWrite && (
+                      <InboundRowMenu
+                        label="更多操作"
+                        items={[
+                          ...(canEditInboundOrder(o.status)
+                            ? [{ label: o.status === 'draft' ? '编辑' : '修改', onClick: () => navigate(`/inbound?edit=${encodeURIComponent(o.id)}`) }]
+                            : []),
+                          ...(o.status === 'on_the_way'
+                            ? [{ label: withdrawingId === o.id ? '撤回中…' : '撤回为草稿', disabled: withdrawingId === o.id, onClick: () => void handleWithdraw(o) }]
+                            : []),
+                          ...(canVoidInboundOrder(o.status)
+                            ? [{ label: voiding ? '作废中…' : '作废', danger: true, disabled: voiding, onClick: () => void handleVoidOrders([o]) }]
+                            : []),
+                        ]}
+                      />
                     )}
                     {canWrite && canReorderInboundOrder(o.status) && (
                       <Button

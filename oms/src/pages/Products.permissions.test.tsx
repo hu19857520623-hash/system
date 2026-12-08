@@ -135,12 +135,11 @@ test('入库写入账号保留在途直接操作按钮、收货上架状态与�
   t.after(() => setInboundOrders([]))
   pendingInbound()
   const list = render(<InboundRecords />, '/inbound/records')
-  assert.ok(/href="\/inbound\?edit=/.test(list))
   const listButtons = labels(list)
-  for (const label of ['撤回为草稿', '修改', '下载标签', '作废']) {
+  for (const label of ['下载标签', '更多操作']) {
     assert.ok(listButtons.includes(label), `missing list button: ${label}`)
   }
-  for (const label of ['打印标签', '入库清单', '箱唛', 'SKU 标签']) {
+  for (const label of ['打印标签', '入库清单', '箱唛', 'SKU 标签', '撤回为草稿', '修改', '作废']) {
     assert.ok(!listButtons.includes(label), `unexpected inline button: ${label}`)
   }
   assert.ok(list.includes('收货上架'))
