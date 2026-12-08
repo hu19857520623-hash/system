@@ -247,4 +247,34 @@ describe('CustomerProvisioningService', () => {
     await expect(service.update(42, { contactPhone: customer.contactPhone })).resolves.toMatchObject({ oms: { portalUsername: 'cus-042' } })
     await expect(service.resetTemporaryPassword({ id: customer.id }, { temporaryPassword: 'abcdef' })).resolves.toMatchObject({ oms: { portalUsername: 'cus-042' } })
   })
+
+  it('allows disabling a customer with an OMS account even without a portal user or with legacy short phone', async () => {
+    const portalWithoutUser = {
+      id: 'erp-customer-cus-042',
+      type: 'ecommerce',
+      warehouse: 'WMS-JHB-01',
+      permissions: '["dashboard:read"]',
+      portalUserId: null,
+      portalUsername: null,
+      portalLoginEmail: null,
+      portalMustChangePassword: null,
+    }
+    const existingLegacy = { ...customer, contactPhone: '1234', status: 1 }
+    const disabledCustomer = { ...existingLegacy, status: 0 }
+    tx.customer.findUnique.mockResolvedValue(existingLegacy)
+    tx.customer.update.mockResolvedValue(disabledCustomer)
+    tx.$queryRaw.mockResolvedValueOnce([portalWithoutUser])
+    tx.$executeRaw.mockResolvedValue(1)
+
+    await expect(
+      service.update(42, {
+        customerName: existingLegacy.customerName,
+        contactPhone: '1234',
+        status: 0,
+      }),
+    ).resolves.toMatchObject({
+      customer: { status: 0 },
+      oms: { omsStatus: 'disabled', portalReady: false },
+    })
+  })
 })

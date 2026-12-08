@@ -200,8 +200,11 @@ export class CustomerProvisioningService {
         }
 
         if (!normalizedUsername && data.contactPhone?.trim()) {
-          const desiredUsername = this.resolvePortalUsernameFromPhone(data.contactPhone)
-          const phoneChanged = desiredUsername !== normalizePortalLoginPhone(existing.contactPhone)
+          const rawPhoneChanged = data.contactPhone.trim() !== String(existing.contactPhone || '').trim()
+          const desiredUsername = (rawPhoneChanged || (!account.portalUserId && passwordHash))
+            ? this.resolvePortalUsernameFromPhone(data.contactPhone)
+            : ''
+          const phoneChanged = Boolean(desiredUsername) && desiredUsername !== normalizePortalLoginPhone(existing.contactPhone)
           if (account.portalUserId && phoneChanged) {
             try {
               await this.assertUsernameAvailable(tx, desiredUsername, account.id)
@@ -210,7 +213,7 @@ export class CustomerProvisioningService {
               if (!(error instanceof ConflictException)) throw error
               normalizedUsername = this.requireUsername(customer.customerCode)
             }
-          } else if (!account.portalUserId) {
+          } else if (!account.portalUserId && passwordHash) {
             normalizedUsername = desiredUsername
           }
         }

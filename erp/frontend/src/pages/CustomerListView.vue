@@ -60,6 +60,8 @@ const detailRow = ref<ReturnType<typeof mapCustomer> | null>(null)
 const skuHoldings = ref<{ sku: string; productName: string; quantity: number; unitPrice: number | null }[]>([])
 const saving = ref(false)
 const editingId = ref<number | null>(null)
+const editingOriginal = ref<{ email: string; phone: string } | null>(null)
+const statusTogglingId = ref<number | null>(null)
 const warehouseOptions = ref<{ code: string; name: string }[]>([])
 const passwordVisible = ref(false)
 const passwordCustomer = ref<ReturnType<typeof mapCustomer> | null>(null)
@@ -185,7 +187,15 @@ const createRules: FormRules = {
 const editRules: FormRules = {
   customerName: [{ validator: requiredTextValidator('客户名称', 200), trigger: 'blur' }],
   companyName: [{ max: 200, message: '公司名称不能超过 200 个字符', trigger: 'blur' }],
-  contactEmail: [{ validator: emailValidator('邮箱', false, 120), trigger: 'blur' }],
+  contactEmail: [{
+    validator: (_rule: unknown, value: unknown, callback: ValidationCallback) => {
+      const email = String(value ?? '').trim().toLowerCase()
+      if (!email || email === editingOriginal.value?.email) callback()
+      else if (email.length > 120 || !EMAIL_PATTERN.test(email)) callback(new Error('请输入有效的邮箱'))
+      else callback()
+    },
+    trigger: 'blur',
+  }],
   contactName: [{ max: 50, message: '联系人不能超过 50 个字符', trigger: 'blur' }],
   contactPhone: [{ max: 30, message: '联系电话不能超过 30 个字符', trigger: 'blur' }],
 }
@@ -204,7 +214,11 @@ async function validateForm(instance: FormInstance | undefined) {
   try {
     await instance.validate()
     return true
-  } catch {
+  } catch (fields: any) {
+    const firstMsg = fields && typeof fields === 'object'
+      ? Object.values(fields).flat().map((item: any) => item?.message).find(Boolean)
+      : ''
+    if (firstMsg) ElMessage.warning(String(firstMsg))
     return false
   }
 }
@@ -290,6 +304,10 @@ function openCreate() {
 
 function openEdit(row: any) {
   editingId.value = row.id
+  editingOriginal.value = {
+    email: String(row.email || '').trim().toLowerCase(),
+    phone: String(row.phone || '').trim(),
+  }
   form.value = {
     customerCode: row.code,
     customerName: row.company,
@@ -439,18 +457,43 @@ async function loadWarehouses() {
   }
 }
 
+async function toggleCustomerStatus(row: any) {
+  if (!canEdit.value || row.readOnly || statusTogglingId.value !== null) return
+  const nextStatus: 0 | 1 = row.statusCode === 1 ? 0 : 1
+  const label = nextStatus === 0 ? '停用' : '启用'
+  const hint = nextStatus === 0 ? '停用后该客户将无法登录 OMS。' : '启用后该客户可恢复使用与登录 OMS。'
+  try {
+    await erpConfirm(`确认${label}客户「${row.company}（${row.code}）」？${hint}`, `${label}客户`, { type: 'warning' })
+  } catch {
+    return
+  }
+  statusTogglingId.value = row.id
+  try {
+    await customerApi.update(row.id, { status: nextStatus })
+    ElMessage.success(`客户已${label}`)
+    await reloadAll()
+  } catch (e: any) {
+    ElMessage.error(userFacingError(displaySkuText(e?.message || `${label}失败`)))
+  } finally {
+    statusTogglingId.value = null
+  }
+}
+
 async function submitEdit() {
   if (!editingId.value || !(await validateForm(editFormRef.value))) return
   saving.value = true
   try {
-    await customerApi.update(editingId.value, {
+    const email = form.value.contactEmail.trim().toLowerCase()
+    const phone = form.value.contactPhone.trim()
+    const payload: Record<string, unknown> = {
       customerName: form.value.customerName.trim(),
       companyName: form.value.companyName.trim() || undefined,
-      contactEmail: form.value.contactEmail.trim().toLowerCase() || undefined,
       contactName: form.value.contactName.trim() || undefined,
-      contactPhone: form.value.contactPhone.trim() || undefined,
-      status: form.value.status as 0 | 1,
-    })
+      status: Number(form.value.status) === 0 ? 0 : 1,
+    }
+    if (email && email !== editingOriginal.value?.email) payload.contactEmail = email
+    if (phone && phone !== editingOriginal.value?.phone) payload.contactPhone = phone
+    await customerApi.update(editingId.value, payload)
     ElMessage.success('已保存')
     editVisible.value = false
     await reloadAll()
@@ -590,11 +633,21 @@ onMounted(() => {
             <span class="account-status" :class="{ 'is-active': row.statusCode === 1 }">{{ row.status }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="248" fixed="right" align="right" class-name="ops-col">
+        <el-table-column label="操作" width="290" fixed="right" align="right" class-name="ops-col">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button v-if="app.hasPerm('pricing.set') && !row.readOnly && row.id > 0" link type="primary" size="small" @click="catalogTierCustomerId=row.id;catalogTierVisible=true">价格档位</el-button>
             <el-button v-if="canEdit && !row.readOnly" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
+            <el-button
+              v-if="canEdit && !row.readOnly"
+              link
+              :type="row.statusCode === 1 ? 'danger' : 'success'"
+              size="small"
+              :loading="statusTogglingId === row.id"
+              @click="toggleCustomerStatus(row)"
+            >
+              {{ row.statusCode === 1 ? '停用' : '启用' }}
+            </el-button>
             <el-button
               v-if="canResetPortalPassword && !row.readOnly && row.omsType"
               link
