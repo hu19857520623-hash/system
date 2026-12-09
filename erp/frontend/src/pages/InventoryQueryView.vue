@@ -110,7 +110,8 @@ const skuOptions = ref<any[]>([])
 const skuSearchLoading = ref(false)
 
 const qtyTypeOptions = [
-  { value: 'available', label: '总库存' },
+  { value: 'available', label: '可用库存' },
+  { value: 'total', label: '总库存' },
   { value: 'locked', label: '锁定' },
 ]
 
@@ -210,6 +211,11 @@ function rowIndex(index: number) {
   return (page.value - 1) * pageSize.value + index + 1
 }
 
+function totalStockQty(row: { totalQty?: number; availableQty?: number; lockedQty?: number; pendingOutboundQty?: number }) {
+  if (row.totalQty != null) return Number(row.totalQty) || 0
+  return (Number(row.availableQty) || 0) + (Number(row.lockedQty ?? row.pendingOutboundQty) || 0)
+}
+
 function incomingQty(row: { inTransitQty?: number; pendingPutawayQty?: number }) {
   return (Number(row.inTransitQty) || 0) + (Number(row.pendingPutawayQty) || 0)
 }
@@ -224,10 +230,10 @@ function exportRows(list = rows.value) {
     ElMessage.warning('没有可导出的数据')
     return
   }
-  const headers = ['SKU', '商品名', '来源', '品类', '客户代码', '客户名称', '总库存', '锁定', '在途', '退件数']
+  const headers = ['SKU', '商品名', '来源', '品类', '客户代码', '客户名称', '总库存', '可用库存', '锁定', '在途', '退件数']
   const lines = list.map((r) => [
     r.sku, r.productName, isCatalogPoolCustomerCode(r.customerCode) ? '货盘' : 'OMS', r.category, r.customerCode,
-    r.customerName, r.availableQty ?? 0, r.lockedQty ?? 0, incomingQty(r), r.returnQty ?? 0,
+    r.customerName, totalStockQty(r), r.availableQty ?? 0, r.lockedQty ?? r.pendingOutboundQty ?? 0, incomingQty(r), r.returnQty ?? 0,
   ])
   const bom = '\uFEFF'
   const content = bom + [headers.join(','), ...lines.map((l) => l.map(escapeCsv).join(','))].join('\n')
@@ -590,7 +596,7 @@ watch([page, pageSize], () => load())
         <div class="filter-item filter-item--range">
           <label>数量区间</label>
           <div class="range-inputs">
-            <el-select v-model="filters.qtyType" size="small" style="width:76px">
+            <el-select v-model="filters.qtyType" size="small" style="width:92px">
               <el-option v-for="o in qtyTypeOptions" :key="o.value" :label="o.label" :value="o.value" />
             </el-select>
             <el-input v-model="filters.qtyMin" placeholder="最小" size="small" />
@@ -677,7 +683,10 @@ watch([page, pageSize], () => load())
 
         <el-table-column label="库存数量" align="center">
           <el-table-column label="总库存" min-width="80" align="right">
-            <template #default="{ row }"><strong class="qty-num">{{ row.availableQty ?? 0 }}</strong></template>
+            <template #default="{ row }"><strong class="qty-num">{{ totalStockQty(row) }}</strong></template>
+          </el-table-column>
+          <el-table-column label="可用库存" min-width="84" align="right">
+            <template #default="{ row }"><strong class="qty-num qty-available">{{ row.availableQty ?? 0 }}</strong></template>
           </el-table-column>
           <el-table-column label="锁定" min-width="64" align="right">
             <template #default="{ row }"><span class="qty-num">{{ row.lockedQty ?? row.pendingOutboundQty ?? 0 }}</span></template>
@@ -991,6 +1000,10 @@ watch([page, pageSize], () => load())
 .qty-num {
   font-variant-numeric: tabular-nums;
   font-family: var(--font-mono, Consolas, monospace);
+}
+
+.qty-available {
+  color: var(--el-color-success);
 }
 
 .title-cn { color: var(--el-text-color-primary); line-height: 1.4; }
