@@ -230,10 +230,10 @@ function exportRows(list = rows.value) {
     ElMessage.warning('没有可导出的数据')
     return
   }
-  const headers = ['SKU', '商品名', '来源', '品类', '客户代码', '客户名称', '总库存', '可用库存', '锁定', '在途', '退件数']
+  const headers = ['SKU', '商品名', '来源', '品类', '客户代码', '客户名称', '库位', '总库存', '可用库存', '锁定', '在途', '退件数']
   const lines = list.map((r) => [
     r.sku, r.productName, isCatalogPoolCustomerCode(r.customerCode) ? '货盘' : 'OMS', r.category, r.customerCode,
-    r.customerName, totalStockQty(r), r.availableQty ?? 0, r.lockedQty ?? r.pendingOutboundQty ?? 0, incomingQty(r), r.returnQty ?? 0,
+    r.customerName, r.locationSummary || r.locationCodes || '', totalStockQty(r), r.availableQty ?? 0, r.lockedQty ?? r.pendingOutboundQty ?? 0, incomingQty(r), r.returnQty ?? 0,
   ])
   const bom = '\uFEFF'
   const content = bom + [headers.join(','), ...lines.map((l) => l.map(escapeCsv).join(','))].join('\n')

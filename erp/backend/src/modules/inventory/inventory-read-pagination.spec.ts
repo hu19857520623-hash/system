@@ -118,4 +118,36 @@ describe('inventory reads past 5000 rows', () => {
     prisma.$queryRawUnsafe.mockRejectedValue(Error('SQL connection lost') as never)
     await expect(fetchOmsProductRows(prisma as any, {})).rejects.toThrow('无法读取 OMS 商品，请稍后重试')
   })
+
+  it('aggregates warehouse location codes and quantities for inventory query export', async () => {
+    const product = { id: 1n, sku: 'TKL0007-LOC', remark: null }
+    const warehouse = { warehouseCode: 'WMS-JHB-01' }
+    const stock = [{ ...warehouse, id: 1n, productId: 1n, sku: product.sku, availableQty: 15, lockedQty: 0, totalQty: 15 }]
+    const { service, prisma } = serviceWith([])
+    Object.assign(prisma, {
+      product: { findMany: jest.fn().mockResolvedValue([product]) },
+      productPricing: { findMany: jest.fn().mockResolvedValue([]) },
+      inventory: { findMany: jest.fn().mockResolvedValue(stock) },
+      inventoryLocation: {
+        findMany: jest.fn().mockResolvedValue([
+          { sku: product.sku, warehouseCode: warehouse.warehouseCode, locationCode: 'B-02-01', qty: 5 },
+          { sku: product.sku, warehouseCode: warehouse.warehouseCode, locationCode: 'A-01-01', qty: 4 },
+          { sku: product.sku, warehouseCode: warehouse.warehouseCode, locationCode: 'A-01-01', qty: 6 },
+        ]),
+      },
+      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+    })
+    prisma.warehouse.findMany.mockResolvedValue([warehouse])
+    jest.spyOn(service as any, 'loadInboundReceivedMeta').mockResolvedValue({
+      productIds: [product.id], productIdSet: new Set([product.id]), bySkuWh: new Map(),
+    })
+    jest.spyOn(service as any, 'loadPipelineQtyMap').mockResolvedValue(new Map())
+
+    const result = await service.query({ dataSource: 'oms' })
+    expect(result.items).toMatchObject([{
+      sku: product.sku,
+      locationCodes: 'A-01-01; B-02-01',
+      locationSummary: 'A-01-01(10); B-02-01(5)',
+    }])
+  })
 })

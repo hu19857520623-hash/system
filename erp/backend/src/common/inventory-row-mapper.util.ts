@@ -200,6 +200,8 @@ export type ErpWarehouseRowInput = {
   referenceNo?: string
   inboundNo?: string
   putawayQty?: number
+  locationCodes?: string
+  locationSummary?: string
   alertQty?: number
   sortKey?: number
 }
@@ -242,6 +244,8 @@ export function buildErpWarehouseInventoryRow(input: ErpWarehouseRowInput) {
     referenceNo: input.referenceNo || '',
     inboundNo: input.inboundNo || '',
     putawayQty: input.putawayQty ?? 0,
+    locationCodes: input.locationCodes || '',
+    locationSummary: input.locationSummary || '',
     returnQty: input.returnQty ?? 0,
     finalPrice: input.finalPrice ?? null,
     dataSource: 'erp' as const,
@@ -307,6 +311,8 @@ export function buildOmsWarehouseInventoryRow(input: OmsWarehouseRowInput) {
     referenceNo: '',
     inboundNo: '',
     putawayQty: 0,
+    locationCodes: '',
+    locationSummary: '',
     finalPrice: input.price != null ? Number(input.price) : null,
     dataSource: 'oms' as const,
     dataSourceLabel: inventoryDataSourceLabel('oms', stockSource),

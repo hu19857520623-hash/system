@@ -227,7 +227,7 @@ export class InventoryService {
     const whMap = new Map(warehouses.map((w) => [w.warehouseCode, w] as [string, typeof w]))
     const skus = rows.map((r) => r.sku)
     const supplierIds = [...new Set(products.map((p) => p.supplierId).filter(Boolean))] as bigint[]
-    const [suppliers, pricingRows, pipelineMap] = await Promise.all([
+    const [suppliers, pricingRows, pipelineMap, locationRows] = await Promise.all([
       supplierIds.length
         ? this.prisma.supplier.findMany({ where: { id: { in: supplierIds } }, select: { id: true, supplierCode: true, supplierName: true } })
         : [],
@@ -238,8 +238,28 @@ export class InventoryService {
           })
         : [],
       this.loadPipelineQtyMap(whList.length ? whList : whCodes),
+      skus.length && whCodes.length && this.prisma.inventoryLocation
+        ? this.prisma.inventoryLocation.findMany({
+            where: {
+              sku: { in: [...new Set(skus)] },
+              warehouseCode: { in: whCodes },
+              qty: { gt: 0 },
+            },
+            select: { sku: true, warehouseCode: true, locationCode: true, qty: true },
+            orderBy: [{ locationCode: 'asc' }],
+          })
+        : [],
     ])
     const supMap = new Map(suppliers.map((s) => [Number(s.id), s] as [number, typeof s]))
+    const locationMapBySkuWh = new Map<string, Map<string, number>>()
+    for (const loc of locationRows) {
+      const locCode = String(loc.locationCode || '').trim()
+      if (!locCode) continue
+      const key = `${loc.sku}::${loc.warehouseCode}`
+      const locQtyMap = locationMapBySkuWh.get(key) || new Map<string, number>()
+      locQtyMap.set(locCode, (locQtyMap.get(locCode) || 0) + (Number(loc.qty) || 0))
+      locationMapBySkuWh.set(key, locQtyMap)
+    }
     const priceMap = new Map<string, (typeof pricingRows)[number]>()
     for (const p of pricingRows) {
       for (const key of catalogSkuLookupKeys(p.sku)) {
@@ -276,6 +296,9 @@ export class InventoryService {
       const prod = prodMap.get(Number(r.productId))
       const metaKey = `${r.sku}::${r.warehouseCode}`
       const inbound = inboundMeta.bySkuWh.get(metaKey)
+      const locEntries = [...(locationMapBySkuWh.get(metaKey)?.entries() || [])].sort(([a], [b]) => a.localeCompare(b))
+      const locationCodes = locEntries.map(([locCode]) => locCode).join('; ')
+      const locationSummary = locEntries.map(([locCode, qty]) => `${locCode}(${qty})`).join('; ')
       const wh = whMap.get(r.warehouseCode)
       const supplier = prod?.supplierId ? supMap.get(Number(prod.supplierId)) : undefined
       const pricing = priceMap.get(r.sku)
@@ -312,6 +335,8 @@ export class InventoryService {
         referenceNo: inbound?.lastInboundNo || '',
         inboundNo: inbound?.lastInboundNo || '',
         putawayQty: inbound?.totalPutawayQty ?? 0,
+        locationCodes,
+        locationSummary,
         sortKey: Number(r.id),
       })
     }).filter((row) => !customerKeyword || [row.customerCode, row.customerName].some(
