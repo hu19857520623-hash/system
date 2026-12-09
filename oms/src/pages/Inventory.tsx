@@ -59,6 +59,10 @@ function incomingQty(item: { inTransit: number; pendingShelving: number }) {
   return item.inTransit + item.pendingShelving
 }
 
+function lockedOutboundQty(item: { locked?: number; pendingOutbound?: number }) {
+  return (item.locked ?? 0) + (item.pendingOutbound ?? 0)
+}
+
 function getMeasuredVolume(sku: string) {
   const prod = findProductByCode(sku)
   if (!prod) return null
@@ -75,10 +79,10 @@ function getMeasuredVolume(sku: string) {
 function getQtyByType(item: ReturnType<typeof useInventoryItems>[0], type: string) {
   switch (type) {
     case 'available': return item.available
-    case 'locked': return item.locked
+    case 'locked':
+    case 'pendingOutbound': return lockedOutboundQty(item)
     case 'pendingShelving':
     case 'inTransit': return incomingQty(item)
-    case 'pendingOutbound': return item.pendingOutbound
     case 'defective': return item.defective
     case 'shipped': return item.shipped
     default: return item.available
@@ -125,6 +129,8 @@ export default function InventoryPage() {
       if (value === null) return
       if (key === 'skuMode' || key === 'customCodeMode' || key === 'productNameMode') {
         if (value === 'exact' || value === 'fuzzy') filters[key] = value
+      } else if (key === 'qtyType' && value === 'pendingOutbound') {
+        filters[key] = 'locked'
       } else filters[key] = value
     })
     return filters
@@ -241,7 +247,7 @@ export default function InventoryPage() {
     if (tab === 'catalogHoldings') list = list.filter(i => i.stockSource === 'catalog' && i.locked > 0)
     if (tab === 'low') list = list.filter(i => getInventoryStatus(i) === 'low')
     if (tab === 'out') list = list.filter(i => getInventoryStatus(i) === 'out')
-    if (tab === 'locked') list = list.filter(i => i.locked > 0)
+    if (tab === 'locked') list = list.filter(i => lockedOutboundQty(i) > 0)
     return list
   }, [tab, applied, poolTab, scopedInventory])
 
@@ -251,7 +257,7 @@ export default function InventoryPage() {
   const totalAvailable = scopedInventory.reduce((s, i) => s + i.available, 0)
   const ownedAvailable = ownedItems.reduce((s, i) => s + i.available, 0)
   const catalogHoldingQty = catalogItems.reduce((s, i) => s + i.locked, 0)
-  const totalLocked = scopedInventory.reduce((s, i) => s + i.locked, 0)
+  const totalLocked = scopedInventory.reduce((s, i) => s + lockedOutboundQty(i), 0)
   const showCatalogHoldColumn = poolTab === 'catalog' || poolTab === 'all'
 
   const tabs = [
@@ -259,7 +265,7 @@ export default function InventoryPage() {
     { id: 'catalogHoldings', label: '货盘持有', count: catalogHoldings.length },
     { id: 'low', label: '低库存', count: scopedInventory.filter(i => getInventoryStatus(i) === 'low').length },
     { id: 'out', label: '缺货', count: scopedInventory.filter(i => getInventoryStatus(i) === 'out').length },
-    { id: 'locked', label: '有锁定', count: scopedInventory.filter(i => i.locked > 0).length },
+    { id: 'locked', label: '锁定 / 待出库', count: scopedInventory.filter(i => lockedOutboundQty(i) > 0).length },
   ]
 
   const setDraftField = <K extends keyof InvFilters>(key: K, value: InvFilters[K]) => {
@@ -301,7 +307,7 @@ export default function InventoryPage() {
         <StatCard label="可用库存" value={totalAvailable.toLocaleString()} />
         <StatCard label="自有可用" value={ownedAvailable.toLocaleString()} sub={STOCK_SOURCE_LABELS.owned} />
         <StatCard label="货盘持有" value={catalogHoldingQty.toLocaleString()} sub="申购后可发" alert={catalogHoldingQty > 0} />
-        <StatCard label="锁定库存" value={totalLocked.toLocaleString()} sub="出库占用" />
+        <StatCard label="锁定 / 待出库" value={totalLocked.toLocaleString()} sub="出库占用" />
       </div>
 
       <Card className="mb-4 p-4">
@@ -324,8 +330,7 @@ export default function InventoryPage() {
               <Select label="仓库" value={draft.warehouse} onChange={v => setDraftField('warehouse', v)} options={warehouseFilterOptions()} />
               <Select label="数量类型" value={draft.qtyType} onChange={v => setDraftField('qtyType', v)} options={[
                 { value: 'available', label: '可用' },
-                { value: 'locked', label: '锁定' },
-                { value: 'pendingOutbound', label: '待出库' },
+                { value: 'locked', label: '锁定 / 待出库' },
                 { value: 'defective', label: '不良品' },
                 { value: 'inTransit', label: '在途' },
                 { value: 'shipped', label: '已出库' },
@@ -366,8 +371,7 @@ export default function InventoryPage() {
               <th className="whitespace-nowrap">库存来源</th>
               {showCatalogHoldColumn && <th className="whitespace-nowrap text-right">货盘持有</th>}
               <th className="whitespace-nowrap text-right">可用</th>
-              <th className="whitespace-nowrap text-right">待出库</th>
-              <th className="whitespace-nowrap text-right">锁定</th>
+              <th className="whitespace-nowrap text-right">锁定 / 待出库</th>
               <th className="whitespace-nowrap text-right">在途</th>
               <th className="whitespace-nowrap text-right">退件数</th>
               <th className="whitespace-nowrap text-right">不良品</th>
@@ -381,6 +385,7 @@ export default function InventoryPage() {
               const st = getInventoryStatus(item)
               const measured = getMeasuredVolume(item.sku)
               const returns = returnQtyForSku(returnOrders, item)
+              const lockedQty = lockedOutboundQty(item)
               return (
                 <tr key={item.id} className="table-row">
                   <td className="table-cell">
@@ -421,8 +426,7 @@ export default function InventoryPage() {
                       ? <span className="text-text-muted">—</span>
                       : item.available.toLocaleString()}
                   </td>
-                  <td className="table-cell text-right text-xs">{item.pendingOutbound > 0 ? item.pendingOutbound : '—'}</td>
-                  <td className="table-cell text-right text-xs">{item.locked > 0 ? <span className="font-medium text-amber-600">{item.locked}</span> : '0'}</td>
+                  <td className="table-cell text-right text-xs">{lockedQty > 0 ? <span className="font-medium text-amber-600">{lockedQty}</span> : '0'}</td>
                   <td className="table-cell text-right text-xs text-text-secondary">{incomingQty(item) > 0 ? incomingQty(item) : '—'}</td>
                   <td className="table-cell text-right text-xs">{returns > 0 ? returns : '—'}</td>
                   <td className="table-cell text-right text-xs">{item.defective > 0 ? <span className="text-red-600">{item.defective}</span> : '—'}</td>

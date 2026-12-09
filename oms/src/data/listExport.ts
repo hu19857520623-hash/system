@@ -5,7 +5,7 @@ import { STOCK_SOURCE_LABELS, warehouseLabel, getInventoryStatus, statusLabels }
 export function exportInventoryCsv(items: Array<InventoryItem & { returnQty?: number }>) {
   const rows = [[
     'SKU', '商品名称', '规格', 'EAN', '自定义编号', '仓库', '库存来源',
-    '可用', '待出库', '锁定', '在途', '退件数', '不良品', '已出库', '状态',
+    '可用', '锁定/待出库', '在途', '退件数', '不良品', '已出库', '状态',
   ]]
   for (const item of items) {
     const st = getInventoryStatus(item)
@@ -18,8 +18,7 @@ export function exportInventoryCsv(items: Array<InventoryItem & { returnQty?: nu
       warehouseLabel(item.warehouse),
       STOCK_SOURCE_LABELS[item.stockSource],
       String(item.available),
-      String(item.pendingOutbound),
-      String(item.locked),
+      String((item.locked ?? 0) + (item.pendingOutbound ?? 0)),
       String(item.inTransit + item.pendingShelving),
       String(item.returnQty ?? 0),
       String(item.defective),
