@@ -43,6 +43,7 @@ import com.takealot.pda.data.readReviewStartOutcome
 import com.takealot.pda.data.outboundStatusLabel
 import com.takealot.pda.data.pickTaskAtLocation
 import com.takealot.pda.data.requireUniqueScanSku
+import com.takealot.pda.data.reviewLines
 import com.takealot.pda.scan.ScanBus
 import com.takealot.pda.scan.QueuedScan
 import com.takealot.pda.scan.ScanDiagnostics
@@ -156,7 +157,7 @@ class OutboundViewModel : ViewModel() {
                 PdaApp.instance.workJournal.verifyResumeDetail(resume, detail.id, detail.no, detail.warehouseCode)
                 val finished = when (resume.mode) {
                     "pick" -> detail.statusKey in setOf("picked", "reviewing", "pending_relabel", "packed", "shipped", "delivered", "partial_delivered", "delivery_failed", "completed", "cancelled")
-                    "review" -> isReviewFinished(detail.statusKey)
+                    "review" -> isReviewFinished(detail)
                     else -> detail.statusKey in setOf("shipped", "delivered", "partial_delivered", "delivery_failed", "completed", "cancelled")
                 }
                 if (finished) {
@@ -401,9 +402,7 @@ class OutboundViewModel : ViewModel() {
                 "reviewing" -> detail
                 else -> throw ErpException("当前状态「${outboundStatusLabel(detail.statusKey)}」不可复核")
             }
-            nextLines = nextOrder.itemList.map {
-                LocalPickLine(it.id, it.sku.orEmpty(), it.productName.orEmpty(), if (it.pickedQty > 0) it.pickedQty else it.qty, it.locationCode.orEmpty(), 0, "review@${it.id}", it.barcode.orEmpty(), it.platformBarcode.orEmpty())
-            }
+            nextLines = nextOrder.reviewLines()
         } else {
             if (detail.statusKey != "packed") throw ErpException("当前状态「${outboundStatusLabel(detail.statusKey)}」不可发运")
             nextOrder = detail
@@ -456,9 +455,9 @@ class OutboundViewModel : ViewModel() {
         )
     }
 
-    private fun isReviewFinished(status: String) = status in setOf(
-        "pending_relabel", "packed", "shipped", "delivered", "partial_delivered", "delivery_failed", "completed", "cancelled",
-    )
+    private fun isReviewFinished(order: OutboundOrder) =
+        (order.statusKey == "pending_relabel" && !order.reviewedAt.isNullOrBlank()) ||
+            order.statusKey in setOf("packed", "shipped", "delivered", "partial_delivered", "delivery_failed", "completed", "cancelled")
 
     var reviewStartNeedsCheck by mutableStateOf(false)
         private set
@@ -488,12 +487,14 @@ class OutboundViewModel : ViewModel() {
                     }
                     else -> {
                         val statusLabel = outboundStatusLabel(latest.statusKey)
-                        if (isReviewFinished(latest.statusKey)) {
+                        if (isReviewFinished(latest)) {
                             clearOrder()
                             loadList()
                             feedback = Feedback(false, "单据当前为「$statusLabel」，请从待作业列表选择可复核单据")
                         } else {
-                            feedback = Feedback(false, "单据当前为「$statusLabel」，请返回首页，待单据恢复后继续原作业")
+                            val message = if (latest.statusKey == "pending_relabel") "请在 ERP 完成换标后继续原复核"
+                            else "单据当前为「$statusLabel」，请返回首页，待单据恢复后继续原作业"
+                            feedback = Feedback(false, message)
                             return@launch
                         }
                     }

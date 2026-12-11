@@ -9,3 +9,33 @@ fun List<LocalPickLine>.pickTaskAtLocation(location: String?, code: String): Loc
             it.locationCode.trim().equals(verifiedLocation, ignoreCase = true) && it.matchesScan(code)
     }
 }
+
+internal fun OutboundOrder.reviewLines(): List<LocalPickLine> {
+    val relabelConfirmed = !relabelConfirmedAt.isNullOrBlank()
+    val unitLabels = if (relabelConfirmed) {
+        attachments.orEmpty().filter {
+            it.fileType == "skuLabel" && (it.unitIndex ?: 0) > 0 && it.labelRole != "sourceDocument"
+        }.groupBy { it.sku.orEmpty().trim().uppercase() }
+    } else emptyMap()
+
+    return itemList.map { item ->
+        val sku = item.sku.orEmpty()
+        val reviewBarcodes = if (relabelConfirmed && item.needsRelabel) {
+            val orderLabels = unitLabels[sku.trim().uppercase()].orEmpty().map { it.platformBarcode }
+            val scannedLabel = item.newBarcode.takeUnless { item.relabelScannedAt.isNullOrBlank() }
+            (listOf(scannedLabel) + orderLabels).mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+        } else emptyList()
+        LocalPickLine(
+            id = item.id,
+            sku = sku,
+            productName = item.productName.orEmpty(),
+            qty = if (item.pickedQty > 0) item.pickedQty else item.qty,
+            locationCode = item.locationCode.orEmpty(),
+            taskKey = "review@${item.id}",
+            barcode = item.barcode.orEmpty(),
+            platformBarcode = item.platformBarcode.orEmpty(),
+            customerCode = customerCode,
+            reviewBarcodes = reviewBarcodes,
+        )
+    }
+}

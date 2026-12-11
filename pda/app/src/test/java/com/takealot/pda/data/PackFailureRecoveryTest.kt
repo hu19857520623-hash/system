@@ -9,7 +9,7 @@ import org.junit.Test
 class PackFailureRecoveryTest {
     @Test fun finishedOrderCanLeaveTheReviewScreen() {
         assertFalse(packFailureAlreadyFinished("原复核操作对应的单据或外箱内容不同。请结束本次后再重新填写，勿修改后重试", "packed"))
-        assertTrue(packFailureAlreadyFinished("当前状态不可复核（需先完成拣货）", "pending_relabel"))
+        assertFalse(packFailureAlreadyFinished("当前状态不可复核（需先完成换标）", "pending_relabel"))
     }
 
     @Test fun anOpenReviewStaysOnTheScreen() {

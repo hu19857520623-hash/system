@@ -229,17 +229,6 @@ async function main() {
     }
   }
 
-  if (detail.status === 'pending_relabel') {
-    const itemId = detail.items?.[0]?.id
-    const barcode = detail.items?.[0]?.sku || TEST_SKU
-    await erpFetch(`/outbound/${erpId}/confirm-relabel`, {
-      method: 'POST',
-      body: JSON.stringify({ items: [{ id: itemId, scannedBarcode: barcode }] }),
-    })
-    detail = await erpFetch(`/outbound/${erpId}`)
-    pass('ERP 换标', `status=${detail.status}`)
-  }
-
   if (detail.status === 'packed') {
     const ship = await erpFetch(`/outbound/${erpId}/ship`, {
       method: 'POST',
@@ -382,6 +371,15 @@ async function advanceOutbound(id) {
       })
     }
     detail = await erpFetch(`/outbound/${id}`)
+    if (detail.status === 'pending_relabel') {
+      const items = detail.items.filter(item => item.needsRelabel !== false)
+        .map(item => ({ id: item.id, scannedBarcode: item.sku }))
+      detail = await erpFetch(`/outbound/${id}/confirm-relabel`, {
+        method: 'POST',
+        body: JSON.stringify({ items }),
+      })
+      pass('ERP 换标', `status=${detail.status}`)
+    }
     if (detail.status === 'picked') {
       await erpFetch(`/outbound/${id}/start-review`, { method: 'POST', body: '{}' })
     }
@@ -395,15 +393,6 @@ async function advanceOutbound(id) {
       })
     }
     detail = await erpFetch(`/outbound/${id}`)
-    if (detail.status === 'pending_relabel') {
-      const itemId = detail.items?.[0]?.id
-      const barcode = detail.items?.[0]?.sku || TEST_SKU
-      await erpFetch(`/outbound/${id}/confirm-relabel`, {
-        method: 'POST',
-        body: JSON.stringify({ items: [{ id: itemId, scannedBarcode: barcode }] }),
-      })
-      detail = await erpFetch(`/outbound/${id}`)
-    }
     return { ok: true, status: detail.status }
   } catch (e) {
     return { ok: false, reason: e.message }

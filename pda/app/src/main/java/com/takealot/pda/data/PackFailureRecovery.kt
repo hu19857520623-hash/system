@@ -9,7 +9,7 @@ fun outboundFinishedNotice(action: String, orderNo: String, message: String, sta
     if (listOf("不要修改", "勿修改", "内容不同", "已用于其他内容", "结束本次").any { message.contains(it) }) return null
     val done = when (action) {
         "pick" -> statusKey in setOf("picked", "reviewing", "pending_relabel", "packed", "shipped", "delivered", "partial_delivered")
-        "pack" -> statusKey in setOf("pending_relabel", "packed", "shipped", "delivered", "partial_delivered")
+        "pack" -> statusKey in setOf("packed", "shipped", "delivered", "partial_delivered")
         "ship" -> statusKey in setOf("shipped", "delivered", "partial_delivered")
         else -> false
     }

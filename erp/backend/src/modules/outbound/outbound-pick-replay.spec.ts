@@ -7,7 +7,7 @@ function fixture() {
     $queryRaw:jest.fn().mockResolvedValue([]),
     sysUser:{findUnique:jest.fn(async()=>({realName:'测试拣货员',username:'test_picker'}))},
     operationLog:{findFirst:jest.fn(async()=>receipt),create:jest.fn(async({data}:any)=>{receipt=data;return data})},
-    outboundOrder:{findUnique:jest.fn(async()=>structuredClone(order)),updateMany:jest.fn(async()=>{order.status='picked';return {count:1}})},
+    outboundOrder:{findUnique:jest.fn(async()=>structuredClone(order)),updateMany:jest.fn(async({data}:any)=>{Object.assign(order,data);return {count:1}})},
     warehouseLocation:{findFirst:jest.fn(async()=>({id:1n}))},outboundPickAllocation:{create:jest.fn()},outboundOrderItem:{update:jest.fn()},
   }
   const db:any={...tx,$transaction:(fn:any)=>{const result=tail.then(()=>fn(tx));tail=result.catch(()=>{});return result}}
@@ -18,6 +18,17 @@ function fixture() {
   return {service,tx,mutation,order,payload,setReceipt:(r:any)=>{receipt=r}}
 }
 describe('pick original receipt binding and serialized replay',()=>{
+  it.each([
+    { needsRelabel: false, relabelConfirmedAt: null, nextStatus: 'picked' },
+    { needsRelabel: true, relabelConfirmedAt: null, nextStatus: 'pending_relabel' },
+    { needsRelabel: true, relabelConfirmedAt: new Date(), nextStatus: 'picked' },
+  ])('完成拣货后进入 $nextStatus 并保留拣货回执', async ({ needsRelabel, relabelConfirmedAt, nextStatus }) => {
+    const f = fixture()
+    Object.assign(f.order, { needsRelabel, relabelConfirmedAt })
+    await expect(f.service.pick(61, f.payload, 59)).resolves.toMatchObject({ status: 'picked' })
+    await expect(f.service.pickRequest(61, f.payload.clientRequestId, 59))
+      .resolves.toMatchObject({ outcome: 'confirmed', currentStatus: nextStatus })
+  })
   it('read-only lookup does not claim success from the current order status',async()=>{
     const f=fixture();f.order.status='shipped'
     await expect(f.service.pickRequest(61,'unknown-original',59)).resolves.toMatchObject({outcome:'unknown',currentStatus:'shipped'})

@@ -203,9 +203,9 @@ const APPOINTMENT_STATUSES = [
 const STATUS_MAP: Record<string, { label: string; tag: string }> = {
   pending_pick: { label: '待拣货', tag: 'warning' },
   picking: { label: '拣货中', tag: 'warning' },
-  picked: { label: '已拣货', tag: 'info' },
-  reviewing: { label: '复核中', tag: 'info' },
   pending_relabel: { label: '待换标', tag: 'warning' },
+  picked: { label: '待复核', tag: 'info' },
+  reviewing: { label: '复核中', tag: 'info' },
   packed: { label: '待发运', tag: 'success' },
   shipped: { label: '已发运', tag: 'info' },
   delivered: { label: '已送达', tag: 'success' },
@@ -218,9 +218,9 @@ const STATUS_MAP: Record<string, { label: string; tag: string }> = {
 const filterTabs = computed(() => [
   { value: 'pending_pick' as const, label: '待拣货', count: statusCounts.value.pending_pick },
   { value: 'picking' as const, label: '拣货中', count: statusCounts.value.picking },
-  { value: 'picked' as const, label: '已拣货', count: statusCounts.value.picked },
-  { value: 'reviewing' as const, label: '复核中', count: statusCounts.value.reviewing },
   { value: 'pending_relabel' as const, label: '待换标', count: statusCounts.value.pending_relabel },
+  { value: 'picked' as const, label: '待复核', count: statusCounts.value.picked },
+  { value: 'reviewing' as const, label: '复核中', count: statusCounts.value.reviewing },
   { value: 'packed' as const, label: '待发运', count: statusCounts.value.packed },
   { value: 'shipped' as const, label: '已发货', count: statusCounts.value.shipped },
   { value: 'delivered' as const, label: '已送达', count: statusCounts.value.delivered },
@@ -482,7 +482,7 @@ function rowCommands(row: any): RowAction[] {
     cmds.push({ key: 'downloadPick', command: 'downloadPick', label: '下载拣货清单' })
     cmds.push({ key: 'pick', command: 'pick', label: '完成拣货' })
   }
-  if (status === 'picked' && canPick.value) {
+  if (canPick.value && (status === 'picked' || (status === 'pending_relabel' && row.pickedAt && !row.reviewedAt))) {
     cmds.push({ key: 'returnPendingPick', command: 'returnPendingPick', label: '返回未拣货' })
   }
   if (['picked', 'reviewing'].includes(status) && canPack.value) {
@@ -525,6 +525,23 @@ function rowCommands(row: any): RowAction[] {
   }
 
   return cmds
+}
+
+const detailWorkCommand = computed(() => {
+  const row = detailOrder.value
+  if (detailLoading.value || !row) return undefined
+  return rowCommands(row).find(({ command }) =>
+    ['pick', 'relabel', 'pack', 'ship'].includes(command) ||
+    (command === 'assignPicker' && row.status === 'pending_pick'),
+  )
+})
+
+function continueFromDetail() {
+  const action = detailWorkCommand.value
+  const row = detailOrder.value
+  if (!action || !row) return
+  detailVisible.value = false
+  handleRowCommand(action.command, row)
 }
 
 function handleSelectionChange(rows: any[]) {
@@ -684,6 +701,7 @@ async function openRelabel(row: any) {
   if (!canRelabel.value) return
   try {
     const detail = await outboundApi.detail(row.id)
+    if (detail.status !== 'pending_relabel') throw new Error('当前单据已离开待换标，请刷新列表')
     relabelOrder.value = detail
     relabelLines.value = (detail.items || [])
       .filter((item: any) => item.needsRelabel !== false)
@@ -716,8 +734,9 @@ async function submitRelabel(allowSkipScan = false) {
       }
     }
   }
+  const order = relabelOrder.value
   await withAction(async () => {
-    await outboundApi.confirmRelabel(relabelOrder.value.id, {
+    const result = await outboundApi.confirmRelabel(order.id, {
       allowSkipScan: skipScan,
       items: skipScan
         ? undefined
@@ -728,9 +747,11 @@ async function submitRelabel(allowSkipScan = false) {
           })),
     })
     relabelVisible.value = false
-    filterStatus.value = 'packed'
-    await reloadAll()
-  }, `${relabelOrder.value.outboundNo} 换标已确认，进入待发运`)
+    const nextStatus = result.status
+    const nextLabel = STATUS_MAP[nextStatus]?.label
+    ElMessage.success(`${order.outboundNo} 换标已确认${nextLabel ? `，当前状态为${nextLabel}` : ''}`)
+    await showCurrentOutbound(order.outboundNo, nextStatus)
+  })
 }
 
 function openPick(row: any) {
@@ -738,13 +759,17 @@ function openPick(row: any) {
   pickVisible.value = true
 }
 
-async function onPickSuccess() {
-  loadPickPending()
+async function showCurrentOutbound(outboundNo: string, currentStatus?: string) {
   clearFilterValues()
-  filterStatus.value = 'all'
-  searchQ.value = pickOrder.value?.outboundNo || ''
+  filterStatus.value = filterTabs.value.find(tab => tab.value === currentStatus)?.value || 'all'
+  searchQ.value = outboundNo
   selectedRows.value = []
   await reloadAll()
+}
+
+async function onPickSuccess(currentStatus: string) {
+  loadPickPending()
+  await showCurrentOutbound(pickOrder.value?.outboundNo || '', currentStatus)
 }
 
 async function downloadPickList(row: any) {
@@ -773,10 +798,14 @@ async function onShipSuccess() {
 }
 
 function openPack(row: any) { packOrder.value = row;packVisible.value = true }
+async function onPackSuccess(currentStatus: string) {
+  loadPackPending()
+  await showCurrentOutbound(packOrder.value?.outboundNo || '', currentStatus)
+}
+
 async function onPackPending() {
   loadPackPending()
-  clearFilterValues();filterStatus.value = 'all';searchQ.value = packOrder.value?.outboundNo || '';selectedRows.value = []
-  await reloadAll()
+  await showCurrentOutbound(packOrder.value?.outboundNo || '')
 }
 
 function rowHasPod(row: any) {
@@ -1158,7 +1187,7 @@ function statusTag(status: string) {
         <div class="page-header">
           <div>
             <span class="page-title">出库单管理</span>
-            <p class="page-desc">出库单由客户在 OMS 预约创建；拣货、复核、打包与发运均在 ERP 网页完成（无独立 PDA 作业端）。</p>
+            <p class="page-desc">客户在 OMS 预约出库。仓库完成拣货后，需换标的单据先换标，再复核打包和发运。</p>
           </div>
           <el-button size="small" text @click="reloadAll">刷新</el-button>
         </div>
@@ -1435,7 +1464,7 @@ function statusTag(status: string) {
         @print-unit="(line, unitIndex) => printUnitLabel(relabelOrder, line, unitIndex)"
       />
       <div v-if="!relabelUsesPlatformUnitLabels" class="legacy-relabel">
-        <div class="pick-hint">仅列出需换标的 SKU；不换标行已跳过。请扫描旧条码确认换标；新条码/FNSKU 可选填。确认后进入待发运。</div>
+        <div class="pick-hint">请扫描下列需换标 SKU 的旧条码。新条码或 FNSKU 可选填。</div>
         <el-table :data="relabelLines" size="small" border>
           <el-table-column prop="sku" label="SKU" width="120" :formatter="formatSku" />
           <el-table-column prop="productName" label="品名" min-width="120" show-overflow-tooltip />
@@ -1477,7 +1506,7 @@ function statusTag(status: string) {
       @pending="loadPickPending"
     />
 
-    <OutboundPackDialog v-model="packVisible" :order="packOrder" :can-pack="canPack" @success="onPackPending" @pending="onPackPending" @progress="onPackPending" />
+    <OutboundPackDialog v-model="packVisible" :order="packOrder" :can-pack="canPack" @success="onPackSuccess" @pending="onPackPending" @progress="onPackPending" />
 
     <!-- 上传 POD 签收单（确认送达后） -->
     <el-dialog v-model="podUploadVisible" :title="`上传POD签收单 · ${deliverOrder?.outboundNo || ''}`" width="440px">
@@ -1593,6 +1622,10 @@ function statusTag(status: string) {
             <el-descriptions-item label="拣货员">
               {{ detailOrder.pickerId ? formatPickerLabel(detailOrder.pickerName, detailOrder.pickerWorkstation) : '未分配' }}
             </el-descriptions-item>
+            <el-descriptions-item label="换标">
+              {{ detailOrder.relabelConfirmedAt ? `已确认 · ${detailOrder.relabelConfirmedAt}` : detailOrder.needsRelabel ? '需换标' : '无需换标' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="复核时间">{{ detailOrder.reviewedAt || '—' }}</el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ detailOrder.createdAt || '—' }}</el-descriptions-item>
             <el-descriptions-item label="客户备注" :span="3">
               <span class="remark-text">{{ detailCustomerRemark }}</span>
@@ -1658,7 +1691,8 @@ function statusTag(status: string) {
         </template>
       </div>
       <template #footer>
-        <el-button type="primary" @click="detailVisible = false">关闭</el-button>
+        <el-button @click="detailVisible = false">关闭</el-button>
+        <el-button v-if="detailWorkCommand" type="primary" @click="continueFromDetail">{{ detailWorkCommand.label }}</el-button>
       </template>
     </el-dialog>
 

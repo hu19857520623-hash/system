@@ -9,6 +9,12 @@ describe('read-only flow trace', () => {
     }) }
     return { prisma, service: new FlowDebugService(prisma as any) }
   }
+  it('lists relabeling before outbound review in the built-in flow map', () => {
+    const { service } = fixture()
+    const outbound = service.catalog().flows.find(flow => flow.name === '出库与费用')
+    expect(outbound?.to).toBe('拣货 → 按需换标 → 复核打包 → 发运 → OMS 费用对账')
+    expect(outbound?.fields).toContain('relabelConfirmedAt / reviewedAt')
+  })
   it('requires a customer for SKU queries', async () => {
     const { service, prisma } = fixture()
     await expect(service.trace({ sku: '713105' })).rejects.toThrow('客户代码')

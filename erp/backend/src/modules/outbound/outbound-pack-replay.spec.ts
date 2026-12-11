@@ -1,12 +1,14 @@
 import { OutboundService } from './outbound.service'
 
 function fixture() {
-  let order: any = { id: 62n, outboundNo: 'OB-62', status: 'picked', needsRelabel: false, isPalletized: true, palletInfo: '旧托盘', remark: '', items: [{ id: 34n, sku: 'A', qty: 2, pickedQty: 2 }] }
+  let order: any = { id: 62n, outboundNo: 'OB-62', status: 'picked', needsRelabel: false, isPalletized: true, palletInfo: '旧托盘', remark: '', items: [{ id: 34n, productId: 1n, sku: 'A', qty: 2, pickedQty: 2 }] }
   let receipts: any[] = [], tail = Promise.resolve()
   const tx: any = {
     $queryRaw: jest.fn().mockResolvedValue([]),
     sysUser: { findUnique: jest.fn(async () => ({ realName: '测试复核员', username: 'reviewer' })) },
-    outboundOrder: { findUnique: jest.fn(async () => structuredClone(order)), updateMany: jest.fn(async ({ where, data }: any) => {
+    product: { findMany: jest.fn(async () => [{ id: 1n, sku: 'A', barcode: 'OLD' }]) },
+    outboundOrderItem: { update: jest.fn(async ({ data }: any) => Object.assign(order.items[0], data)) },
+    outboundOrder: { findUnique: jest.fn(async () => structuredClone(order)), update: jest.fn(async ({ data }: any) => Object.assign(order, data)), updateMany: jest.fn(async ({ where, data }: any) => {
       if (where.status !== order.status) return { count: 0 }
       Object.assign(order, data);return { count: 1 }
     }) },
@@ -80,13 +82,38 @@ describe('复核打包原请求和状态推进', () => {
     await expect(f.service.pack(62, { ...f.payload, isPalletized: true, palletInfo: null as any }, 61)).resolves.toMatchObject({ status: 'packed' })
     expect(f.order.palletInfo).toBeNull()
   })
+  it.each(['pending_relabel', 'picked', 'reviewing'])('%s 需先换标，再完成复核打包', async status => {
+    const f = fixture()
+    Object.assign(f.order, { status, needsRelabel: true })
+    await expect(f.service.startReview(62, 61)).rejects.toThrow('请先完成换标')
+    await expect(f.service.pack(62, f.payload, 61)).rejects.toThrow('请先完成换标')
+    expect(f.tx.outboundOrder.updateMany).not.toHaveBeenCalled()
+    expect(f.receipts).toHaveLength(0)
+
+    await expect(f.service.confirmRelabel(62, { items: [{ id: 34, scannedBarcode: 'OLD' }] }))
+      .resolves.toMatchObject({ status: 'picked' })
+    expect(f.order.items[0].relabelScannedAt).toEqual(f.order.relabelConfirmedAt)
+    expect(f.order.relabelPrintCount).toBe(2)
+    await expect(f.service.startReview(62, 61)).resolves.toMatchObject({ status: 'reviewing' })
+    await expect(f.service.pack(62, f.payload, 61)).resolves.toMatchObject({ status: 'packed' })
+  })
+  it.each([
+    { reviewedAt: new Date(), pickedQty: 2, nextStatus: 'packed' },
+    { reviewedAt: null, pickedQty: 0, nextStatus: 'pending_pick' },
+  ])('旧待换标单换标后继续至 $nextStatus', async ({ reviewedAt, pickedQty, nextStatus }) => {
+    const f = fixture()
+    Object.assign(f.order, { status: 'pending_relabel', needsRelabel: true, reviewedAt })
+    f.order.items[0].pickedQty = pickedQty
+    await expect(f.service.confirmRelabel(62, { allowSkipScan: true })).resolves.toMatchObject({ status: nextStatus })
+  })
   it('不打包时直接按客户原预扣数据计算实际费用，无需录入外箱尺寸', async () => {
     const f = fixture()
     f.order.needsRelabel = true
+    f.order.relabelConfirmedAt = new Date()
     f.order.remark = '[oms_pre_deduct:{"destRegion":"cpt","preDeductTotal":4,"totalVolumeM3":0.02,"totalWeightKg":1.5,"lines":[{"type":"handling","label":"操作费","amount":0,"detail":"基础 ¥0"},{"type":"shipping","label":"物流费","amount":4,"detail":"CPT · 快递 · 最低收费 ¥4.00"}]}] LT订单'
     await expect(f.service.pack(62, { clientRequestId: 'skip-pack-1', reviewSource: 'pick_list', isPalletized: false, palletInfo: '', skipPack: true, cartons: [] }, 61))
-      .resolves.toMatchObject({ status: 'pending_relabel' })
-    expect(f.order.status).toBe('pending_relabel')
+      .resolves.toMatchObject({ status: 'packed' })
+    expect(f.order.status).toBe('packed')
     expect(f.order.remark).toContain('[oms_measure:')
     expect(f.order.remark).toContain('"totalVolumeM3":0.02')
     expect(f.order.remark).toContain('"totalWeightKg":1.5')

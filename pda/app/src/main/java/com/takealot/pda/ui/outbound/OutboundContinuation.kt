@@ -49,7 +49,11 @@ internal suspend fun continueAfterOutbound(
     }
     return when {
         order.isProblem -> "$confirmed。单据存在异常，请联系主管核对后继续。"
-        order.statusKey == "pending_relabel" -> "$confirmed。单据待换标，请完成换标后再发运。"
+        order.statusKey == "pending_relabel" -> if (order.reviewedAt.isNullOrBlank()) {
+            "$confirmed。请在 ERP 完成换标后再复核。"
+        } else {
+            "$confirmed。请在 ERP 完成换标后再发运。"
+        }
         else -> "$confirmed。单据当前为「${outboundStatusLabel(order.statusKey)}」，请返回首页核对。"
     }
 }

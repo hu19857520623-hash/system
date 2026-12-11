@@ -8,7 +8,7 @@ import { userFacingError } from '@erp/shared/user-facing-error'
 import { readPackAttempts, savePackAttempt, operatePackAttempt, withPackLock, type PackAttempt } from '@/utils/outboundPacking'
 
 const props = defineProps<{ modelValue: boolean; order: { id: number; outboundNo?: string } | null; canPack: boolean }>()
-const emit = defineEmits<{ 'update:modelValue': [value: boolean]; success: []; pending: []; progress: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; success: [currentStatus: string]; pending: []; progress: [] }>()
 const app = useAppStore(), pending = ref<PackAttempt | null>(null), detail = ref<any>(null)
 const busy = ref(false), loading = ref(false), error = ref(''), storageError = ref('')
 const isPalletized = ref(false), palletInfo = ref('')
@@ -49,6 +49,7 @@ async function loadFresh() {
     let current = await outboundApi.detail(props.order.id);guard()
     if (current.status === 'picked') { current = await outboundApi.startReview(current.id);guard();emit('progress') }
     detail.value = current
+    if (current.status === 'pending_relabel') throw new Error('请先完成换标，再开始复核')
     if (current.status !== 'reviewing') throw new Error('当前单据已不在待复核状态，请返回列表查看原单最新进度')
     isPalletized.value = !!current.isPalletized;palletInfo.value = current.palletInfo || ''
   } catch (e) { if (mounted && version === generation) { error.value = userFacingError(e);emit('progress') } }
@@ -93,7 +94,7 @@ async function run(mode: 'retry' | 'check' | 'cancel', skipPack = false) {
       ElMessage.success(result.outcome === 'confirmed'
         ? (skipPack ? '已按客户原数据完成复核，请查看原单最新状态和费用' : '原复核已完成，请查看原单最新状态和实测费用')
         : '原复核请求已取消，不再接受迟到提交；已完成的作业保持原结果')
-      emit('success');emit('update:modelValue', false)
+      emit('success', result.currentStatus);emit('update:modelValue', false)
     })
   } catch (e) {
     if (mounted && version === generation) { error.value = userFacingError(e);readPending();if (expectedRequest && !pending.value) detail.value = null;emit('pending') }
@@ -107,7 +108,6 @@ async function run(mode: 'retry' | 'check' | 'cancel', skipPack = false) {
     <el-alert v-if="error || storageError" :title="error || storageError" type="error" :closable="false" />
     <el-alert v-if="pending?.stale" title="原复核资料不能更改，或出库单状态已变化。请查询原结果，或取消原请求后重新读取，不要重试原复核。" type="warning" :closable="false" />
     <el-alert v-else-if="pending" :title="pending.payload.skipPack ? '原「不打包（按客户原数据计算）」复核请求已保存。请查询原结果或重试原请求；取消只终止这次原请求。' : '原尺寸、重量和打托资料已保存。请查询原结果或重试原资料；取消只终止这次原请求。'" type="warning" :closable="false" />
-    <p v-if="detail?.needsRelabel">复核完成后进入「待换标」，确认换标后再发运。</p>
     <p v-if="detail?.omsPreDeduct">已预扣 ¥{{ Number(detail.omsPreDeduct.preDeductTotal || 0).toFixed(2) }}，请录入实测外箱尺寸和重量，系统按原收费模板计算实际费用；如无需重新打包，可直接点击「不打包」按客户原数据计算。</p>
     <p v-if="detail?.omsActualFees">已实测实算合计 ¥{{ Number(detail.omsActualFees.actualTotal || 0).toFixed(2) }}</p>
     <el-form v-loading="loading" label-width="80px" :disabled="busy || loading || !!pending || !!storageError || detail?.status !== 'reviewing'">
@@ -130,8 +130,8 @@ async function run(mode: 'retry' | 'check' | 'cancel', skipPack = false) {
       <el-button v-if="pending" :disabled="busy || !canPack || !!storageError" @click="run('check')">查询原复核结果</el-button>
       <el-button v-if="pending" :disabled="busy || !canPack || !!storageError" @click="run('cancel')">取消原复核请求</el-button>
       <el-button v-if="error && !pending && !storageError" :disabled="busy || loading || !canPack" @click="loadFresh">重新读取原单</el-button>
-      <el-button v-if="!pending" type="warning" plain :loading="busy" :disabled="!canPack || loading || !!storageError || detail?.status !== 'reviewing'" @click="run('retry', true)">{{ detail?.needsRelabel ? '不打包（按原数据），去换标' : '不打包，按原数据计算' }}</el-button>
-      <el-button v-if="!pending?.stale" type="primary" :loading="busy" :disabled="!canPack || loading || !!storageError || (!pending && detail?.status !== 'reviewing')" @click="run('retry')">{{ pending ? '核对并重试原复核' : detail?.needsRelabel ? '确认复核，去换标' : '确认复核打包' }}</el-button>
+      <el-button v-if="!pending" type="warning" plain :loading="busy" :disabled="!canPack || loading || !!storageError || detail?.status !== 'reviewing'" @click="run('retry', true)">不打包，按原数据计算</el-button>
+      <el-button v-if="!pending?.stale" type="primary" :loading="busy" :disabled="!canPack || loading || !!storageError || (!pending && detail?.status !== 'reviewing')" @click="run('retry')">{{ pending ? '核对并重试原复核' : '确认复核打包' }}</el-button>
     </template>
   </el-dialog>
 </template>

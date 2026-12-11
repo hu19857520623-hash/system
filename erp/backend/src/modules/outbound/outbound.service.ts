@@ -113,6 +113,30 @@ export type OutboundListQuery = PaginationDto & {
   exceptionType?: string
 }
 
+const REVIEW_STATUSES = ['picked', 'reviewing']
+const RELABEL_NOT_CONFIRMED = { needsRelabel: true, relabelConfirmedAt: null }
+
+function outboundWorkStatus(order: { status: string; needsRelabel?: boolean; relabelConfirmedAt?: Date | null }) {
+  if (REVIEW_STATUSES.includes(order.status) && order.needsRelabel && !order.relabelConfirmedAt) {
+    return 'pending_relabel'
+  }
+  return order.status
+}
+
+function outboundWorkStatusFilter(status: string): Prisma.OutboundOrderWhereInput {
+  // Older releases stored orders awaiting relabel as picked or reviewing.
+  if (status === 'pending_relabel') {
+    return { OR: [
+      { status },
+      { status: { in: REVIEW_STATUSES }, ...RELABEL_NOT_CONFIRMED },
+    ] }
+  }
+  if (REVIEW_STATUSES.includes(status)) {
+    return { status, OR: [{ needsRelabel: false }, { relabelConfirmedAt: { not: null } }] }
+  }
+  return { status }
+}
+
 export type OutboundRecipientPayload = {
   name: string
   province?: string
@@ -279,7 +303,6 @@ export class OutboundService {
 
   private buildListWhere(q: OutboundListQuery, opts?: { skipStatus?: boolean }) {
     const where: any = {}
-    if (q.status && !opts?.skipStatus) where.status = q.status
     if (q.warehouseCode && q.warehouseCode !== 'all') where.warehouseCode = q.warehouseCode
     if (q.customerId) where.customerId = BigInt(q.customerId)
     if (q.destType && q.destType !== 'all') where.destType = q.destType
@@ -334,7 +357,7 @@ export class OutboundService {
         { batchNo: { contains: kw } },
       ]
     }
-    return where
+    return q.status && !opts?.skipStatus ? { AND: [where, outboundWorkStatusFilter(q.status)] } : where
   }
 
   private async enrichOrders(rows: any[], db: Prisma.TransactionClient = this.prisma) {
@@ -423,7 +446,7 @@ export class OutboundService {
       exceptionTypeLabel: ORDER_EXCEPTION_LABELS[r.exceptionType || ''] || r.exceptionType || '',
       problemRemark: r.problemRemark || '',
       exceptionFromStatus: (r as { exceptionFromStatus?: string | null }).exceptionFromStatus || '',
-      status: r.status,
+      status: outboundWorkStatus(r),
       needsRelabel: r.needsRelabel,
       relabelConfirmedAt: r.relabelConfirmedAt ? this.fmtTime(r.relabelConfirmedAt) : null,
       relabelPrintCount: r.relabelPrintCount ?? 0,
@@ -483,7 +506,7 @@ export class OutboundService {
       this.prisma.outboundOrder.count({ where: base }),
       ...OUTBOUND_STATUSES.map(async (status) => [
         status,
-        await this.prisma.outboundOrder.count({ where: { ...base, status } }),
+        await this.prisma.outboundOrder.count({ where: { AND: [base, outboundWorkStatusFilter(status)] } }),
       ] as const),
       this.prisma.outboundOrder.count({ where: { ...base, isProblem: true } }),
     ])
@@ -778,85 +801,67 @@ export class OutboundService {
       allowSkipScan?: boolean
     },
   ) {
-    const order = await this.prisma.outboundOrder.findUnique({
-      where: { id: BigInt(id) },
-      include: { items: true },
-    })
-    if (!order) throw new NotFoundException('出库单不存在')
-    if (order.status !== 'pending_relabel') throw new BadRequestException('当前状态不可确认换标')
+    await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM outbound_order WHERE id = ${BigInt(id)} FOR UPDATE`
+      const order = await tx.outboundOrder.findUnique({
+        where: { id: BigInt(id) },
+        include: { items: true },
+      })
+      if (!order) throw new NotFoundException('出库单不存在')
+      if (outboundWorkStatus(order) !== 'pending_relabel') throw new BadRequestException('当前状态不可确认换标')
 
-    const scans = payload?.items || []
-    if (!scans.length && !payload?.allowSkipScan) {
-      throw new BadRequestException('请扫描旧条码完成换标确认（或显式允许跳过扫码）')
-    }
-
-    if (scans.length) {
-      const lineMap = new Map(order.items.map((i) => [Number(i.id), i]))
-      const productIds = order.items.map((i) => i.productId)
-      const products = await this.prisma.product.findMany({ where: { id: { in: productIds } } })
-      const productMap = new Map(products.map((p) => [Number(p.id), p]))
-
-      for (const scan of scans) {
-        const item = lineMap.get(Number(scan.id))
-        if (!item) throw new BadRequestException(`明细 ${scan.id} 不存在`)
-        const product = productMap.get(Number(item.productId))
-        if (!product) throw new BadRequestException(`${item.sku} 商品不存在`)
-        const code = normalizeScanCode(scan.scannedBarcode)
-        if (!code) throw new BadRequestException(`${item.sku} 请扫描旧条码`)
-        if (!barcodeMatchesProduct(code, product)) {
-          throw new BadRequestException(`${item.sku} 扫描码与商品条码/SKU 不匹配`)
-        }
+      const scans = payload?.items || []
+      if (!scans.length && !payload?.allowSkipScan) {
+        throw new BadRequestException('请扫描旧条码完成换标确认（或显式允许跳过扫码）')
       }
 
-      const scannedIds = new Set(scans.map((s) => Number(s.id)))
       const relabelItems = order.items.filter((i) => i.needsRelabel !== false)
-      const missing = relabelItems.filter((i) => !scannedIds.has(Number(i.id)))
-      if (missing.length) {
-        throw new BadRequestException(`仍有 ${missing.length} 个 SKU 未扫码换标：${missing.map((i) => i.sku).join('、')}`)
-      }
+      const confirmedAt = new Date()
+      if (scans.length) {
+        const lineMap = new Map(order.items.map((i) => [Number(i.id), i]))
+        const productIds = order.items.map((i) => i.productId)
+        const products = await tx.product.findMany({ where: { id: { in: productIds } } })
+        const productMap = new Map(products.map((p) => [Number(p.id), p]))
 
-      const printCount = relabelItems.reduce((s, i) => s + i.qty, 0)
-      // 新流程：复核后换标 → 待发运；兼容旧单（尚未拣货就换标）→ 待拣货
-      const nextStatus =
-        order.reviewedAt || order.items.some((i) => (i.pickedQty ?? 0) > 0)
-          ? 'packed'
-          : 'pending_pick'
+        const scannedIds = new Set(scans.map((s) => Number(s.id)))
+        const missing = relabelItems.filter((i) => !scannedIds.has(Number(i.id)))
+        if (missing.length) {
+          throw new BadRequestException(`仍有 ${missing.length} 个 SKU 未扫码换标：${missing.map((i) => i.sku).join('、')}`)
+        }
 
-      await this.prisma.$transaction(async (tx) => {
         for (const scan of scans) {
+          const item = lineMap.get(Number(scan.id))
+          if (!item) throw new BadRequestException(`明细 ${scan.id} 不存在`)
+          const product = productMap.get(Number(item.productId))
+          if (!product) throw new BadRequestException(`${item.sku} 商品不存在`)
+          const code = normalizeScanCode(scan.scannedBarcode)
+          if (!code) throw new BadRequestException(`${item.sku} 请扫描旧条码`)
+          if (!barcodeMatchesProduct(code, product)) {
+            throw new BadRequestException(`${item.sku} 扫描码与商品条码/SKU 不匹配`)
+          }
           await tx.outboundOrderItem.update({
-            where: { id: BigInt(scan.id) },
+            where: { id: item.id },
             data: {
-              oldBarcode: normalizeScanCode(scan.scannedBarcode),
+              oldBarcode: code,
               newBarcode: scan.newBarcode?.trim() || null,
-              relabelScannedAt: new Date(),
+              relabelScannedAt: confirmedAt,
             },
           })
         }
-        await tx.outboundOrder.update({
-          where: { id: BigInt(id) },
-          data: {
-            status: nextStatus,
-            relabelConfirmedAt: new Date(),
-            relabelPrintCount: printCount,
-          },
-        })
-      })
-    } else {
-      const printCount = order.items.filter((i) => i.needsRelabel !== false).reduce((s, i) => s + i.qty, 0)
-      const nextStatus =
-        order.reviewedAt || order.items.some((i) => (i.pickedQty ?? 0) > 0)
-          ? 'packed'
-          : 'pending_pick'
-      await this.prisma.outboundOrder.update({
-        where: { id: BigInt(id) },
+      }
+      const picked = order.pickedAt || REVIEW_STATUSES.includes(order.status)
+        || (order.items.length > 0 && order.items.every(i => i.pickedQty >= i.qty))
+      // Preserve old orders whose review was already completed before relabeling.
+      const nextStatus = order.reviewedAt ? 'packed' : picked ? 'picked' : 'pending_pick'
+      await tx.outboundOrder.update({
+        where: { id: order.id },
         data: {
           status: nextStatus,
-          relabelConfirmedAt: new Date(),
-          relabelPrintCount: printCount,
+          relabelConfirmedAt: confirmedAt,
+          relabelPrintCount: relabelItems.reduce((sum, item) => sum + item.qty, 0),
         },
       })
-    }
+    })
     return this.detail(id)
   }
 
@@ -1536,7 +1541,7 @@ export class OutboundService {
       const transitioned = await tx.outboundOrder.updateMany({
         where: { id: BigInt(id), status: 'picking' },
         data: {
-          status: 'picked',
+          status: order.needsRelabel && !order.relabelConfirmedAt ? 'pending_relabel' : 'picked',
           pickedAt: new Date(),
           pickSource,
           pickerId: order.pickerId,
@@ -1585,6 +1590,7 @@ export class OutboundService {
     return {
       id,
       outboundNo: order.outboundNo,
+      // The completion receipt is also consumed by older installed PDA clients.
       status: 'picked',
     }
   }
@@ -1618,7 +1624,7 @@ export class OutboundService {
     const order = await this.prisma.outboundOrder.findUnique({ where: { id: BigInt(id) } })
     if (!order) throw new NotFoundException('出库单不存在')
     const receipt = await this.pickReceipt(this.prisma, order, requestId, actor)
-    return { requestId, id, outboundNo: order.outboundNo, currentStatus: order.status,
+    return { requestId, id, outboundNo: order.outboundNo, currentStatus: outboundWorkStatus(order),
       outcome: receipt ? receipt.action === 'pick_cancel' ? 'cancelled' : 'confirmed' : 'unknown' }
   }
 
@@ -1636,7 +1642,7 @@ export class OutboundService {
         await tx.operationLog.create({ data: { module: 'outbound', action: 'pick_cancel', targetType: 'outbound_order', targetId: order.outboundNo,
           operatorId: BigInt(actor), operatorName: operator?.realName || operator?.username, detail: { clientRequestId: requestId, outboundId: id } } })
       }
-      return { requestId, id, outboundNo: order.outboundNo, currentStatus: order.status,
+      return { requestId, id, outboundNo: order.outboundNo, currentStatus: outboundWorkStatus(order),
         outcome: receipt?.action === 'pick' ? 'confirmed' : 'cancelled' }
     })
   }
@@ -1647,6 +1653,7 @@ export class OutboundService {
       const order = await tx.outboundOrder.findUnique({ where: { id: BigInt(id) } })
       if (!order) throw new NotFoundException('出库单不存在')
       if (order.status === 'exception') throw new BadRequestException('异常单已暂停流程，请先解除异常')
+      if (outboundWorkStatus(order) === 'pending_relabel') throw new BadRequestException('请先完成换标，再开始复核')
       if (order.status === 'reviewing') return
       if (order.status !== 'picked') {
         throw new BadRequestException('仅已拣货状态可开始复核')
@@ -1695,11 +1702,11 @@ export class OutboundService {
       if (!order) throw new NotFoundException('出库单不存在')
       if (clientRequestId && await this.readPackReplay(tx, order, clientRequestId, operatorId!, requestFingerprint)) return true
       if (order.status === 'exception') throw new BadRequestException('异常单已暂停流程，请先解除异常')
-      if (!['picked', 'reviewing'].includes(order.status)) {
+      if (outboundWorkStatus(order) === 'pending_relabel') throw new BadRequestException('请先完成换标，再提交复核')
+      if (!REVIEW_STATUSES.includes(order.status)) {
         throw new BadRequestException('当前状态不可复核（需先完成拣货）')
       }
       const reviewSource: ReviewSource = payload?.reviewSource === 'pda' ? 'pda' : 'pick_list'
-      const nextStatus = order.needsRelabel ? 'pending_relabel' : 'packed'
 
       let remark = order.remark || ''
       const preDeduct = parseOmsOutboundPreDeduct(remark)
@@ -1818,7 +1825,7 @@ export class OutboundService {
       const changed = await tx.outboundOrder.updateMany({
         where: { id: BigInt(id), status: order.status },
         data: {
-          status: nextStatus,
+          status: 'packed',
           reviewerId: operatorId ? BigInt(operatorId) : order.reviewerId,
           reviewedAt: new Date(),
           reviewSource,
@@ -1872,7 +1879,7 @@ export class OutboundService {
     const order = await this.prisma.outboundOrder.findUnique({ where: { id: BigInt(id) } })
     if (!order) throw new NotFoundException('出库单不存在')
     const receipt = await this.packReceipt(this.prisma, order, requestId, actor)
-    return { requestId, id, outboundNo: order.outboundNo, currentStatus: order.status,
+    return { requestId, id, outboundNo: order.outboundNo, currentStatus: outboundWorkStatus(order),
       outcome: receipt ? receipt.action === 'pack_cancel' ? 'cancelled' : 'confirmed' : 'unknown' }
   }
 
@@ -1889,7 +1896,7 @@ export class OutboundService {
         await tx.operationLog.create({ data: { module: 'outbound', action: 'pack_cancel', targetType: 'outbound_order', targetId: order.outboundNo,
           operatorId: BigInt(actor), operatorName: operator?.realName || operator?.username, detail: { clientRequestId: requestId, outboundId: id } } })
       }
-      return { requestId, id, outboundNo: order.outboundNo, currentStatus: order.status, outcome: receipt?.action === 'pack' ? 'confirmed' : 'cancelled' }
+      return { requestId, id, outboundNo: order.outboundNo, currentStatus: outboundWorkStatus(order), outcome: receipt?.action === 'pack' ? 'confirmed' : 'cancelled' }
     })
   }
 
@@ -2079,9 +2086,10 @@ export class OutboundService {
         where: { id: BigInt(id) }, include: { pickAllocations: true },
       })
       if (!order) throw new NotFoundException('出库单不存在')
-      if (order.status !== 'picked') throw new BadRequestException('仅已拣货的出库单可以返回未拣货')
+      const awaitingRelabel = outboundWorkStatus(order) === 'pending_relabel' && order.pickedAt && !order.reviewedAt
+      if (order.status !== 'picked' && !awaitingRelabel) throw new BadRequestException('仅已拣货的出库单可以返回未拣货')
       const transitioned = await tx.outboundOrder.updateMany({
-        where: { id: order.id, status: 'picked' },
+        where: { id: order.id, status: order.status },
         data: { status: 'pending_pick', pickerId: null, pickSource: null, pickedAt: null, pickingStartedAt: null },
       })
       if (transitioned.count !== 1) throw new ConflictException('出库单状态已变化，请刷新后重试')
@@ -2103,7 +2111,7 @@ export class OutboundService {
       await tx.operationLog.create({ data: {
         operatorId: BigInt(operatorId), module: 'outbound', action: 'return_pending_pick',
         targetType: 'outbound_order', targetId: order.outboundNo,
-        detail: { fromStatus: 'picked', toStatus: 'pending_pick', pickerId: order.pickerId?.toString() || null },
+        detail: { fromStatus: order.status, toStatus: 'pending_pick', pickerId: order.pickerId?.toString() || null },
       } })
       return order.outboundNo
     })

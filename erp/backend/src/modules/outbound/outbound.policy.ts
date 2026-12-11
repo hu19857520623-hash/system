@@ -7,9 +7,9 @@ export const INBOUND_LABEL_UNIT_FEE = 0.3
 export const OUTBOUND_STATUSES = [
   'pending_pick',
   'picking',
+  'pending_relabel',
   'picked',
   'reviewing',
-  'pending_relabel',
   'packed',
   'shipped',
   'delivered',
@@ -22,9 +22,9 @@ export const OUTBOUND_STATUSES = [
 export const OUTBOUND_STATUS_LABELS: Record<string, string> = {
   pending_pick: '待拣货',
   picking: '拣货中',
-  picked: '已拣货',
-  reviewing: '复核中',
   pending_relabel: '待换标',
+  picked: '待复核',
+  reviewing: '复核中',
   packed: '待发运',
   shipped: '已发运',
   delivered: '已送达',

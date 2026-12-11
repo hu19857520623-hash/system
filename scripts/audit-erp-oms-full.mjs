@@ -670,6 +670,24 @@ async function outboundPhase() {
     }),
   })
   assert('库位拣货', picked.status === 'picked', `status=${picked.status}`)
+  const awaitingRelabel = await erp(`/outbound/${erpOrder.id}`)
+  assert('拣货后待换标', awaitingRelabel.status === 'pending_relabel', `status=${awaitingRelabel.status}`)
+
+  const relabeled = await erp(`/outbound/${erpOrder.id}/confirm-relabel`, {
+    method: 'POST',
+    body: JSON.stringify({
+      items: [{
+        id: item.id,
+        scannedBarcode: SKU,
+        newBarcode: `NEW-${RUN_ID}`,
+      }],
+    }),
+  })
+  assert(
+    '换标后待复核',
+    relabeled.status === 'picked' && relabeled.relabelPrintCount === 2,
+    `status=${relabeled.status}, printCount=${relabeled.relabelPrintCount}`,
+  )
 
   const reviewing = await erp(`/outbound/${erpOrder.id}/start-review`, { method: 'POST', body: '{}' })
   assert('开始复核', reviewing.status === 'reviewing', `status=${reviewing.status}`)
@@ -683,7 +701,7 @@ async function outboundPhase() {
       cartons: [{ lengthCm: 24, widthCm: 18, heightCm: 12, grossWeightKg: 1.7 }],
     }),
   })
-  assert('装箱实测', packed.status === 'pending_relabel', `status=${packed.status}`)
+  assert('装箱实测', packed.status === 'packed', `status=${packed.status}`)
 
   const packedOms = await erp(`/outbound/oms/by-no/${encodeURIComponent(outboundNo)}`)
   const expectedVolume = 24 * 18 * 12 / 1_000_000
@@ -695,22 +713,6 @@ async function outboundPhase() {
   )
   assert('ERP 实算字段', packedOms.actualFees?.actualTotal === 42.4, JSON.stringify(packedOms.actualFees))
   step('ERP 打包实测实算', { measure: packedOms.measure, actualFees: packedOms.actualFees })
-
-  const relabeled = await erp(`/outbound/${erpOrder.id}/confirm-relabel`, {
-    method: 'POST',
-    body: JSON.stringify({
-      items: [{
-        id: item.id,
-        scannedBarcode: SKU,
-        newBarcode: `NEW-${RUN_ID}`,
-      }],
-    }),
-  })
-  assert(
-    '换标扫描',
-    relabeled.status === 'packed' && relabeled.relabelPrintCount === 2,
-    `status=${relabeled.status}, printCount=${relabeled.relabelPrintCount}`,
-  )
 
   const shipped = await erp(`/outbound/${erpOrder.id}/ship`, {
     method: 'POST',

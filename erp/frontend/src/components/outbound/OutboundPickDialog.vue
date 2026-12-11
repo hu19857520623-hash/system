@@ -27,7 +27,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  success: []
+  success: [currentStatus: string]
   pending: []
 }>()
 
@@ -134,10 +134,10 @@ async function run(mode: 'retry' | 'check' | 'cancel') {
       }
       const attempt = pending.value!
       const result = await operatePickAttempt(outboundApi, localStorage, actor, attempt, mode, guard)
-      guard();readPending();emit('pending')
-      if (result.outcome === 'unknown') { error.value = '尚未查到原请求的完成记录。可核对并重试原明细，或取消原请求；请勿另建拣货操作。';return }
+      guard();readPending()
+      if (result.outcome === 'unknown') { error.value = '尚未查到原请求的完成记录。可核对并重试原明细，或取消原请求；请勿另建拣货操作。';emit('pending');return }
       ElMessage.success(result.outcome === 'confirmed' ? '原拣货已完成，请查看原单最新状态' : '原拣货请求已取消，不再接受迟到提交；本次未回滚已完成的作业')
-      emit('success');emit('update:modelValue', false)
+      emit('success', result.currentStatus);emit('update:modelValue', false)
     })
   } catch (e) {
     if (mounted && version === generation) {

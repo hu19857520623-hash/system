@@ -144,6 +144,9 @@ data class OutboundOrder(
     val problemType: String? = null,
     val problemRemark: String? = null,
     val items: List<OutboundItem>? = emptyList(),
+    val reviewedAt: String? = null,
+    val relabelConfirmedAt: String? = null,
+    val attachments: List<OutboundLabelAttachment>? = null,
 ) {
     val itemList get() = items.orEmpty()
     val no get() = outboundNo.orEmpty()
@@ -159,6 +162,17 @@ data class OutboundItem(
     val qty: Int = 0,
     val pickedQty: Int = 0,
     val locationCode: String? = "",
+    val needsRelabel: Boolean = true,
+    val newBarcode: String? = null,
+    val relabelScannedAt: String? = null,
+)
+
+data class OutboundLabelAttachment(
+    val fileType: String? = null,
+    val sku: String? = null,
+    val platformBarcode: String? = null,
+    val unitIndex: Int? = null,
+    val labelRole: String? = null,
 )
 
 data class PickSuggestionLine(
@@ -199,10 +213,13 @@ data class LocalPickLine(
     val barcode: String = "",
     val platformBarcode: String = "",
     val customerCode: String? = null,
+    val reviewBarcodes: List<String> = emptyList(),
 ) {
     val done get() = scannedQty >= qty
-    val bound990 get() = boundTakealotBarcode(platformBarcode, barcode)
-    fun matchesScan(code: String) = scanMatchesProduct(code, sku, barcode, platformBarcode, customerCode = customerCode)
+    val bound990 get() = boundTakealotBarcode(*reviewBarcodes.toTypedArray(), platformBarcode, barcode)
+    fun matchesScan(code: String) =
+        scanMatchesProduct(code, sku, barcode, platformBarcode, customerCode = customerCode) ||
+            reviewBarcodes.any { it.equals(code.trim(), ignoreCase = true) }
 }
 
 fun boundTakealotBarcode(vararg aliases: String?): String {

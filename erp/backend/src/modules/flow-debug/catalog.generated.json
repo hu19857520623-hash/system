@@ -16617,9 +16617,9 @@
     {
       "name": "出库与费用",
       "from": "OMS OutboundOrder → ERP OutboundOrder",
-      "to": "PDA 拣货 / 装箱 / 发运 → OMS 费用对账",
-      "fields": "outboundNo / referenceNo / trackingNo / lengthCm / widthCm / heightCm / weightKg / measureSnapshot / actualFeesTotal / settlementDelta",
-      "rule": "使用测量值和订单费率快照计算实际费用，预扣与实扣分开。"
+      "to": "拣货 → 按需换标 → 复核打包 → 发运 → OMS 费用对账",
+      "fields": "outboundNo / status / needsRelabel / relabelConfirmedAt / reviewedAt / referenceNo / trackingNo / lengthCm / widthCm / heightCm / weightKg / measureSnapshot / actualFeesTotal / settlementDelta",
+      "rule": "需换标的单据先确认换标，再复核打包。无需换标的单据拣货后直接待复核。已复核的历史待换标单，确认换标后进入待发运。实际费用根据实测和费率快照计算，预扣和实扣分别记录。"
     },
     {
       "name": "退件",

@@ -1,6 +1,7 @@
 package com.takealot.pda.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -51,5 +52,29 @@ class PickScanMatcherTest {
     @Test fun `review task matches short SKU for a known customer`() {
         val line = task(1, "AFU0430-710515-2", "R01").copy(customerCode = "AFU0430")
         assertTrue(line.matchesScan("710515-2"))
+    }
+
+    @Test fun `review scans the confirmed replacement and the order unit label`() {
+        val item = OutboundItem(
+            id = 1, sku = "AFU0430-ABC", barcode = "legacy-abc", qty = 2,
+            newBarcode = "new ABC", relabelScannedAt = "12/11 09:00",
+        )
+        val order = OutboundOrder(
+            relabelConfirmedAt = "12/11 09:00", items = listOf(item),
+            attachments = listOf(
+                OutboundLabelAttachment("skuLabel", item.sku, "9901234567890", 1, "unit"),
+                OutboundLabelAttachment("skuLabel", item.sku, "source-code", null, "sourceDocument"),
+                OutboundLabelAttachment("skuLabel", "AFU0430-XYZ", "another-sku", 1, "unit"),
+            ),
+        )
+        val line = order.reviewLines().single()
+        assertTrue(line.matchesScan("NEW abc"))
+        assertTrue(line.matchesScan("9901234567890"))
+        assertTrue(line.matchesScan("legacy-abc"))
+        assertFalse(line.matchesScan("new"))
+        assertFalse(line.matchesScan("source-code"))
+        assertFalse(line.matchesScan("another-sku"))
+        assertFalse(order.copy(relabelConfirmedAt = null).reviewLines().single().matchesScan("new ABC"))
+        assertFalse(order.copy(items = listOf(item.copy(needsRelabel = false))).reviewLines().single().matchesScan("9901234567890"))
     }
 }
