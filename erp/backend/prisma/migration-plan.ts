@@ -14,7 +14,6 @@ export const MIGRATION_ORDER = [
   'migrate_inbound_source_warehouse.sql',
   'migrate_drop_customer_credit_limit.sql',
   'migrate_inbound_arrival.sql',
-  'migrate_takealot_store.sql',
   'migrate_outbound_fields.sql',
   'migrate_outbound_p1.sql',
   'migrate_outbound_p2.sql',
@@ -49,7 +48,6 @@ export const MIGRATION_ORDER = [
   'migrate_mingrui_shipment.sql',
   'migrate_schema_full_sync.sql',
   'migrate_oms_form_db_columns.sql',
-  'migrate_takealot_store_api_key.sql',
   'migrate_operating_ledger.sql',
   'migrate_outbound_phase1_efficiency.sql',
   'migrate_wms_management_loop.sql',
@@ -86,6 +84,7 @@ export const MIGRATION_ORDER = [
   'migrate_customer_credit_limit.sql',
   'migrate_daily_business_code.sql',
   'migrate_customer_recharge_application.sql',
+  'migrate_perf_indexes_and_idempotency.sql',
 ] as const
 
 /**

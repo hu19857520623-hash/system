@@ -30,7 +30,6 @@ function shouldClearErpSession(url, status) {
   const path = String(url).split('?')[0]
   return status === 401
     && !/^\/auth\/login(?:\/|$)/.test(path)
-    && !/^\/store-monitor(?:\/|$)/.test(path)
 }
 
 function responseFailure(url, status, payload, requestToken) {
@@ -179,15 +178,6 @@ export const dashboardApi = {
   trends: (days = 7) => api.get('/dashboard/trends', { days }),
   announcements: () => api.get('/dashboard/announcements'),
   notifications: () => api.get('/dashboard/notifications'),
-}
-
-export const storeMonitorApi = {
-  session: () => api.get('/store-monitor/session'),
-  listStores: () => api.get('/store-monitor/stores'),
-  checkStore: (slot) => api.get(`/store-monitor/stores/${slot}/check`),
-  updateStore: (slot, data) => api.put(`/store-monitor/stores/${slot}`, data),
-  diag: () => api.get('/store-monitor/diag'),
-  browserBootstrap: () => api.post('/store-monitor/browser-bootstrap'),
 }
 
 // ── 用户 / 权限 ──

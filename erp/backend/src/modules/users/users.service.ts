@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
 import * as bcrypt from 'bcryptjs'
 import { PrismaService } from '../../common/prisma/prisma.service'
@@ -15,6 +15,12 @@ import {
   roleSide,
   type RoleSide,
 } from '@erp/shared/permissions.catalog'
+
+export type UserActor = {
+  userId?: number
+  sub?: number
+  roleCode?: string
+}
 
 const SELECT = {
   id: true, username: true, realName: true, phone: true, email: true,
@@ -74,8 +80,31 @@ export class UsersService {
     return user
   }
 
-  async create(dto: CreateUserDto) {
+  private actorUserId(actor?: UserActor): number | null {
+    const raw = actor?.userId ?? actor?.sub
+    const id = Number(raw)
+    return Number.isFinite(id) && id > 0 ? id : null
+  }
+
+  private assertCanManageRole(targetRoleCode: string, actor?: UserActor) {
+    if (targetRoleCode === 'admin' && actor?.roleCode !== 'admin') {
+      throw new ForbiddenException('仅系统管理员可以创建、修改或删除管理员账号')
+    }
+  }
+
+  private async assertNotLastActiveAdmin(target: { roleCode: string; status: number }) {
+    if (target.roleCode !== 'admin' || target.status !== 1) return
+    const activeAdmins = await this.prisma.sysUser.count({
+      where: { roleCode: 'admin', status: 1 },
+    })
+    if (activeAdmins <= 1) {
+      throw new BadRequestException('系统至少需要保留一个启用状态的管理员账号')
+    }
+  }
+
+  async create(dto: CreateUserDto, actor?: UserActor) {
     this.assertKnownRole(dto.roleCode)
+    this.assertCanManageRole(dto.roleCode, actor)
     const passwordHash = await bcrypt.hash(dto.password, 10)
     try {
       return await this.prisma.sysUser.create({
@@ -95,9 +124,28 @@ export class UsersService {
     }
   }
 
-  async update(id: number, dto: UpdateUserDto) {
+  async update(id: number, dto: UpdateUserDto, actor?: UserActor) {
     const current = await this.detail(id)
     if (dto.roleCode) this.assertKnownRole(dto.roleCode)
+    this.assertCanManageRole(current.roleCode, actor)
+    if (dto.roleCode) this.assertCanManageRole(dto.roleCode, actor)
+
+    const actorId = this.actorUserId(actor)
+    if (actorId != null && actorId === id) {
+      if (dto.roleCode && dto.roleCode !== current.roleCode) {
+        throw new ForbiddenException('不能修改自己的职位角色')
+      }
+      if (dto.status === 0) {
+        throw new ForbiddenException('不能禁用当前登录账号')
+      }
+    }
+
+    const demotingAdmin = current.roleCode === 'admin' && dto.roleCode && dto.roleCode !== 'admin'
+    const disablingAdmin = current.roleCode === 'admin' && dto.status === 0
+    if (demotingAdmin || disablingAdmin) {
+      await this.assertNotLastActiveAdmin(current)
+    }
+
     const data: any = { ...dto }
     if (dto.password) {
       data.passwordHash = await bcrypt.hash(dto.password, 10)
@@ -112,8 +160,14 @@ export class UsersService {
     return this.prisma.sysUser.update({ where: { id: BigInt(id) }, data, select: SELECT })
   }
 
-  async remove(id: number) {
-    await this.detail(id)
+  async remove(id: number, actor?: UserActor) {
+    const current = await this.detail(id)
+    this.assertCanManageRole(current.roleCode, actor)
+    const actorId = this.actorUserId(actor)
+    if (actorId != null && actorId === id) {
+      throw new ForbiddenException('不能删除当前登录账号')
+    }
+    await this.assertNotLastActiveAdmin(current)
     await this.prisma.sysUser.delete({ where: { id: BigInt(id) } })
     return { id }
   }
@@ -149,8 +203,11 @@ export class UsersService {
     })
   }
 
-  setPermissions(userId: number, permissions: string[]) {
-    return this.detail(userId).then((user) => this.permissions.setUserPermissions(userId, permissions, user.roleCode))
+  setPermissions(userId: number, permissions: string[], actor?: UserActor) {
+    return this.detail(userId).then((user) => {
+      this.assertCanManageRole(user.roleCode, actor)
+      return this.permissions.setUserPermissions(userId, permissions, user.roleCode)
+    })
   }
 
   async resetPermissionsToRole(userId: number) {

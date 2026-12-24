@@ -58,6 +58,13 @@ function code128SymbolValues(text) {
 function code128Widths(text) {
     return code128SymbolValues(text).flatMap((value) => PATTERNS[value] || []);
 }
+function escapeAttr(value) {
+    return value
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
 function code128Svg(text, height = 40) {
     const widths = code128Widths(text);
     const modules = widths.reduce((sum, w) => sum + w, 0);
@@ -68,6 +75,6 @@ function code128Svg(text, height = 40) {
             bars.push(`<rect x="${x}" y="0" width="${width}" height="${height}"/>`);
         x += width;
     });
-    return `<svg class="barcode" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${modules} ${height}" preserveAspectRatio="none" role="img" aria-label="${sanitizeCode128Text(text)}">${bars.join('')}</svg>`;
+    return `<svg class="barcode" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${modules} ${height}" preserveAspectRatio="none" role="img" aria-label="${escapeAttr(sanitizeCode128Text(text))}">${bars.join('')}</svg>`;
 }
 //# sourceMappingURL=code128.js.map

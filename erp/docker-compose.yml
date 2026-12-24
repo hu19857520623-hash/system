@@ -5,6 +5,12 @@ x-build-args: &build-args
   DOCKER_REGISTRY: ${DOCKER_REGISTRY:-docker.io/library/}
   NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
 
+x-default-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   mysql:
     image: ${DOCKER_REGISTRY:-docker.io/library/}mysql:8.0
@@ -30,6 +36,8 @@ services:
       start_period: 30s
     networks:
       - production
+    mem_limit: 2g
+    logging: *default-logging
 
   erp-api:
     build:
@@ -58,7 +66,6 @@ services:
       OMS_WEBHOOK_URL: http://oms-api:3001/api/erp/webhooks/events
       OMS_WEBHOOK_SECRET: ${OMS_WEBHOOK_SECRET:?Set OMS_WEBHOOK_SECRET in erp/.env}
       OMS_INTERNAL_TOKEN: ${OMS_INTERNAL_TOKEN:?Set OMS_INTERNAL_TOKEN in erp/.env}
-      TAKEALOT_PROXY_URL: http://takealot-monitor:3456
       MINGRUI_API_BASE: ${MINGRUI_API_BASE:-https://ws.ai-ops.vip}
       MINGRUI_APP_KEY: ${MINGRUI_APP_KEY:-}
       MINGRUI_APP_TOKEN: ${MINGRUI_APP_TOKEN:-}
@@ -85,6 +92,8 @@ services:
       - production
     security_opt:
       - no-new-privileges:true
+    mem_limit: 1536m
+    logging: *default-logging
     tmpfs:
       - /tmp
 
@@ -107,6 +116,8 @@ services:
     security_opt:
       - no-new-privileges:true
     read_only: true
+    mem_limit: 256m
+    logging: *default-logging
     tmpfs:
       - /tmp
       - /var/cache/nginx
@@ -123,6 +134,28 @@ services:
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
       - /etc/letsencrypt:/etc/letsencrypt:ro
       - /var/www/certbot:/var/www/certbot:ro
+    command:
+      - /bin/sh
+      - -c
+      - |
+        last_marker=""
+        if [ -f /etc/letsencrypt/.reload-nginx ]; then
+          last_marker="$$(stat -c %Y /etc/letsencrypt/.reload-nginx 2>/dev/null || true)"
+        fi
+        (
+          while :; do
+            sleep 300
+            if [ -f /etc/letsencrypt/.reload-nginx ]; then
+              cur_marker="$$(stat -c %Y /etc/letsencrypt/.reload-nginx 2>/dev/null || true)"
+              if [ -n "$$cur_marker" ] && [ "$$cur_marker" != "$$last_marker" ]; then
+                if nginx -t >/dev/null 2>&1; then
+                  nginx -s reload >/dev/null 2>&1 && last_marker="$$cur_marker"
+                fi
+              fi
+            fi
+          done
+        ) &
+        exec nginx -g 'daemon off;'
     depends_on:
       erp-web:
         condition: service_healthy
@@ -136,6 +169,8 @@ services:
       - production
     security_opt:
       - no-new-privileges:true
+    mem_limit: 256m
+    logging: *default-logging
 
   certbot:
     image: certbot/certbot:latest
@@ -147,7 +182,7 @@ services:
       - |
         trap exit TERM;
         while :; do
-          certbot renew --webroot --webroot-path=/var/www/certbot --quiet;
+          certbot renew --webroot --webroot-path=/var/www/certbot --deploy-hook "touch /etc/letsencrypt/.reload-nginx" --quiet;
           sleep 12h & wait $$!;
         done
     depends_on:
@@ -160,6 +195,8 @@ services:
       - production
     security_opt:
       - no-new-privileges:true
+    mem_limit: 256m
+    logging: *default-logging
 
   mysql-backup:
     image: ${DOCKER_REGISTRY:-docker.io/library/}mysql:8.0
@@ -183,6 +220,8 @@ services:
     entrypoint: ["/bin/sh", "/usr/local/bin/backup-mysql.sh"]
     security_opt:
       - no-new-privileges:true
+    mem_limit: 512m
+    logging: *default-logging
 
 networks:
   production:

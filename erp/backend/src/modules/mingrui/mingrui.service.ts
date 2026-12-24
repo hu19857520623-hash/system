@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { ConfigService } from '@nestjs/config'
 import { Prisma } from '@prisma/client'
 import { PrismaService } from '../../common/prisma/prisma.service'
+import { nextDailyBusinessCode } from '../../common/daily-business-code.util'
 import { getPagination } from '../../common/dto/pagination.dto'
 import { MingruiClient } from './mingrui.client'
 import type { CreateMingruiShipmentDto, MingruiListQueryDto, SyncMingruiQueryDto, UpdateMingruiShipmentDto } from './mingrui.dto'
@@ -149,30 +150,32 @@ export class MingruiService {
 
   async create(body: CreateMingruiShipmentDto, userId: number) {
     const poMeta = await this.resolvePos(body.poIds, body.poNos)
-    const shipmentNo = await this.nextShipmentNo()
-    const row = await this.prisma.mingruiShipment.create({
-      data: {
-        shipmentNo,
-        status: 'draft',
-        mode: body.mode || 'lcl',
-        poNos: poMeta.poNos,
-        poRefs: poMeta.poRefs as Prisma.InputJsonValue,
-        cargoItems: poMeta.cargoItems as Prisma.InputJsonValue,
-        destWarehouse: body.destWarehouse,
-        originCity: body.originCity || '深圳',
-        destPort: body.destPort || 'Durban',
-        packages: body.packages ?? poMeta.packages,
-        weightKg: body.weightKg,
-        volumeCbm: body.volumeCbm,
-        freightAmount: body.freightAmount,
-        etd: parseDate(body.etd),
-        eta: parseDate(body.eta),
-        remark: body.remark,
-        mingruiOrderNo: body.mingruiOrderNo,
-        apiPayload: body.trackingRef ? { trackingRef: body.trackingRef } : undefined,
-        apiStatus: this.client.isConfigured() ? 'pending' : 'not_configured',
-        createdBy: BigInt(userId),
-      },
+    const row = await this.prisma.$transaction(async (tx) => {
+      const shipmentNo = await nextDailyBusinessCode(tx, 'MR')
+      return tx.mingruiShipment.create({
+        data: {
+          shipmentNo,
+          status: 'draft',
+          mode: body.mode || 'lcl',
+          poNos: poMeta.poNos,
+          poRefs: poMeta.poRefs as Prisma.InputJsonValue,
+          cargoItems: poMeta.cargoItems as Prisma.InputJsonValue,
+          destWarehouse: body.destWarehouse,
+          originCity: body.originCity || '深圳',
+          destPort: body.destPort || 'Durban',
+          packages: body.packages ?? poMeta.packages,
+          weightKg: body.weightKg,
+          volumeCbm: body.volumeCbm,
+          freightAmount: body.freightAmount,
+          etd: parseDate(body.etd),
+          eta: parseDate(body.eta),
+          remark: body.remark,
+          mingruiOrderNo: body.mingruiOrderNo,
+          apiPayload: body.trackingRef ? { trackingRef: body.trackingRef } : undefined,
+          apiStatus: this.client.isConfigured() ? 'pending' : 'not_configured',
+          createdBy: BigInt(userId),
+        },
+      })
     })
     if (body.submit) return this.submit(Number(row.id))
     return this.serialize(row)
@@ -315,15 +318,6 @@ export class MingruiService {
       data: { status: 'cancelled', trackingStatus: 'cancelled' },
     })
     return this.serialize(updated)
-  }
-
-  private async nextShipmentNo() {
-    const now = new Date()
-    const prefix = `MR${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
-    const count = await this.prisma.mingruiShipment.count({
-      where: { shipmentNo: { startsWith: prefix } },
-    })
-    return `${prefix}${String(count + 1).padStart(3, '0')}`
   }
 
   private async resolvePos(poIds?: number[], poNosText?: string) {

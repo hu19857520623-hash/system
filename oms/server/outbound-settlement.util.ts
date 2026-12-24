@@ -64,54 +64,56 @@ export async function settleOutboundFees(
   if (!outboundNo) return { ok: false, error: '缺少出库单号' }
 
   const settleId = `settle-${outboundNo}`
-  const existingSettle = await prisma.feeRecord.findUnique({ where: { id: settleId } })
-  if (existingSettle) {
-    const authoritativeBalance = data.balance == null ? Number.NaN : Number(data.balance)
-    if (Number.isFinite(authoritativeBalance)) {
-      const billing = customerId
-        ? await prisma.billingAccount.findFirst({ where: { customerId } })
-        : null
-      if (billing) {
-        await prisma.billingAccount.update({
+  const charges = data.charges || []
+  const authoritativeBalance = data.balance == null ? Number.NaN : Number(data.balance)
+  const date = new Date().toISOString().slice(0, 10)
+
+  let settlementDelta = 0
+  let alreadySettled = false
+
+  await prisma.$transaction(async tx => {
+    if (customerId) {
+      await tx.$queryRaw`SELECT id FROM oms_billingaccount WHERE customerId = ${customerId} FOR UPDATE`
+    }
+    const billing = customerId
+      ? await tx.billingAccount.findFirst({ where: { customerId } })
+      : null
+
+    const existingSettle = await tx.feeRecord.findUnique({ where: { id: settleId } })
+    if (existingSettle) {
+      if (billing && Number.isFinite(authoritativeBalance)) {
+        await tx.billingAccount.update({
           where: { id: billing.id },
           data: { creditBalance: round2(authoritativeBalance) },
         })
       }
+      alreadySettled = true
+      return
     }
-    return { ok: true, settlementDelta: 0, alreadySettled: true }
-  }
 
-  const charges = data.charges || []
-  const preDeductRecords = await prisma.feeRecord.findMany({
-    where: {
-      refNo: outboundNo,
-      method: 'pre_deduct',
-      ...(customerCode ? { customerCode } : {}),
-    },
-  })
-  const preDeductFromDb = round2(preDeductRecords.reduce((s, r) => s + Math.abs(r.amount), 0))
-  const preDeductTotal = round2(Number(data.preDeduct?.preDeductTotal) || preDeductFromDb)
-  const hasPreDeduct = preDeductTotal > 0
-  const actualCoreTotal = round2(
-    data.actualFees?.actualTotal ??
-      charges.filter(c => CORE_CHARGE_TYPES.has(c.chargeType)).reduce((s, c) => s + Number(c.amount), 0),
-  )
-  const extraTotal = round2(
-    charges.filter(c => !CORE_CHARGE_TYPES.has(c.chargeType)).reduce((s, c) => s + Number(c.amount), 0),
-  )
-  const actualGrandTotal = round2(actualCoreTotal + extraTotal)
-  /** 余额调整：正=退还客户，负=补扣客户 */
-  const settlementAdjustAmount = hasPreDeduct ? round2(preDeductTotal - actualGrandTotal) : 0
-  /** 展示用：正=实扣多于预扣需补扣，负=实扣少于预扣需退还 */
-  const settlementDelta = hasPreDeduct ? round2(actualGrandTotal - preDeductTotal) : 0
-  const date = new Date().toISOString().slice(0, 10)
+    const preDeductRecords = await tx.feeRecord.findMany({
+      where: {
+        refNo: outboundNo,
+        method: 'pre_deduct',
+        ...(customerCode ? { customerCode } : {}),
+      },
+    })
+    const preDeductFromDb = round2(preDeductRecords.reduce((s, r) => s + Math.abs(r.amount), 0))
+    const preDeductTotal = round2(Number(data.preDeduct?.preDeductTotal) || preDeductFromDb)
+    const hasPreDeduct = preDeductTotal > 0
+    const actualCoreTotal = round2(
+      data.actualFees?.actualTotal ??
+        charges.filter(c => CORE_CHARGE_TYPES.has(c.chargeType)).reduce((s, c) => s + Number(c.amount), 0),
+    )
+    const extraTotal = round2(
+      charges.filter(c => !CORE_CHARGE_TYPES.has(c.chargeType)).reduce((s, c) => s + Number(c.amount), 0),
+    )
+    const actualGrandTotal = round2(actualCoreTotal + extraTotal)
+    /** 余额调整：正=退还客户，负=补扣客户 */
+    const settlementAdjustAmount = hasPreDeduct ? round2(preDeductTotal - actualGrandTotal) : 0
+    /** 展示用：正=实扣多于预扣需补扣，负=实扣少于预扣需退还 */
+    settlementDelta = hasPreDeduct ? round2(actualGrandTotal - preDeductTotal) : 0
 
-  const billing = customerId
-    ? await prisma.billingAccount.findFirst({ where: { customerId } })
-    : null
-  const authoritativeBalance = data.balance == null ? Number.NaN : Number(data.balance)
-
-  await prisma.$transaction(async tx => {
     for (const c of charges) {
       const feeId = c.id ? `erp-chg-${c.id}` : `erp-chg-${c.chargeNo}`
       const exists = await tx.feeRecord.findUnique({ where: { id: feeId } })
@@ -190,29 +192,33 @@ export async function settleOutboundFees(
       })
     }
 
-    const msgId = `erp-msg-fees-${outboundNo}`
-    const msgExists = await tx.systemMessage.findUnique({ where: { id: msgId } })
-    if (!msgExists) {
-      const deltaLabel =
-        settlementDelta > 0
-          ? `补扣 ¥${settlementDelta.toFixed(2)}`
-          : settlementDelta < 0
-            ? `退还 ¥${Math.abs(settlementDelta).toFixed(2)}`
-            : '无差额'
-      await tx.systemMessage.create({
-        data: {
-          id: msgId,
-          title: `出库 ${outboundNo} 费用已结算`,
-          content: `实扣 ¥${actualGrandTotal.toFixed(2)}，预扣 ¥${preDeductTotal.toFixed(2)}，${deltaLabel}`,
-          type: 'billing',
-          read: false,
-          createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-        },
-      })
+    const messageCustomerId = customerId ?? ob?.customerId ?? null
+    if (messageCustomerId) {
+      const msgId = `erp-msg-fees-${outboundNo}`
+      const msgExists = await tx.systemMessage.findUnique({ where: { id: msgId } })
+      if (!msgExists) {
+        const deltaLabel =
+          settlementDelta > 0
+            ? `补扣 ¥${settlementDelta.toFixed(2)}`
+            : settlementDelta < 0
+              ? `退还 ¥${Math.abs(settlementDelta).toFixed(2)}`
+              : '无差额'
+        await tx.systemMessage.create({
+          data: {
+            id: msgId,
+            customerId: messageCustomerId,
+            title: `出库 ${outboundNo} 费用已结算`,
+            content: `实扣 ¥${actualGrandTotal.toFixed(2)}，预扣 ¥${preDeductTotal.toFixed(2)}，${deltaLabel}`,
+            type: 'billing',
+            read: false,
+            createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+          },
+        })
+      }
     }
   })
 
-  return { ok: true, settlementDelta }
+  return alreadySettled ? { ok: true, settlementDelta: 0, alreadySettled: true } : { ok: true, settlementDelta }
 }
 
 export async function refundOutboundPreDeduct(
@@ -225,49 +231,52 @@ export async function refundOutboundPreDeduct(
   if (!outboundNo) return { ok: false, error: '缺少出库单号' }
 
   const refundId = `refund-${outboundNo}`
-  const existing = await prisma.feeRecord.findUnique({ where: { id: refundId } })
-  if (existing) {
-    const authoritativeBalance = data.balance == null ? Number.NaN : Number(data.balance)
-    if (Number.isFinite(authoritativeBalance)) {
-      const billing = customerId
-        ? await prisma.billingAccount.findFirst({ where: { customerId } })
-        : null
-      if (billing) {
-        await prisma.billingAccount.update({
+  const settleId = `settle-${outboundNo}`
+  const authoritativeBalance = data.balance == null ? Number.NaN : Number(data.balance)
+  const date = new Date().toISOString().slice(0, 10)
+  const reason = data.reason === 'cancelled' ? '出库取消' : '预扣退还'
+
+  let alreadyRefunded = false
+
+  await prisma.$transaction(async tx => {
+    if (customerId) {
+      await tx.$queryRaw`SELECT id FROM oms_billingaccount WHERE customerId = ${customerId} FOR UPDATE`
+    }
+    const billing = customerId
+      ? await tx.billingAccount.findFirst({ where: { customerId } })
+      : null
+
+    const existing = await tx.feeRecord.findUnique({ where: { id: refundId } })
+    if (existing) {
+      if (billing && Number.isFinite(authoritativeBalance)) {
+        await tx.billingAccount.update({
           where: { id: billing.id },
           data: { creditBalance: round2(authoritativeBalance) },
         })
       }
+      alreadyRefunded = true
+      return
     }
-    return { ok: true, alreadyRefunded: true }
-  }
 
-  const settleId = `settle-${outboundNo}`
-  const settled = await prisma.feeRecord.findUnique({ where: { id: settleId } })
-  if (settled) return { ok: true, alreadyRefunded: true }
+    const settled = await tx.feeRecord.findUnique({ where: { id: settleId } })
+    if (settled) {
+      alreadyRefunded = true
+      return
+    }
 
-  const preDeductRecords = await prisma.feeRecord.findMany({
-    where: {
-      refNo: outboundNo,
-      method: 'pre_deduct',
-      ...(customerCode ? { customerCode } : {}),
-    },
-  })
-  const preDeductTotal =
-    round2(Number(data.preDeductTotal) || 0) ||
-    round2(preDeductRecords.reduce((s, r) => s + Math.abs(r.amount), 0))
+    const preDeductRecords = await tx.feeRecord.findMany({
+      where: {
+        refNo: outboundNo,
+        method: 'pre_deduct',
+        ...(customerCode ? { customerCode } : {}),
+      },
+    })
+    const preDeductTotal =
+      round2(Number(data.preDeductTotal) || 0) ||
+      round2(preDeductRecords.reduce((s, r) => s + Math.abs(r.amount), 0))
 
-  if (preDeductTotal <= 0) return { ok: true }
+    if (preDeductTotal <= 0) return
 
-  const billing = customerId
-    ? await prisma.billingAccount.findFirst({ where: { customerId } })
-    : null
-  const authoritativeBalance = data.balance == null ? Number.NaN : Number(data.balance)
-
-  const date = new Date().toISOString().slice(0, 10)
-  const reason = data.reason === 'cancelled' ? '出库取消' : '预扣退还'
-
-  await prisma.$transaction(async tx => {
     await tx.feeRecord.create({
       data: {
         id: refundId,
@@ -292,7 +301,9 @@ export async function refundOutboundPreDeduct(
       })
     }
 
-    const ob = await tx.outboundOrder.findFirst({ where: { outboundNo } })
+    const ob = await tx.outboundOrder.findFirst({
+      where: { outboundNo, ...(customerId ? { customerId } : {}) },
+    })
     if (ob) {
       await tx.outboundOrder.update({
         where: { id: ob.id },
@@ -305,5 +316,5 @@ export async function refundOutboundPreDeduct(
     }
   })
 
-  return { ok: true }
+  return alreadyRefunded ? { ok: true, alreadyRefunded: true } : { ok: true }
 }

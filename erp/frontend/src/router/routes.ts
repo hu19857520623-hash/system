@@ -60,7 +60,6 @@ export const routes: RouteRecordRaw[] = [
       // 运营
       { path: 'reports', redirect: '/finance-books/analysis' },
       { path: 'profit-analysis', redirect: '/finance-books/analysis' },
-      { path: 'store-monitor', name: 'StoreMonitor', component: () => import('@/pages/StoreMonitorView.vue'), meta: { title: '店铺监控', section: '运营' } },
       // 系统
       { path: 'async-io', name: 'AsyncIo', component: () => import('@/pages/AsyncIoView.vue'), meta: { title: '异步导出导入', section: '系统' } },
       { path: 'permissions', name: 'Permissions', component: () => import('@/pages/UserManagementView.vue'), meta: { title: '用户管理', section: '系统' } },

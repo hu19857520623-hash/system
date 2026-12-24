@@ -54,13 +54,54 @@ class SyncViewModel : ViewModel() {
     val records = journal.scanRecords
     var feedback by mutableStateOf<Feedback?>(null)
     var retryingId by mutableStateOf<String?>(null)
+    var retryingAll by mutableStateOf(false)
 
     fun canSee(record: PdaScanRecord) = journal.canSeeRecord(record)
 
     fun canReplay(record: PdaScanRecord) = journal.canReplay(record)
 
+    fun retryAll() {
+        if (retryingId != null || retryingAll) return
+        val targets = journal.pendingRecords()
+            .filter { it.retryAction != null && canReplay(it) && !syncContentMismatch(it.message.orEmpty()) }
+            .sortedBy { it.createdAt }
+        if (targets.isEmpty()) return
+        retryingAll = true
+        viewModelScope.launch {
+            var succeeded = 0
+            var failed = 0
+            var stoppedReason: String? = null
+            try {
+                for (record in targets) {
+                    retryingId = record.id
+                    feedback = Feedback(false, "正在批量同步 (${succeeded + failed + 1}/${targets.size}) ${record.scanCode}…", processing = true)
+                    val outcome = runCatching { executeSingleRetry(record) }
+                    if (outcome.isSuccess) {
+                        succeeded++
+                    } else {
+                        failed++
+                        val e = outcome.exceptionOrNull()
+                        val msg = if (e is ErpException) e.message.orEmpty() else "网络异常"
+                        if (e is ErpException && (e.isAuthorizationFailure || msg.contains("离线"))) {
+                            stoppedReason = msg
+                            break
+                        }
+                    }
+                }
+                feedback = when {
+                    stoppedReason != null -> Feedback(false, "已同步 $succeeded 条，中断：$stoppedReason")
+                    failed == 0 -> Feedback(true, "已安全同步全部 $succeeded 条待同步记录")
+                    else -> Feedback(false, "批量同步完成：成功 $succeeded 条，待处理 $failed 条")
+                }
+            } finally {
+                retryingId = null
+                retryingAll = false
+            }
+        }
+    }
+
     fun retry(record: PdaScanRecord) {
-        if (retryingId != null || journal.pendingRecords().none { it.id == record.id && it.retryAction != null }) return
+        if (retryingId != null || retryingAll || journal.pendingRecords().none { it.id == record.id && it.retryAction != null }) return
         if (syncContentMismatch(record.message.orEmpty())) {
             feedback = Feedback(false, "这条记录的内容不同。请核对原单后结束本次，不要安全重试。")
             return
@@ -70,11 +111,24 @@ class SyncViewModel : ViewModel() {
         viewModelScope.launch {
             feedback = Feedback(false, "正在重新确认 ${record.scanCode}…", processing = true)
             try {
-                var nextStep: String? = null
-                api.replayAsOriginalOwner(record) {
-                    when (record.retryAction) {
-                        "arrival" -> {
-                            val receipt = api.arrivalScan(record.scanCode, record.retryExtra.orEmpty())
+                val nextStep = executeSingleRetry(record)
+                feedback = Feedback(true, nextStep ?: "${record.scanCode} 已与 ERP 确认")
+            } catch (e: Exception) {
+                val message = if (e is ErpException) e.message.orEmpty() else "暂时无法核对原请求，请检查网络后重试"
+                feedback = Feedback(false, message)
+            } finally {
+                retryingId = null
+            }
+        }
+    }
+
+    private suspend fun executeSingleRetry(record: PdaScanRecord): String? {
+        try {
+            var nextStep: String? = null
+            api.replayAsOriginalOwner(record) {
+                when (record.retryAction) {
+                    "arrival" -> {
+                        val receipt = api.arrivalScan(record.scanCode, record.retryExtra.orEmpty(), record.id)
                             val order = receipt.order ?: error("回执缺少入库单")
                             val mode = when {
                                 order.statusKey == "pending_putaway" && session.hasPerm("inbound.putaway") -> "putaway"
@@ -203,17 +257,14 @@ class SyncViewModel : ViewModel() {
                     }
                 }
                 journal.acknowledge(record.id, "重试成功，ERP 已确认")
-                feedback = Feedback(true, nextStep ?: "${record.scanCode} 已与 ERP 确认")
+                return nextStep
             } catch (e: Exception) {
                 val message = if (e is ErpException) e.message.orEmpty() else "暂时无法核对原请求，请检查网络后重试"
                 val retryable = journal.isRetriable(e) || (e is ErpException && e.isAuthorizationFailure)
                 if (retryable) journal.retainForRetry(record.id, message)
                 else journal.fail(record.id, message)
-                feedback = Feedback(false, message)
-            } finally {
-                retryingId = null
+                throw e
             }
-        }
     }
 
     private suspend fun continueAfterInboundReceipt(
@@ -291,6 +342,9 @@ class SyncViewModel : ViewModel() {
 fun SyncScreen(onBack: () -> Unit, vm: SyncViewModel = viewModel()) {
     val all by vm.records.collectAsState()
     val records = all.filter { vm.canSee(it) && (it.state == "pending" || it.state == "failed") }.sortedByDescending { it.createdAt }
+    val retryableCount = records.count {
+        it.state == "pending" && it.retryAction != null && vm.canReplay(it) && !syncContentMismatch(it.message.orEmpty())
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -300,6 +354,13 @@ fun SyncScreen(onBack: () -> Unit, vm: SyncViewModel = viewModel()) {
             TextButton(onClick = onBack) { Text("返回", color = PdaAccent) }
         }
         Text("有原请求且账号匹配时可安全重试。其余记录请按提示人工核对。", color = PdaMuted, fontSize = 13.sp)
+        if (retryableCount > 1) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { vm.retryAll() }, enabled = vm.retryingId == null && !vm.retryingAll) {
+                    Text("一键安全重试全部 ($retryableCount)", color = PdaAccent)
+                }
+            }
+        }
         FeedbackBar(vm.feedback)
         if (records.isEmpty()) {
             Panel { Text("没有待处理记录", color = PdaMuted, fontSize = 14.sp) }

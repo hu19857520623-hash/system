@@ -13,7 +13,6 @@
 **/.DS_Store
 **/docs
 **/pda
-takealot-monitor/node_modules
 services
 backend/dist
 frontend/dist

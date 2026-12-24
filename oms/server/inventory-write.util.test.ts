@@ -65,9 +65,9 @@ function notificationFixture() {
   return { ...f, events, db, view, load, apply: () => applyOwnedInventoryNotification(db, 'c1', 'TKL1', 'jhb1', load) }
 }
 
-test('自有库存通知在客户锁内读取完整ERP累计库存，保留其他仓库/客户和货盘', async () => {
+test('自有库存通知在锁外读取完整ERP累计库存、再进短事务加锁写入，保留其他仓库/客户和货盘', async () => {
   const f = notificationFixture(); await f.apply()
-  assert.deepEqual(f.events, ['locked', 'loaded'])
+  assert.deepEqual(f.events, ['loaded', 'locked'])
   assert.equal(f.inventory.find(i => i.id === 'old').pendingShelving, 5)
   assert.equal(f.inventory.find(i => i.id === 'old').available, 5)
   assert.equal(f.inventory.find(i => i.id === 'duplicate').available, 0)
@@ -98,8 +98,14 @@ test('客户/仓库不匹配、未知来源或不完整ERP视图均在覆盖镜�
     await assert.rejects(f.apply(), /库存范围返回不完整/)
     assert.equal(f.inventory.find(i => i.id === 'old').available, 900)
   }
-  const f = notificationFixture(); await assert.rejects(applyOwnedInventoryNotification(f.db, 'c1', 'OTHER', 'jhb1', f.load), /客户归属/)
-  assert.deepEqual(f.events, ['locked'])
+  const f = notificationFixture()
+  const otherLoad = async (code: string, warehouse: string) => {
+    f.events.push('loaded')
+    return { ...f.view, customerCode: code, warehouseCode: warehouse }
+  }
+  await assert.rejects(applyOwnedInventoryNotification(f.db, 'c1', 'OTHER', 'jhb1', otherLoad), /客户归属/)
+  assert.deepEqual(f.events, ['loaded', 'locked'])
+  assert.equal(f.inventory.find(i => i.id === 'old').available, 900)
 })
 test('canonical sync clears duplicate/stale stock and preserves unrelated customer, warehouse and EAN',async()=>{
   const f=mirrorFixture();const result=await applyErpInventoryView(f.tx,'c1','WMS-JHB-01',[f.item])

@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
 import { defaultPermsForRoleCode, filterAssignablePerms, normalizePermCodes } from './permissions.constants'
 
+const EMPTY_CUSTOM_PERMS_SENTINEL = '__custom_empty__'
+
 @Injectable()
 export class PermissionsService {
   constructor(private prisma: PrismaService) {}
@@ -12,7 +14,11 @@ export class PermissionsService {
       select: { permCode: true },
     })
     if (custom.length > 0) {
-      return normalizePermCodes(custom.map((r) => r.permCode))
+      return normalizePermCodes(
+        custom
+          .map((r) => r.permCode)
+          .filter((code) => code !== EMPTY_CUSTOM_PERMS_SENTINEL),
+      )
     }
 
     const rolePerms = await this.prisma.sysRolePermission.findMany({
@@ -30,11 +36,10 @@ export class PermissionsService {
     const codes = filterAssignablePerms(roleCode, permissions)
     await this.prisma.$transaction(async (tx) => {
       await tx.sysUserPermission.deleteMany({ where: { userId: BigInt(userId) } })
-      if (codes.length) {
-        await tx.sysUserPermission.createMany({
-          data: codes.map((permCode) => ({ userId: BigInt(userId), permCode })),
-        })
-      }
+      const rows = codes.length
+        ? codes.map((permCode) => ({ userId: BigInt(userId), permCode }))
+        : [{ userId: BigInt(userId), permCode: EMPTY_CUSTOM_PERMS_SENTINEL }]
+      await tx.sysUserPermission.createMany({ data: rows })
     })
     return { userId, permissions: codes }
   }

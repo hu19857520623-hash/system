@@ -127,7 +127,7 @@ jobs:
           find /opt/system/erp/nginx/conf.d -maxdepth 1 -type f \
             -name '*.conf' ! -name 'default.conf' -delete
 
-          # ERP, OMS, nginx and the monitor resolve each other on one stable
+          # ERP, OMS and nginx resolve each other on one stable
           # cross-project network. Creation is idempotent across deployments.
           docker network inspect takealot-production >/dev/null 2>&1 \
             || docker network create takealot-production >/dev/null
@@ -142,6 +142,8 @@ jobs:
           chmod 700 "$ERP_BACKUP_DIR"
           upsert_env_value /opt/system/erp/.env ERP_BACKUP_DIR "$ERP_BACKUP_DIR"
           docker compose up -d --no-deps mysql-backup </dev/null
+          echo '=== Take pre-migration MySQL backup ==='
+          docker compose exec -T mysql-backup /bin/sh /usr/local/bin/backup-mysql.sh --once </dev/null
 
           echo '=== Build OMS ==='
           cd /opt/system/oms
@@ -340,6 +342,11 @@ jobs:
           test -f "$recharge_app_sql" || { echo "Missing $recharge_app_sql"; exit 1; }
           cat "$recharge_app_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
 
+          echo '=== Apply performance composite indexes and operation_log idempotency column ==='
+          perf_idx_sql="${PWD}/backend/prisma/scripts/migrate_perf_indexes_and_idempotency.sql"
+          test -f "$perf_idx_sql" || { echo "Missing $perf_idx_sql"; exit 1; }
+          cat "$perf_idx_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
+
           echo '=== Restart OMS and ERP ==='
           cd /opt/system/oms
           if ! docker compose up -d --no-deps oms-api oms-web </dev/null; then
@@ -347,49 +354,11 @@ jobs:
             exit 1
           fi
 
-          bootstrap_user="${OMS_BOOTSTRAP_ADMIN_USERNAME:-omsadmin}"
-          bootstrap_pass="${OMS_BOOTSTRAP_ADMIN_PASSWORD:-DevAdmin123!}"
-          docker compose exec -T \
-            -e "OMS_BOOTSTRAP_ADMIN_USERNAME=${bootstrap_user}" \
-            -e "OMS_BOOTSTRAP_ADMIN_PASSWORD=${bootstrap_pass}" \
-            oms-api npx tsx server/reset-bootstrap-admin-cli.ts </dev/null
-
           cd /opt/system/erp
           docker compose up -d --no-deps erp-api erp-web </dev/null
 
-          echo '=== Ensure store-monitor image (reuse existing unless forced) ==='
-          cd /opt/system/store-monitor
-          monitor_rebuilt=false
-          if [ "${FORCE_REBUILD_MONITOR:-false}" != "true" ] \
-            && docker image inspect takealot/store-monitor:production >/dev/null 2>&1; then
-            echo 'Reusing existing takealot/store-monitor:production image (set FORCE_REBUILD_MONITOR=true to rebuild).'
-          else
-            echo 'Building takealot/store-monitor:production...'
-            timeout 600 docker build \
-              --build-arg "APK_MIRROR=${APK_MIRROR:-https://mirrors.cloud.tencent.com/alpine}" \
-              --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmmirror.com}" \
-              -t takealot/store-monitor:production . </dev/null \
-            || timeout 600 docker build \
-              --build-arg "APK_MIRROR=https://mirrors.aliyun.com/alpine" \
-              --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmmirror.com}" \
-              -t takealot/store-monitor:production . </dev/null
-            monitor_rebuilt=true
-          fi
-
-          cd /opt/system/erp
-          if [ "$monitor_rebuilt" = "true" ] \
-            || [ "$(docker inspect --format '{{.State.Running}}' takealot-monitor 2>/dev/null || true)" != "true" ]; then
-            docker rm -f takealot-monitor >/dev/null 2>&1 || true
-            docker run -d \
-              --name takealot-monitor \
-              --restart unless-stopped \
-              --network takealot-production \
-              -e LISTEN_HOST=0.0.0.0 \
-              -e PORT=3456 \
-              takealot/store-monitor:production >/dev/null
-          else
-            echo 'takealot-monitor already running with existing image.'
-          fi
+          echo '=== Remove retired takealot-monitor container if present ==='
+          docker rm -f takealot-monitor >/dev/null 2>&1 || true
 
           # Replace the legacy entrypoint name and start TLS + renewal from the
           # version-controlled production Compose configuration.
@@ -511,29 +480,31 @@ jobs:
             echo 'Customer import source is absent; deployment health checks will continue.'
           fi
 
-          wait_healthy takealot-monitor
           wait_healthy nginx
 
           curl --fail --silent --show-error --retry 12 --retry-delay 5 https://www.oms.sztekeluo.com/ >/dev/null
           curl --fail --silent --show-error --retry 12 --retry-delay 5 https://www.erp.sztekeluo.com/api/auth/health >/dev/null
-          curl --fail --silent --show-error --retry 12 --retry-delay 5 https://www.erp.sztekeluo.com/takealot-monitor/health >/dev/null
           curl --fail --silent --show-error --retry 12 --retry-delay 5 https://oms.sztekeluo.com/ >/dev/null
           curl --fail --silent --show-error --retry 12 --retry-delay 5 https://erp.sztekeluo.com/api/auth/health >/dev/null
 
           latest_backup=""
+          backup_bytes=0
           for _ in $(seq 1 30); do
             latest_backup="$(ls -1t "${ERP_BACKUP_DIR}"/takealot_erp-*.sql.gz 2>/dev/null | head -n 1 || true)"
             if [ -n "$latest_backup" ] && [ -s "$latest_backup" ]; then
-              break
+              backup_bytes="$(wc -c < "$latest_backup" | tr -d '[:space:]')"
+              if [ "${backup_bytes:-0}" -ge 1024 ]; then
+                break
+              fi
             fi
             sleep 2
           done
-          if [ -z "$latest_backup" ] || [ ! -s "$latest_backup" ]; then
+          if [ -z "$latest_backup" ] || [ "${backup_bytes:-0}" -lt 1024 ]; then
             docker logs --tail 80 erp-mysql-backup || true
-            echo 'Scheduled MySQL backup has not produced a dump yet.' >&2
+            echo "Scheduled MySQL backup is missing or unexpectedly small (${backup_bytes:-0} bytes)." >&2
             exit 1
           fi
-          echo "Latest MySQL backup: ${latest_backup} ($(wc -c < "$latest_backup") bytes)"
+          echo "Latest MySQL backup: ${latest_backup} (${backup_bytes} bytes)"
           REMOTE
 
       - name: Verify public TLS certificates

@@ -90,7 +90,11 @@ data class PdaPickProgress(
 )
 
 class PdaWorkJournal(context: Context, private val session: SessionStore) {
-    private val prefs = context.getSharedPreferences("pda_work_journal", Context.MODE_PRIVATE)
+    private val prefs = SecurePrefs.open(
+        context = context,
+        encryptedName = "pda_work_journal_secure",
+        legacyPlaintextName = "pda_work_journal",
+    )
     private val gson = Gson()
     private val recordsType = object : TypeToken<List<PdaScanRecord>>() {}.type
     private val resumeType = object : TypeToken<List<PdaResumeWork>>() {}.type

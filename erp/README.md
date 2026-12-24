@@ -1,7 +1,6 @@
 # Takealot ERP
 
-面向海外仓业务的 ERP 工程。仓库采用渐进式迁移：Vue 前端通过统一 `/api`
-契约访问系统，NestJS 仍承载主要业务，Spring Cloud 服务按领域逐步接管接口。
+面向海外仓业务的 ERP 工程：Vue 3 前端通过统一 `/api` 契约访问 NestJS + Prisma + MySQL 后端服务。
 
 ## 工程组成
 
@@ -9,21 +8,15 @@
 |---|---|
 | `frontend/` | Vue 3、Vite、Element Plus Web 应用 |
 | `backend/` | NestJS、Prisma、MySQL 主业务服务 |
-| `services/` | Spring Cloud 网关、认证服务及迁移中的领域服务 |
-| `shared/` | 跨 Node/Java 同步的权限目录源文件 |
+| `shared/` | 前后端共享的权限目录与业务常量源文件 |
 | `scripts/` | 本地启动、验收和运维脚本 |
 | `docs/` | 架构、流程、安全和操作文档 |
 
-Takealot 店铺监控已拆分为仓库根目录的独立工程 `../store-monitor/`，ERP 通过
-`TAKEALOT_PROXY_URL` 与它通信。
-
-详细边界见 [工程架构](docs/architecture/overview.md) 和
-[Spring 迁移清单](docs/migration/spring-strangler.md)。
+详细边界见 [工程架构](docs/architecture/overview.md)。
 
 ## 环境要求
 
 - Node.js 24.17（见 `.node-version` / `.nvmrc`）
-- JDK 21
 - Docker Desktop，或本地 MySQL 8
 
 不要提交 `.env`、数据库转储、客户名单、浏览器 Profile 或导入中间文件。
@@ -37,12 +30,6 @@ Takealot 店铺监控已拆分为仓库根目录的独立工程 `../store-monito
 
 ```powershell
 docker compose up --build
-```
-
-启用 Spring 迁移路由：
-
-```powershell
-docker compose -f docker-compose.yml -f docker-compose.spring.yml up --build
 ```
 
 ## 数据库变更
@@ -62,14 +49,7 @@ docker compose -f docker-compose.yml -f docker-compose.spring.yml up --build
 npm run verify
 ```
 
-Spring 服务：
-
-```powershell
-cd services
-.\mvnw.cmd test
-```
-
-Pull Request 会自动运行 Node 和 Spring 两组检查。
+Pull Request 会自动运行 ERP、OMS 与 PDA 检查。
 
 ## 敏感数据
 

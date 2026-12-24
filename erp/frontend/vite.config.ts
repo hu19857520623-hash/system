@@ -53,11 +53,6 @@ export default defineConfig({
         target: 'http://127.0.0.1:3000',
         changeOrigin: true,
       },
-      '/takealot-monitor': {
-        target: 'http://127.0.0.1:3456',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/takealot-monitor/, ''),
-      },
     },
   },
   preview: {
@@ -68,11 +63,6 @@ export default defineConfig({
       '/api': {
         target: 'http://127.0.0.1:3000',
         changeOrigin: true,
-      },
-      '/takealot-monitor': {
-        target: 'http://127.0.0.1:3456',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/takealot-monitor/, ''),
       },
     },
   },

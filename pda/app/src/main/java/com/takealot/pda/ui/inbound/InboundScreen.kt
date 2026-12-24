@@ -372,7 +372,7 @@ class InboundViewModel : ViewModel() {
         val wh = session.warehouseCode
         if (wh.isBlank()) throw ErpException("请先在首页选择作业仓库")
         PdaApp.instance.workJournal.prepareRetry(recordId, "arrival", extra = wh)
-        val res = api.submitPrepared(recordId) { api.arrivalScan(code, wh) }
+        val res = api.submitPrepared(recordId) { api.arrivalScan(code, wh, recordId) }
         val message = res.message.orEmpty().ifBlank { if (res.alreadyScanned) "已到仓" else "到仓成功" }
         applyOrder(res.order)
         scan = ""
@@ -428,7 +428,7 @@ class InboundViewModel : ViewModel() {
         if (order == null) {
             val warehouseCode = session.warehouseCode
             PdaApp.instance.workJournal.preparePostRetry(recordId, "/inbound/catalog-bind", mapOf("scanCode" to code, "warehouseCode" to warehouseCode))
-            val detail = api.submitPrepared(recordId) { api.bindCatalogInbound(code, warehouseCode) }
+            val detail = api.submitPrepared(recordId) { api.bindCatalogInbound(code, warehouseCode, recordId) }
             applyOrder(detail)
             PdaApp.instance.workJournal.activate(PdaResumeWork("inbound", mode.key, detail.id, detail.no))
             if (!enterPutawayIfReady()) {

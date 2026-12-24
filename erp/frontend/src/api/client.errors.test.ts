@@ -75,12 +75,12 @@ describe('ERP request, download and print Chinese error feedback', () => {
     await expect(pending).rejects.toThrow('原登录请求已失效')
     expect(sessionStorage.removeItem).not.toHaveBeenCalled();expect(window.location.href).toBe('')
   })
-  it('店铺监控自己的401不退出ERP，业务查询参数不能绕过ERP会话失效处理',async()=>{
+  it('登录接口自己的401不退出ERP，业务查询参数不能绕过ERP会话失效处理',async()=>{
     vi.stubGlobal('window',{location:{pathname:'/billing',href:''}})
     vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false,status:401,json:async()=>({message:'Unauthorized'})}))
-    await expect(api.get('/store-monitor/session')).rejects.toThrow()
+    await expect(api.post('/auth/login',{username:'u',password:'p'})).rejects.toThrow()
     expect(sessionStorage.removeItem).not.toHaveBeenCalled()
-    await expect(api.get('/inbound?keyword=/store-monitor')).rejects.toThrow()
+    await expect(api.get('/inbound?keyword=/auth/login')).rejects.toThrow()
     expect(sessionStorage.removeItem).toHaveBeenCalledWith('token');expect(window.location.href).toContain('reason=session-expired&redirect=')
   })
 
@@ -107,12 +107,12 @@ describe('ERP request, download and print Chinese error feedback', () => {
       expect(listener).toHaveBeenCalledTimes(4); expect(fetcher).toHaveBeenCalledTimes(3)
     } finally { stop() }
   })
-  it('店铺监控、自身profile和旧会话403不触发核对循环', async () => {
+  it('自身profile和旧会话403不触发核对循环', async () => {
     let current = 'first'; vi.stubGlobal('sessionStorage', { getItem: () => current, removeItem: vi.fn() })
     const listener = vi.fn(), stop = subscribePermissionFailures(listener)
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 403, json: async () => ({ message: 'Forbidden' }) }))
     try {
-      await expect(api.get('/store-monitor/session')).rejects.toThrow(); await expect(api.get('/auth/profile')).rejects.toThrow()
+      await expect(api.get('/auth/profile')).rejects.toThrow()
       vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => { current = 'new'; return { ok: false, status: 403, json: async () => ({ message: 'Forbidden' }) } }))
       await expect(api.get('/test')).rejects.toThrow(); expect(listener).not.toHaveBeenCalled()
     } finally { stop() }

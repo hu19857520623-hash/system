@@ -195,7 +195,7 @@ const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 /** Permission required for a mutating /api path, or null to skip. */
 export function requiredWritePermission(method: string, apiPath: string): string | null {
   if (!WRITE_METHODS.has(String(method || '').toUpperCase())) return null
-  const p = String(apiPath || '').split('?')[0] || '/'
+  const p = (String(apiPath || '').split('?')[0] || '/').toLowerCase()
   if (p.startsWith('/auth')) return null
   if (method.toUpperCase() === 'POST' && /^\/inbound-orders\/saves\/[^/]+\/[^/]+\/check$/.test(p)) return null
   // The POST carries an immutable request body for lookup; it performs no write.
@@ -233,7 +233,7 @@ export function assertApiWritePermission(req: AuthenticatedRequest, res: Respons
     return false
   }
   if (req.auth?.role === 'sys_admin') return true
-  if (required === 'inventory:read' && /^\/erp\/customers\/[^/]+\/inventory-sync$/.test(req.path)
+  if (required === 'inventory:read' && /^\/erp\/customers\/[^/]+\/inventory-sync$/i.test(req.path)
     && req.auth && canReadData(req.auth, 'inventory')) return true
   if (required !== '__unknown_write__' && req.auth?.permissions?.includes(required)) return true
   res.status(403).json({ error: '没有此项操作权限' })

@@ -18,12 +18,16 @@ type ErpEnvelope<T> = {
   data: T
 }
 
+const ERP_REQUEST_TIMEOUT_MS = 15_000
+const ERP_DOWNLOAD_TIMEOUT_MS = 30_000
+
 async function erpRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${ERP_API_BASE}${path.startsWith('/') ? path : `/${path}`}`
   let res: Response
   try {
     res = await fetch(url, {
       ...init,
+      signal: init?.signal ?? AbortSignal.timeout(ERP_REQUEST_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -623,7 +627,10 @@ export async function downloadErpReturnAttachment(
   const code = String(customerCode || '').trim()
   if (!code) throw new ErpApiError(400, '缺少客户代码')
   const url = `${ERP_API_BASE}/returns/oms/by-no/${encodeURIComponent(returnNo)}/attachment/${attachmentId}?customerCode=${encodeURIComponent(code)}`
-  const res = await fetch(url, { headers: { Accept: '*/*', ...internalHeaders() } })
+  const res = await fetch(url, {
+    headers: { Accept: '*/*', ...internalHeaders() },
+    signal: AbortSignal.timeout(ERP_DOWNLOAD_TIMEOUT_MS),
+  })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new ErpApiError(res.status, text || res.statusText)
@@ -720,7 +727,10 @@ export async function downloadErpOutboundPod(outboundNo: string, customerCode: s
   const code = String(customerCode || '').trim()
   if (!code) throw new ErpApiError(400, '缺少客户代码')
   const url = `${ERP_API_BASE}/outbound/oms/by-no/${encodeURIComponent(outboundNo)}/pod?customerCode=${encodeURIComponent(code)}`
-  const res = await fetch(url, { headers: { Accept: '*/*', ...internalHeaders() } })
+  const res = await fetch(url, {
+    headers: { Accept: '*/*', ...internalHeaders() },
+    signal: AbortSignal.timeout(ERP_DOWNLOAD_TIMEOUT_MS),
+  })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new ErpApiError(res.status, text || res.statusText)

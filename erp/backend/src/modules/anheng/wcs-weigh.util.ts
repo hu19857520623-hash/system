@@ -1,3 +1,5 @@
+import { timingSafeEqual } from 'crypto'
+
 export type WcsWeighItem = {
   ticketsNum: string
   weight: string
@@ -132,8 +134,12 @@ export function extractPresentedDeviceKey(input: {
 
 export function deviceKeyAccepted(configured: string | null | undefined, presented: string): boolean {
   const expected = asWcsString(configured)
-  if (!expected) return true
-  return presented === expected
+  const actual = asWcsString(presented)
+  if (!expected || !actual) return false
+  const expectedBuf = Buffer.from(expected, 'utf8')
+  const actualBuf = Buffer.from(actual, 'utf8')
+  if (expectedBuf.length !== actualBuf.length) return false
+  return timingSafeEqual(expectedBuf, actualBuf)
 }
 
 export function extractWcsImagePayload(body: unknown): { expressNo: string; file: unknown } {

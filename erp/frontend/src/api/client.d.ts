@@ -145,7 +145,6 @@ export interface CustomerApi {
 export const api: ApiGroup
 export const authApi: ApiGroup
 export const dashboardApi: ApiGroup
-export const storeMonitorApi: ApiGroup
 export const usersApi: ApiGroup
 export const permissionsApi: ApiGroup
 export const leadApi: ApiGroup

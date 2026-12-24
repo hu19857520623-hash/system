@@ -22,6 +22,7 @@ import {
 const CONFIG_ID = 1
 const PHOTO_DIR = 'wcs-photos'
 const MAX_PHOTO_BYTES = 12 * 1024 * 1024
+const MAX_WEIGH_BATCH_SIZE = 100
 
 export type WcsCallContext = {
   deviceKey?: string
@@ -79,16 +80,22 @@ export class AnhengService {
         body: ctx.body ?? body,
       })
       if (!deviceKeyAccepted(config.deviceKey, presented)) {
-        return this.persistWeighFailure(body, ctx, 'device key invalid')
+        this.logger.warn(`wcs weigh rejected: device key invalid ip=${asWcsString(ctx.ip)}`)
+        return buildWcsWeighReply({ ok: false, message: 'device key invalid' })
       }
       if (!config.enabled) {
-        return this.persistWeighFailure(body, ctx, 'receiver disabled')
+        this.logger.warn(`wcs weigh rejected: receiver disabled ip=${asWcsString(ctx.ip)}`)
+        return buildWcsWeighReply({ ok: false, message: 'receiver disabled' })
       }
     }
 
     const items = normalizeWcsWeighBody(body)
     if (!items.length) {
       return this.persistWeighFailure(body, ctx, 'empty payload')
+    }
+    if (items.length > MAX_WEIGH_BATCH_SIZE) {
+      this.logger.warn(`wcs weigh rejected: batch too large (${items.length}) ip=${asWcsString(ctx.ip)}`)
+      return buildWcsWeighReply({ ok: false, message: `单次最多提交 ${MAX_WEIGH_BATCH_SIZE} 条称重记录` })
     }
 
     const originals = Array.isArray(body) ? body : [body]
@@ -254,13 +261,25 @@ export class AnhengService {
   }
 
   async clearTestData() {
-    const photos = await this.prisma.wcsWeighPhoto.findMany({ select: { filePath: true } })
-    const deletedEvents = await this.prisma.wcsWeighEvent.deleteMany()
-    const deletedPhotos = await this.prisma.wcsWeighPhoto.deleteMany()
+    const photos = await this.prisma.wcsWeighPhoto.findMany({
+      where: { source: 'simulate' },
+      select: { filePath: true },
+    })
+    const deletedEvents = await this.prisma.wcsWeighEvent.deleteMany({ where: { source: 'simulate' } })
+    const deletedPhotos = await this.prisma.wcsWeighPhoto.deleteMany({ where: { source: 'simulate' } })
+    let removedFiles = 0
+    for (const p of photos) {
+      try {
+        await this.files.remove(p.filePath)
+        removedFiles += 1
+      } catch {
+        // best-effort cleanup
+      }
+    }
     return {
       deletedEvents: deletedEvents.count,
       deletedPhotos: deletedPhotos.count,
-      leftoverFiles: photos.length,
+      leftoverFiles: Math.max(0, photos.length - removedFiles),
     }
   }
 

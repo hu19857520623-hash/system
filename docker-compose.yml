@@ -7,7 +7,6 @@
 # 常用：
 #   docker compose up --build -d          # 后台
 #   docker compose logs -f erp-backend    # 看日志
-#   docker compose --profile monitor up --build
 #   docker compose --profile seed run --rm erp-seed
 #
 # 国内拉镜像慢：
@@ -77,7 +76,6 @@ services:
       OMS_WEBHOOK_URL: http://oms-api:3001/api/erp/webhooks/events
       OMS_WEBHOOK_SECRET: ${OMS_WEBHOOK_SECRET:?Set OMS_WEBHOOK_SECRET in .env}
       OMS_INTERNAL_TOKEN: ${OMS_INTERNAL_TOKEN:?Set OMS_INTERNAL_TOKEN in .env}
-      TAKEALOT_PROXY_URL: ${TAKEALOT_PROXY_URL:-http://takealot-monitor:3456}
     ports:
       - "${ERP_BACKEND_PORT:-3000}:3000"
     depends_on:
@@ -194,27 +192,6 @@ services:
       - /tmp
       - /var/cache/nginx
       - /var/run
-
-  takealot-monitor:
-    profiles: ["monitor"]
-    build:
-      context: ./store-monitor
-      dockerfile: Dockerfile
-      args:
-        <<: *build-args
-    image: takealot/takealot-monitor:local
-    container_name: takealot-monitor
-    restart: unless-stopped
-    environment:
-      LISTEN_HOST: 0.0.0.0
-      PORT: 3456
-      TAKEALOT_EGRESS_PROXY_URL: ${TAKEALOT_EGRESS_PROXY_URL:-}
-    ports:
-      - "127.0.0.1:3456:3456"
-    networks:
-      - takealot
-    security_opt:
-      - no-new-privileges:true
 
   erp-seed:
     profiles: ["seed"]

@@ -80,7 +80,10 @@ export async function findBootstrapPortalAdmin(
   })
 }
 
-export async function ensureConfiguredPortalAdmin(prisma: PrismaClient) {
+export async function ensureConfiguredPortalAdmin(
+  prisma: PrismaClient,
+  options: { forcePasswordReset?: boolean } = {},
+) {
   const credentials = resolveBootstrapCredentials()
   if (!credentials) return { action: 'skipped' as const }
   const { username, password } = credentials
@@ -90,6 +93,9 @@ export async function ensureConfiguredPortalAdmin(prisma: PrismaClient) {
   if (existing) {
     if (existing.role !== 'sys_admin' || existing.customerId !== null) {
       throw new Error('OMS_BOOTSTRAP_ADMIN_USERNAME is already assigned to a customer identity')
+    }
+    if (!options.forcePasswordReset) {
+      return { action: 'unchanged' as const, username: existing.username }
     }
     const passwordMatches = await bcrypt.compare(password, existing.passwordHash)
     const usernameMatches = existing.username === username

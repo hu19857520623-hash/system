@@ -196,6 +196,7 @@ model ProductDev {
   createdAt             DateTime  @default(now()) @map("created_at")
   updatedAt             DateTime  @updatedAt @map("updated_at")
 
+  @@index([status, createdAt], map: "idx_product_dev_status_time")
   @@map("product_dev")
 }
 
@@ -457,6 +458,9 @@ model InboundOrder {
   cartons       InboundCarton[]
 
   @@index([omsCustomerCode], map: "idx_inbound_oms_customer")
+  @@index([status, createdAt], map: "idx_inbound_status_time")
+  @@index([warehouseCode, status], map: "idx_inbound_wh_status")
+  @@index([poId], map: "idx_inbound_po_id")
   @@map("inbound_order")
 }
 
@@ -577,6 +581,9 @@ model InventoryLog {
   remark        String?  @db.VarChar(500)
   createdAt     DateTime @default(now()) @map("created_at")
 
+  @@index([productId, warehouseCode, createdAt], map: "idx_inv_log_prod_wh_time")
+  @@index([sku, createdAt], map: "idx_inv_log_sku_time")
+  @@index([referenceNo], map: "idx_inv_log_ref")
   @@map("inventory_log")
 }
 
@@ -673,6 +680,7 @@ model OutboundOrder {
   @@index([warehouseCode], map: "idx_ob_wh")
   @@index([status], map: "idx_ob_status")
   @@index([appointmentDate], map: "idx_ob_appointment_date")
+  @@index([customerId, createdAt], map: "idx_ob_customer_time")
   @@map("outbound_order")
 }
 
@@ -1039,6 +1047,7 @@ model BillingOrder {
   updatedAt    DateTime           @updatedAt @map("updated_at")
   items        BillingOrderItem[]
 
+  @@index([customerId, status], map: "idx_billing_order_customer_status")
   @@map("billing_order")
 }
 
@@ -1082,6 +1091,8 @@ model BillingCharge {
 
   @@index([customerId, chargeDate, id], map: "ix_billing_charge_customer_date")
   @@index([status, chargeDate, id], map: "ix_billing_charge_status_date")
+  @@index([bizRef], map: "idx_billing_charge_biz_ref")
+  @@index([billingId], map: "idx_billing_charge_billing_id")
   @@map("billing_charge")
 }
 
@@ -1181,6 +1192,7 @@ model CustomerRecharge {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
+  @@index([customerId, createdAt], map: "idx_customer_recharge_customer_time")
   @@map("customer_recharge")
 }
 
@@ -1343,6 +1355,8 @@ model AsyncIoJob {
   finishedAt    DateTime? @map("finished_at")
   createdAt     DateTime  @default(now()) @map("created_at")
 
+  @@index([operatorId, status, createdAt], map: "idx_async_io_op_status_time")
+  @@index([status, createdAt], map: "idx_async_io_status_time")
   @@map("async_io_job")
 }
 
@@ -1369,20 +1383,24 @@ model Announcement {
 // ───────────── 操作日志 ─────────────
 
 model OperationLog {
-  id           BigInt   @id @default(autoincrement())
-  operatorId   BigInt?  @map("operator_id")
-  operatorName String?  @map("operator_name") @db.VarChar(50)
-  module       String   @db.VarChar(30)
-  action       String   @db.VarChar(30)
-  targetType   String?  @map("target_type") @db.VarChar(30)
-  targetId     String?  @map("target_id") @db.VarChar(50)
-  detail       Json?
-  ipAddress    String?  @map("ip_address") @db.VarChar(50)
-  createdAt    DateTime @default(now()) @map("created_at")
+  id              BigInt   @id @default(autoincrement())
+  operatorId      BigInt?  @map("operator_id")
+  operatorName    String?  @map("operator_name") @db.VarChar(50)
+  module          String   @db.VarChar(30)
+  action          String   @db.VarChar(30)
+  targetType      String?  @map("target_type") @db.VarChar(30)
+  targetId        String?  @map("target_id") @db.VarChar(50)
+  clientRequestId String?  @map("client_request_id") @db.VarChar(120)
+  detail          Json?
+  ipAddress       String?  @map("ip_address") @db.VarChar(50)
+  createdAt       DateTime @default(now()) @map("created_at")
 
   @@index([operatorId], map: "idx_oplog_operator")
   @@index([module], map: "idx_oplog_module")
   @@index([createdAt], map: "idx_oplog_time")
+  @@index([operatorId, module, action, clientRequestId], map: "idx_oplog_idempotency")
+  @@index([module, action, clientRequestId], map: "idx_oplog_mod_act_req")
+  @@index([module, action, targetId], map: "idx_oplog_target")
   @@map("operation_log")
 }
 
@@ -1474,25 +1492,6 @@ model TakealotDestWarehouse {
 
   @@index([enabled, sortOrder], map: "idx_takealot_dest_enabled_sort")
   @@map("takealot_dest_warehouse")
-}
-
-// ───────────── Takealot 店铺监控 ─────────────
-
-model TakealotStore {
-  id               BigInt   @id @default(autoincrement())
-  slot             Int      @unique @db.TinyInt
-  storeName        String   @map("store_name") @db.VarChar(100)
-  coachRole        String   @map("coach_role") @db.VarChar(20)
-  apiKey           String?  @map("api_key") @db.VarChar(1024)
-  takealotSellerId BigInt?  @map("takealot_seller_id")
-  displayName      String?  @map("display_name") @db.VarChar(200)
-  enabled          Boolean  @default(true)
-  remark           String?  @db.VarChar(500)
-  createdAt        DateTime @default(now()) @map("created_at")
-  updatedAt        DateTime @updatedAt @map("updated_at")
-
-  @@index([coachRole], map: "idx_takealot_store_coach")
-  @@map("takealot_store")
 }
 
 // ───────────── 明瑞物流下单 ─────────────

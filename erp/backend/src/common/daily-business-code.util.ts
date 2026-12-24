@@ -6,7 +6,7 @@ const shanghaiDate = new Intl.DateTimeFormat('en-GB', {
 })
 const dailyLimit = 9999
 
-export async function nextDailyBusinessCode(tx: Prisma.TransactionClient, prefix: 'PD' | 'SUP', now = new Date()) {
+export async function nextDailyBusinessCode(tx: Prisma.TransactionClient, prefix: 'PD' | 'SUP' | 'MR', now = new Date()) {
   const [day, month, year] = shanghaiDate.format(now).split('/')
   const businessDate = `${year}${month}${day}`
 
@@ -23,7 +23,9 @@ export async function nextDailyBusinessCode(tx: Prisma.TransactionClient, prefix
     const code = `${prefix}${businessDate}${String(sequence).padStart(4, '0')}`
     const occupied = prefix === 'PD'
       ? await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM product_dev WHERE apply_no = ${code}`
-      : await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM supplier WHERE supplier_code = ${code}`
+      : prefix === 'SUP'
+        ? await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM supplier WHERE supplier_code = ${code}`
+        : await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM mingrui_shipment WHERE shipment_no = ${code}`
     if (occupied.length) continue
 
     if (sequence !== start) {

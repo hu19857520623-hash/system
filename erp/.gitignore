@@ -26,7 +26,6 @@ Thumbs.db
 
 # Uploads & local data
 backend/uploads/
-takealot-monitor/data/
 data/imports/
 frontend/docs/import-leads.sql
 frontend/docs/excel_dump.json

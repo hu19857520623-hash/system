@@ -84,13 +84,16 @@ export class BillingService {
     const existing = await this.listChargesByBizRef(input.outboundNo, tx)
     if (existing.length) return existing
     const created: Awaited<ReturnType<BillingService['createCharge']>>[] = []
+    let lineIndex = 0
     for (const line of input.lines || []) {
       const amount = Math.round(Number(line.amount || 0) * 100) / 100
       if (!(amount > 0)) continue
+      lineIndex += 1
+      const chargeType = this.mapFeeLineType(line.type, line.chargeType)
       created.push(
         await this.createCharge({
           customerId: input.customerId,
-          chargeType: this.mapFeeLineType(line.type, line.chargeType),
+          chargeType,
           source: input.source || 'erp',
           description: `${line.label || '出库费用'} · ${input.outboundNo}${line.detail ? ` · ${line.detail}` : ''}`,
           amount,
@@ -99,6 +102,7 @@ export class BillingService {
           bizRef: input.outboundNo,
           sourceRef: input.outboundNo,
           warehouseCode: input.warehouseCode,
+          idempotencyKey: `outbound:${input.outboundNo}:${chargeType}:${lineIndex}`,
         }, tx),
       )
     }
@@ -331,67 +335,84 @@ export class BillingService {
   async createCharge(data: CreateBillingChargeDto, tx?: Prisma.TransactionClient, notifyInBackground = true) {
     if (!data.customerId) throw new BadRequestException('请选择客户')
     if (!data.amount || Number(data.amount) <= 0) throw new BadRequestException('请填写有效金额')
-    const db = tx ?? this.prisma
-    const customer = await db.customer.findUnique({ where: { id: BigInt(data.customerId) } })
-    if (!customer) throw new BadRequestException('客户不存在')
-    const suffix = data.chargeNo || await this.nextChargeSuffix(Number(data.customerId), db)
-    const chargeNo = this.formatChargeNo(customer.customerCode, suffix)
-    const chargeDate = data.chargeDate || new Date().toISOString().slice(0, 10)
-    if (data.idempotencyKey) {
-      const duplicate: any[] = await db.$queryRawUnsafe(
-        'SELECT id, charge_no, charge_type, amount, description, biz_ref FROM billing_charge WHERE idempotency_key = ? LIMIT 1',
-        data.idempotencyKey,
-      )
-      if (duplicate[0]) {
-        return {
-          id: Number(duplicate[0].id),
-          chargeNo: String(duplicate[0].charge_no),
-          chargeType: String(duplicate[0].charge_type),
-          amount: Number(duplicate[0].amount),
-          description: String(duplicate[0].description || ''),
-          bizRef: duplicate[0].biz_ref || null,
-          duplicate: true,
-          ok: true,
+
+    const runInDb = async (db: Prisma.TransactionClient | PrismaService) => {
+      if (typeof (db as any).$queryRaw === 'function') {
+        await db.$queryRaw`SELECT id FROM customer WHERE id = ${BigInt(data.customerId)} FOR UPDATE`
+      }
+      const customer = await db.customer.findUnique({ where: { id: BigInt(data.customerId) } })
+      if (!customer) throw new BadRequestException('客户不存在')
+      if (data.idempotencyKey) {
+        const duplicate: any[] = await db.$queryRawUnsafe(
+          'SELECT id, charge_no, charge_type, amount, description, biz_ref FROM billing_charge WHERE idempotency_key = ? LIMIT 1',
+          data.idempotencyKey,
+        )
+        if (duplicate[0]) {
+          return {
+            created: {
+              id: Number(duplicate[0].id),
+              chargeNo: String(duplicate[0].charge_no),
+              chargeType: String(duplicate[0].charge_type),
+              amount: Number(duplicate[0].amount),
+              description: String(duplicate[0].description || ''),
+              bizRef: duplicate[0].biz_ref || null,
+              duplicate: true,
+              ok: true,
+            },
+            isDuplicate: true,
+          }
         }
       }
-    }
-    await db.$executeRawUnsafe(
-      `INSERT INTO billing_charge (charge_no, customer_id, charge_type, source, description, amount, quantity, unit_price, charge_date, biz_ref, source_ref, warehouse_code, status, operation_type, idempotency_key, calc_basis, rule_snapshot, occurred_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
-      chargeNo,
-      BigInt(data.customerId),
-      data.chargeType || 'other',
-      data.source || 'manual',
-      data.description || '',
-      Number(data.amount),
-      data.quantity ?? 1,
-      data.unitPrice ?? data.amount,
-      chargeDate,
-      data.bizRef || null,
-      data.sourceRef || '手工录入',
-      data.warehouseCode || 'WMS-JHB-01',
-      data.operationType || null,
-      data.idempotencyKey || null,
-      data.calcBasis ? JSON.stringify(data.calcBasis) : null,
-      data.ruleSnapshot ? JSON.stringify(data.ruleSnapshot) : null,
-      data.occurredAt ? new Date(data.occurredAt) : new Date(),
-    )
-    const rows: { id: bigint; charge_type: string; amount: unknown; description: string; biz_ref: string | null }[] =
-      await db.$queryRawUnsafe(
-        'SELECT id, charge_type, amount, description, biz_ref FROM billing_charge WHERE charge_no = ? LIMIT 1',
+      const suffix = data.chargeNo || await this.nextChargeSuffix(Number(data.customerId), db)
+      const chargeNo = this.formatChargeNo(customer.customerCode, suffix)
+      const chargeDate = data.chargeDate || new Date().toISOString().slice(0, 10)
+      await db.$executeRawUnsafe(
+        `INSERT INTO billing_charge (charge_no, customer_id, charge_type, source, description, amount, quantity, unit_price, charge_date, biz_ref, source_ref, warehouse_code, status, operation_type, idempotency_key, calc_basis, rule_snapshot, occurred_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
         chargeNo,
+        BigInt(data.customerId),
+        data.chargeType || 'other',
+        data.source || 'manual',
+        data.description || '',
+        Number(data.amount),
+        data.quantity ?? 1,
+        data.unitPrice ?? data.amount,
+        chargeDate,
+        data.bizRef || null,
+        data.sourceRef || '手工录入',
+        data.warehouseCode || 'WMS-JHB-01',
+        data.operationType || null,
+        data.idempotencyKey || null,
+        data.calcBasis ? JSON.stringify(data.calcBasis) : null,
+        data.ruleSnapshot ? JSON.stringify(data.ruleSnapshot) : null,
+        data.occurredAt ? new Date(data.occurredAt) : new Date(),
       )
-    const row = rows[0]
-    const created = {
-      chargeNo,
-      id: row ? Number(row.id) : undefined,
-      chargeType: String(row?.charge_type || data.chargeType || 'other'),
-      amount: Number(row?.amount ?? data.amount),
-      description: String(row?.description || data.description || ''),
-      bizRef: row?.biz_ref || data.bizRef || null,
-      ok: true,
+      const rows: { id: bigint; charge_type: string; amount: unknown; description: string; biz_ref: string | null }[] =
+        await db.$queryRawUnsafe(
+          'SELECT id, charge_type, amount, description, biz_ref FROM billing_charge WHERE charge_no = ? LIMIT 1',
+          chargeNo,
+        )
+      const row = rows[0]
+      return {
+        created: {
+          chargeNo,
+          id: row ? Number(row.id) : undefined,
+          chargeType: String(row?.charge_type || data.chargeType || 'other'),
+          amount: Number(row?.amount ?? data.amount),
+          description: String(row?.description || data.description || ''),
+          bizRef: row?.biz_ref || data.bizRef || null,
+          ok: true,
+        },
+        isDuplicate: false,
+      }
     }
-    if (!tx && notifyInBackground) {
+
+    const { created, isDuplicate } = tx
+      ? await runInDb(tx)
+      : typeof (this.prisma as any).$transaction === 'function'
+        ? await this.prisma.$transaction((innerTx) => runInDb(innerTx))
+        : await runInDb(this.prisma)
+    if (!isDuplicate && !tx && notifyInBackground) {
       void this.pushCustomerBillingToOms(Number(data.customerId))
     }
     return created

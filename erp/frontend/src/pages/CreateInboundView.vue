@@ -37,6 +37,35 @@ import { clearShipmentAttempt, readShipmentAttempt, saveShipmentAttempt, shipmen
 import { inboundListStats } from '@/features/inbound/listStats'
 import { INBOUND_SOURCE_LABELS, inboundListSource, type InboundSourceFilter } from '@/features/inbound/listSources'
 import { assertShipmentDetail, assertShipmentMaintenanceReceipt, clearShipmentMaintenance, readShipmentMaintenance, saveShipmentMaintenance, shipmentMaintenanceFailure, type ShipmentMaintenanceAttempt } from '@/utils/shipmentMaintenanceAttempt'
+import {
+  buildDefaultCartonsFromLines,
+  buildInboundRemark,
+  cartonFromLine,
+  cartonToPayload,
+  comparableDraft,
+  emptyCreateInboundForm as emptyForm,
+  emptyInboundLine as emptyLine,
+  extractProductDims,
+  findCartonQuantityMismatch,
+  formatCubic,
+  formatMoney,
+  inboundNumericId,
+  inboundReceivingStarted,
+  inboundSeaFreight,
+  inboundStatusLabel,
+  lineTotalQty,
+  mapDraftRow,
+  normalizeCarton,
+  normalizeInboundLine,
+  numDim,
+  parseInboundMeta,
+  skuOptionLabel,
+  syncLinePackQty,
+  type CartonForm,
+  type DraftRow,
+  type InboundLine,
+  type WhSku,
+} from '@/features/inbound/createInboundHelpers'
 
 const app = useAppStore()
 const route = useRoute()
@@ -48,55 +77,6 @@ const { confirmAction, toast } = useRowActions()
 const tab = ref<'form' | 'drafts' | 'list'>('list')
 const inboundSearchQ = ref('')
 const inboundSource = ref<InboundSourceFilter>('pallet')
-
-interface InboundLine {
-  sku: string
-  productName: string
-  spec: string
-  /** 入库箱数 × 每箱数量，提交前由 syncLinePackQty 写入 expectedQty */
-  cartonCount: number
-  qtyPerCarton: number
-  expectedQty: number
-  unitPrice: number
-  productId: number
-  remark: string
-  lengthCm: number
-  widthCm: number
-  heightCm: number
-  weightKg: number
-  maxAvailable: number
-}
-
-interface CartonForm {
-  boxCode: string
-  lengthCm: number
-  widthCm: number
-  heightCm: number
-  grossWeightKg: number
-  remark: string
-  items: { sku: string; qty: number }[]
-}
-
-interface DraftRow {
-  id: string
-  supplier: string
-  sku: string
-  qty: number
-  savedAt: string
-  _form: ReturnType<typeof emptyForm>
-}
-
-interface WhSku {
-  sku: string
-  productName: string
-  spec: string
-  productId: number
-  available: number
-  lengthCm: number
-  widthCm: number
-  heightCm: number
-  weightKg: number
-}
 
 const inboundRead = useScopedRead(()=>shipmentScope.value,async () => {
   const frame=shipmentRequests.captureRead()
@@ -180,30 +160,6 @@ const editingDraftId = ref<string | null>(null)
 const skuFileInputRef = ref<HTMLInputElement | null>(null)
 const attachmentInputRef = ref<HTMLInputElement | null>(null)
 
-function numDim(v: unknown): number {
-  if (v == null || v === '') return 0
-  const n = Number(v)
-  return Number.isFinite(n) ? n : 0
-}
-
-function extractProductDims(p: {
-  lengthCm?: unknown
-  widthCm?: unknown
-  heightCm?: unknown
-  weightKg?: unknown
-  measuredLengthCm?: unknown
-  measuredWidthCm?: unknown
-  measuredHeightCm?: unknown
-  measuredWeightKg?: unknown
-}) {
-  return {
-    lengthCm: numDim(p.measuredLengthCm ?? p.lengthCm),
-    widthCm: numDim(p.measuredWidthCm ?? p.widthCm),
-    heightCm: numDim(p.measuredHeightCm ?? p.heightCm),
-    weightKg: numDim(p.measuredWeightKg ?? p.weightKg),
-  }
-}
-
 async function loadProductDimMap(force = false) {
   const frame=shipmentRequests.captureRead()
   if (productDimMapLoaded.value && !force) return productDimMap.value
@@ -229,11 +185,6 @@ async function loadProductDimMap(force = false) {
   return productDimMap.value
 }
 
-function skuOptionLabel(s: WhSku) {
-  const name = s.productName ? ` · ${s.productName}` : ''
-  return `${displaySku(s)}${name} · 可发 ${s.available}`
-}
-
 async function hydrateWarehouseSkuDims(rows: WhSku[]) {
   const frame=shipmentRequests.captureRead()
   const missing = rows.filter((row) => row.productId && !row.lengthCm && !row.widthCm && !row.heightCm)
@@ -253,25 +204,6 @@ async function hydrateWarehouseSkuDims(rows: WhSku[]) {
       /* 单条失败不影响其余 SKU */
     }
   }))
-}
-
-function parseInboundMeta(remark?: string) {
-  const raw = remark || ''
-  const warehouseNo = raw.match(/入仓:([^\s]+)/)?.[1] || ''
-  const arrival = raw.match(/到货:(\d{4}-\d{2}-\d{2})/)?.[1] || ''
-  const seaMatch = raw.match(/海运:(LCL|FCL)\/([0-9.]+)/i)
-  const seaFreight = seaMatch && Number(seaMatch[2]) > 0
-    ? { mode: seaMatch[1].toUpperCase() === 'FCL' ? 'fcl' as const : 'lcl' as const, total: Number(seaMatch[2]) }
-    : null
-  const userRemark = raw
-    .replace(/\[.*?\]/g, '')
-    .replace(/入仓:[^\s]+/g, '')
-    .replace(/到货:\d{4}-\d{2}-\d{2}/g, '')
-    .replace(/海运:[^\s]+/g, '')
-    .replace(/承运:[^\s]+/g, '')
-    .replace(/运单:[^\s]+/g, '')
-    .trim()
-  return { warehouseNo, arrival, userRemark: userRemark || '—', seaFreight }
 }
 
 async function loadRefs() {
@@ -333,22 +265,6 @@ const listStats = computed(() => inboundListStats(filteredInbounds.value))
 const { page: inboundPage, pageSize: inboundPageSize, total: inboundTotal, pagedItems: inboundPagedItems } = useTablePagination(filteredInbounds)
 const drafts = ref<DraftRow[]>([])
 const { page: draftPage, pageSize: draftPageSize, total: draftTotal, pagedItems: draftPagedItems } = useTablePagination(drafts)
-
-function emptyForm() {
-  return {
-    inboundNo: '',
-    logisticsWhCode: '',
-    destWarehouseCode: '',
-    plannedDate: '',
-    warehouseNo: '',
-    remark: '',
-    seaFreightMode: 'lcl' as 'lcl' | 'fcl',
-    seaFreightAmounts: { lcl: '', fcl: '' },
-    lines: [] as InboundLine[],
-    cartons: [] as CartonForm[],
-    attachments: [] as { id?: number; fileName: string }[],
-  }
-}
 
 const createForm = ref(emptyForm())
 const canEditFreight = computed(() => app.hasPerm('create_inbound.create'))
@@ -413,22 +329,6 @@ const totalAmount = computed(() =>
 )
 
 const canCreateInbound = computed(() => app.hasPerm('create_inbound.create'))
-
-function mapDraftRow(d: any): DraftRow {
-  const form = d._form || d.formData || {}
-  const lines = form.lines || []
-  const skuLabel = lines.length === 1
-    ? lines[0]?.sku
-    : lines.length ? `${lines[0]?.sku || '—'} 等 ${lines.length} SKU` : '—'
-  return {
-    id: d.id || d.draftNo,
-    supplier: '—',
-    sku: skuLabel || '—',
-    qty: lines.reduce((s: number, l: InboundLine) => s + lineTotalQty(l), 0),
-    savedAt: d.savedAt ? new Date(d.savedAt).toLocaleString('zh-CN') : '—',
-    _form: form,
-  }
-}
 
 async function loadDrafts() {
   const frame=shipmentRequests.captureRead()
@@ -548,35 +448,6 @@ function returnSourceStock() {
 
 function continueArrivalScan() {
   if (shipmentResult.value && !formBusy.value) router.push({ path: '/inbound/arrival-scan', query: { inboundId: shipmentResult.value.id } })
-}
-
-function lineTotalQty(line: Pick<InboundLine, 'cartonCount' | 'qtyPerCarton' | 'expectedQty'>) {
-  const cartons = Math.max(0, Number(line.cartonCount) || 0)
-  const per = Math.max(0, Number(line.qtyPerCarton) || 0)
-  if (cartons > 0 && per > 0) return cartons * per
-  return Math.max(0, Number(line.expectedQty) || 0)
-}
-
-function syncLinePackQty(line: InboundLine) {
-  line.cartonCount = Math.max(1, Math.floor(Number(line.cartonCount) || 1))
-  line.qtyPerCarton = Math.max(1, Math.floor(Number(line.qtyPerCarton) || 1))
-  line.expectedQty = line.cartonCount * line.qtyPerCarton
-}
-
-function normalizeInboundLine(line: InboundLine) {
-  if (!line.cartonCount && !line.qtyPerCarton) {
-    const total = Math.max(1, Number(line.expectedQty) || 1)
-    line.cartonCount = 1
-    line.qtyPerCarton = total
-  }
-  syncLinePackQty(line)
-}
-
-function emptyLine(): InboundLine {
-  return {
-    sku: '', productName: '', spec: '', cartonCount: 1, qtyPerCarton: 1, expectedQty: 1, unitPrice: 0,
-    productId: 0, remark: '', lengthCm: 0, widthCm: 0, heightCm: 0, weightKg: 0, maxAvailable: 0,
-  }
 }
 
 function getSkuAvailable(sku: string) {
@@ -703,41 +574,6 @@ function removeLine(idx: number) {
   createForm.value.lines.splice(idx, 1)
 }
 
-function formatCubic(l: number, w: number, h: number) {
-  if (!l || !w || !h) return '—'
-  return `${l}×${w}×${h}`
-}
-
-function formatMoney(n: number) {
-  return `¥ ${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-}
-
-function inboundNumericId(row: any): number | null {
-  const id = Number(row?._raw?.id ?? row?.id)
-  return Number.isFinite(id) && id > 0 ? id : null
-}
-
-const RECEIVING_STARTED_STATUSES = new Set([
-  'receiving',
-  'pending_putaway',
-  'completed',
-  'confirmed',
-  'exception',
-  'cancelled',
-])
-
-function inboundReceivingStarted(order: any): boolean {
-  const raw = order?._raw || order
-  const status = String(raw?.status || '')
-  if (RECEIVING_STARTED_STATUSES.has(status)) return true
-  if (raw?.receivedAt || Number(raw?.receivedCartonCount || 0) > 0) return true
-  const items = raw?.items || []
-  if (items.some((item: any) => Number(item.actualQty ?? 0) > 0 || Number(item.putawayQty ?? 0) > 0)) return true
-  const cartons = raw?.cartons || []
-  if (cartons.some((carton: any) => carton.status === 'received')) return true
-  return false
-}
-
 function inboundIsErpManaged(order: any): boolean {
   if (!canCreateInbound.value) return false
   const raw = order?._raw || order
@@ -753,23 +589,6 @@ function inboundCanDelete(order: any): boolean {
 function inboundDeleteHint(order: any): string {
   if (!inboundIsErpManaged(order)) return ''
   return inboundCanDelete(order) ? '' : '已开始收货的入库单不能删除'
-}
-
-function inboundStatusLabel(order: any) {
-  return getInboundStatusMeta(order?.displayStatus || order?.status).label
-}
-
-function inboundSeaFreight(order: any) {
-  const fromRemark = parseInboundMeta(order?.remark).seaFreight
-  if (fromRemark) return fromRemark
-  const items = order?.items || []
-  const total = items.reduce((sum: number, item: any) => {
-    const unit = Number(item.seaFreightPerUnit || 0)
-    const qty = Number(item.expectedQty || 0)
-    return sum + unit * qty
-  }, 0)
-  if (!(total > 0)) return null
-  return { mode: 'lcl' as const, total: Math.round(total * 100) / 100 }
 }
 
 const detailItems = computed(() => (detailOrder.value?.items || []) as any[])
@@ -1205,15 +1024,7 @@ function cancelForm() {
 }
 
 function buildRemark() {
-  const parts: string[] = []
-  if (createForm.value.warehouseNo.trim()) parts.push(`入仓:${createForm.value.warehouseNo.trim()}`)
-  if (createForm.value.plannedDate) parts.push(`到货:${createForm.value.plannedDate}`)
-  if (seaFreightTotal.value) {
-    const modeLabel = createForm.value.seaFreightMode === 'fcl' ? 'FCL' : 'LCL'
-    parts.push(`海运:${modeLabel}/${seaFreightTotal.value}`)
-  }
-  if (createForm.value.remark.trim()) parts.push(createForm.value.remark.trim())
-  return parts.join(' ')
+  return buildInboundRemark(createForm.value, seaFreightTotal.value)
 }
 
 async function persistDraft(frame=shipmentRequests.capture(), snapshot?: { draftNo: string; form: Record<string, any> }) {
@@ -1271,17 +1082,6 @@ function viewOriginalDraftSave() {
   editingDraftId.value = pendingDraftSave.value.draftNo
   createForm.value = { ...emptyForm(), ...JSON.parse(JSON.stringify(pendingDraftSave.value.form)) }
   tab.value = 'form'
-}
-
-function comparableDraft(form: Record<string, any>) {
-  // The list endpoint rebuilds attachments from their separate upload records.
-  const { attachments: _attachments, ...fields } = form
-  return JSON.stringify(fields, (_key, value) => {
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
-    }
-    return value
-  })
 }
 
 async function saveDraft() {
@@ -1397,30 +1197,6 @@ function endClosedDraftSave() {
   draftSaveFeedback.value = '已结束这次草稿保存。请到入库单管理核对正式入库单，不要再保存同一份发运。'
 }
 
-function normalizeCarton(carton: CartonForm) {
-  carton.lengthCm = Number(carton.lengthCm) || 0
-  carton.widthCm = Number(carton.widthCm) || 0
-  carton.heightCm = Number(carton.heightCm) || 0
-  carton.grossWeightKg = Number(carton.grossWeightKg) || 0
-  carton.remark = String(carton.remark || '')
-  if (!carton.items?.length) {
-    carton.items = [{ sku: '', qty: 1 }]
-  }
-}
-
-function cartonFromLine(line: InboundLine): CartonForm {
-  const per = Math.max(1, Number(line.qtyPerCarton) || 1)
-  return {
-    boxCode: '',
-    lengthCm: Number(line.lengthCm) || 0,
-    widthCm: Number(line.widthCm) || 0,
-    heightCm: Number(line.heightCm) || 0,
-    grossWeightKg: Number(line.weightKg) ? Number(line.weightKg) * per : 0,
-    remark: '',
-    items: [{ sku: line.sku, qty: per }],
-  }
-}
-
 function addCarton() {
   if (formLocked.value) return
   const line = createForm.value.lines.find((l) => l.sku)
@@ -1438,49 +1214,11 @@ function addCartonLine(carton: CartonForm) {
   carton.items.push({ sku, qty: Math.max(1, Number(line?.qtyPerCarton) || 1) })
 }
 
-function buildDefaultCartonsFromLines(lines: InboundLine[]) {
-  return lines.flatMap((l) => {
-    const count = Math.max(1, Number(l.cartonCount) || 1)
-    return Array.from({ length: count }, () => cartonFromLine(l))
-  })
-}
-
-function cartonToPayload(c: CartonForm, idx: number) {
-  const lengthCm = Number(c.lengthCm) || 0
-  const widthCm = Number(c.widthCm) || 0
-  const heightCm = Number(c.heightCm) || 0
-  const grossWeightKg = Number(c.grossWeightKg) || 0
-  return {
-    boxCode: c.boxCode.trim() || undefined,
-    boxSeq: idx + 1,
-    lengthCm: lengthCm > 0 ? lengthCm : undefined,
-    widthCm: widthCm > 0 ? widthCm : undefined,
-    heightCm: heightCm > 0 ? heightCm : undefined,
-    grossWeightKg: grossWeightKg > 0 ? grossWeightKg : undefined,
-    remark: c.remark.trim() || undefined,
-    items: c.items.filter((i) => i.sku && i.qty > 0).map((i) => ({ sku: i.sku, qty: Number(i.qty) })),
-  }
-}
-
 function validateCartons(validLines: InboundLine[]) {
-  const cartons = createForm.value.cartons.filter((c) => c.items.some((i) => i.sku && i.qty > 0))
-  if (!cartons.length) return true
-  const expected = new Map<string, number>()
-  for (const l of validLines) {
-    expected.set(l.sku, (expected.get(l.sku) || 0) + lineTotalQty(l))
-  }
-  const packed = new Map<string, number>()
-  for (const c of cartons) {
-    for (const i of c.items) {
-      if (!i.sku || !i.qty) continue
-      packed.set(i.sku, (packed.get(i.sku) || 0) + Number(i.qty))
-    }
-  }
-  for (const [sku, qty] of expected) {
-    if ((packed.get(sku) || 0) !== qty) {
-      ElMessage.warning(displaySkuText(`外箱装箱数量与明细不一致：${sku} 装箱 ${packed.get(sku) || 0} ≠ 应收 ${qty}`))
-      return false
-    }
+  const mismatch = findCartonQuantityMismatch(createForm.value.cartons, validLines)
+  if (mismatch) {
+    ElMessage.warning(displaySkuText(`外箱装箱数量与明细不一致：${mismatch.sku} 装箱 ${mismatch.packed} ≠ 应收 ${mismatch.expected}`))
+    return false
   }
   return true
 }

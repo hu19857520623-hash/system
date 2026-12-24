@@ -30,6 +30,14 @@ export class InventoryMutationService {
     const { productId, sku, warehouseCode, diff, operatorId, changeType, remark, referenceNo } = params
     if (diff === 0) return
 
+    if (typeof (tx as any).$queryRaw === 'function') {
+      await tx.$queryRaw`
+        SELECT id FROM inventory
+        WHERE product_id = ${productId} AND warehouse_code = ${warehouseCode}
+        FOR UPDATE
+      `
+    }
+
     const whInv = await tx.inventory.findUnique({
       where: { productId_warehouseCode: { productId, warehouseCode } },
     })
@@ -117,6 +125,14 @@ export class InventoryMutationService {
       domesticFeePerUnit,
     })
 
+    if (typeof (tx as any).$queryRaw === 'function') {
+      await tx.$queryRaw`
+        SELECT id FROM inventory
+        WHERE product_id = ${params.productId} AND warehouse_code = ${params.warehouseCode}
+        FOR UPDATE
+      `
+    }
+
     const invLoc = batchNo
       ? await tx.inventoryLocation.findFirst({
           where: {
@@ -130,7 +146,7 @@ export class InventoryMutationService {
     if (invLoc) {
       await tx.inventoryLocation.update({
         where: { id: invLoc.id },
-        data: { qty: invLoc.qty + params.qty },
+        data: { qty: { increment: params.qty } },
       })
     } else {
       await tx.inventoryLocation.create({
@@ -263,12 +279,19 @@ export class InventoryMutationService {
 
   /** 发运扣减：totalQty + lockedQty 同步减少 */
   async shipDeductWarehouse(tx: InventoryTx, params: ShipDeductParams) {
+    if (typeof (tx as any).$queryRaw === 'function') {
+      await tx.$queryRaw`
+        SELECT id FROM inventory
+        WHERE product_id = ${params.productId} AND warehouse_code = ${params.warehouseCode}
+        FOR UPDATE
+      `
+    }
     const inv = await tx.inventory.findUnique({
       where: {
         productId_warehouseCode: { productId: params.productId, warehouseCode: params.warehouseCode },
       },
     })
-    if (!inv || inv.lockedQty < params.qty) {
+    if (!inv || inv.lockedQty < params.qty || inv.totalQty < params.qty) {
       throw new BadRequestException(`${params.sku} 锁定库存不足`)
     }
 

@@ -42,7 +42,10 @@ describe('OMS outbound withdrawal', () => {
     expect(prisma.outboundOrder.findFirst).toHaveBeenCalledWith({
       where: { outboundNo: 'OUT-1', customerId: 2n }, select: { id: true },
     })
-    expect(tx.inventory.update).toHaveBeenCalledWith({ where: { id: 4n }, data: { availableQty: 10, lockedQty: 0 } })
+    expect(tx.inventory.update).toHaveBeenCalledWith({
+      where: { id: 4n },
+      data: { availableQty: { increment: 2 }, lockedQty: { decrement: 2 } },
+    })
     expect(tx.customer.update).toHaveBeenCalledWith({ where: { id: 2n }, data: { balance: { increment: 25 } } })
     expect(tx.outboundOrder.updateMany).toHaveBeenCalledWith({ where: { id: 1n, status: 'pending_pick' }, data: { status: 'cancelled' } })
   })

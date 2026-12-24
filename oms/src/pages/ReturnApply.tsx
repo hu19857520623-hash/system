@@ -140,6 +140,20 @@ function buildReturnOrder(
   }
 }
 
+function safeAttachmentHref(url: string | undefined): string | undefined {
+  if (!url) return undefined
+  const trimmed = url.trim()
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined
+  if (/^(?:\/api\/|https?:\/\/)/i.test(trimmed)) return trimmed
+  if (/^data:/i.test(trimmed)) {
+    if (/^data:(?:text\/(?:html|javascript|xml)|application\/(?:xhtml\+xml|javascript|xml)|image\/svg\+xml)/i.test(trimmed)) {
+      return undefined
+    }
+    return trimmed
+  }
+  return undefined
+}
+
 export default function ReturnApply() {
   const [searchParams] = useSearchParams()
   const dataScope = useDataScope()
@@ -452,9 +466,13 @@ function ReturnApplyForm({ dataScope }: { dataScope: ReturnType<typeof useDataSc
     <ul className="mt-3 space-y-1.5">
       {files.map(attachment => (
         <li key={attachment.fileName} className="flex items-center justify-between rounded-lg bg-white/80 px-3 py-2 text-xs ring-1 ring-border/70">
-          <a href={attachment.url} target="_blank" rel="noreferrer" className="truncate text-primary-600 hover:underline">
-            {attachment.fileName}
-          </a>
+          {safeAttachmentHref(attachment.url) ? (
+            <a href={safeAttachmentHref(attachment.url)} target="_blank" rel="noreferrer" className="truncate text-primary-600 hover:underline">
+              {attachment.fileName}
+            </a>
+          ) : (
+            <span className="truncate text-text-muted">{attachment.fileName}</span>
+          )}
           <button type="button" className="ml-3 shrink-0 text-red-500" onClick={() => removeAttachment(attachment.fileName)} aria-label={`删除 ${attachment.fileName}`}>
             <Trash2 className="h-3.5 w-3.5" />
           </button>

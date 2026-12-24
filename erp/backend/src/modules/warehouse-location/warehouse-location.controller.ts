@@ -23,6 +23,7 @@ export class WarehouseLocationController {
       warehouseCode,
       zoneId: zoneId ? Number(zoneId) : undefined,
     })
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:")
     res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(file.fileName)}"`)
     res.send(file.content)
   }
@@ -46,6 +47,7 @@ export class WarehouseLocationController {
   @Header('Content-Type', 'text/html;charset=utf-8')
   async label(@Param('id', ParseIntPipe) id: number, @Res() res: Response) {
     const file = await this.service.getLabel(id)
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:")
     res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(file.fileName)}"`)
     res.send(file.content)
   }

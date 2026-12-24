@@ -6,7 +6,7 @@
 
 ```powershell
 cd D:\all\erp\tools\cos-uploader-java
-D:\all\erp\services\mvnw.cmd -f pom.xml package
+mvn -f pom.xml package
 ```
 
 ## 配置

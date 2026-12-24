@@ -165,7 +165,6 @@ const NAV: NavGroup[] = [
     label: '运营',
     items: [
       { id: 'pricing', name: '货盘库存', badgeKey: 'pricing' },
-      { id: 'store_monitor', name: '店铺监控' },
     ],
   },
 ]
@@ -211,7 +210,6 @@ const NAV_ROUTE_MAP: Record<string, string> = {
   recharge_review: '/recharge-review',
   receivable_payable: '/finance-books/freight',
   reports: '/finance-books/analysis',
-  store_monitor: '/store-monitor',
   profit_analysis: '/finance-books/analysis',
   budget_credit: '/finance-books/recharge',
   async_io: '/async-io',
@@ -454,7 +452,6 @@ export const useAppStore = defineStore('app', {
         recharge_review: 'budget_credit.view',
         receivable_payable: 'receivable_payable.view',
         reports: ['reports.view', 'profit_analysis.view'],
-        store_monitor: 'store_monitor.view',
         profit_analysis: ['profit_analysis.view', 'reports.view'],
         budget_credit: 'budget_credit.view',
         async_io: ['async_io.import', 'async_io.export', ...Object.keys(EXPORT_PERM_ROLES)],

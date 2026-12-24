@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common'
+import type { Prisma } from '@prisma/client'
 import { PrismaService } from '../../common/prisma/prisma.service'
 import { BillingService } from '../billing/billing.service'
 import {
@@ -29,28 +30,38 @@ export class ReturnsChargeService {
   ) {}
 
   async createReturnCharge(data: ReturnChargeInput, notify = true) {
-    const customer = await this.prisma.customer.findUnique({ where: { id: BigInt(data.customerId) } })
-    if (!customer) throw new NotFoundException('客户不存在')
-    const suffix = await this.nextChargeSuffix(data.customerId)
-    const prefix = customer.customerCode ? `${customer.customerCode}-` : ''
-    const chargeNo = `${prefix}${suffix}`
-    const chargeDate = new Date().toISOString().slice(0, 10)
-    await this.prisma.$executeRawUnsafe(
-      `INSERT INTO billing_charge (charge_no, customer_id, charge_type, source, description, amount, quantity, unit_price, charge_date, biz_ref, source_ref, warehouse_code, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-      chargeNo,
-      BigInt(data.customerId),
-      data.chargeType,
-      data.source || 'wms',
-      data.description,
-      data.amount,
-      data.quantity,
-      data.unitPrice,
-      chargeDate,
-      data.returnNo,
-      data.returnNo,
-      data.warehouseCode || 'WMS-JHB-01',
-    )
+    const runInDb = async (db: Prisma.TransactionClient | PrismaService) => {
+      if (typeof (db as any).$queryRaw === 'function') {
+        await db.$queryRaw`SELECT id FROM customer WHERE id = ${BigInt(data.customerId)} FOR UPDATE`
+      }
+      const customer = await db.customer.findUnique({ where: { id: BigInt(data.customerId) } })
+      if (!customer) throw new NotFoundException('客户不存在')
+      const suffix = await this.nextChargeSuffix(data.customerId, db)
+      const prefix = customer.customerCode ? `${customer.customerCode}-` : ''
+      const chargeNo = `${prefix}${suffix}`
+      const chargeDate = new Date().toISOString().slice(0, 10)
+      await db.$executeRawUnsafe(
+        `INSERT INTO billing_charge (charge_no, customer_id, charge_type, source, description, amount, quantity, unit_price, charge_date, biz_ref, source_ref, warehouse_code, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+        chargeNo,
+        BigInt(data.customerId),
+        data.chargeType,
+        data.source || 'wms',
+        data.description,
+        data.amount,
+        data.quantity,
+        data.unitPrice,
+        chargeDate,
+        data.returnNo,
+        data.returnNo,
+        data.warehouseCode || 'WMS-JHB-01',
+      )
+    }
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      await this.prisma.$transaction((tx) => runInDb(tx))
+    } else {
+      await runInDb(this.prisma)
+    }
     if (notify) void this.billing.pushCustomerBillingToOms(data.customerId)
   }
 
@@ -134,8 +145,11 @@ export class ReturnsChargeService {
     }))
   }
 
-  private async nextChargeSuffix(customerId: number): Promise<string> {
-    const rows: Array<{ charge_no: string }> = await this.prisma.$queryRawUnsafe(
+  private async nextChargeSuffix(
+    customerId: number,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ): Promise<string> {
+    const rows: Array<{ charge_no: string }> = await db.$queryRawUnsafe(
       'SELECT charge_no FROM billing_charge WHERE customer_id = ? ORDER BY id DESC LIMIT 1',
       customerId,
     )

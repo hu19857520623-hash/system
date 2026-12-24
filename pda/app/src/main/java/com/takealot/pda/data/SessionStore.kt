@@ -1,6 +1,7 @@
 package com.takealot.pda.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Base64
 import com.google.gson.JsonParser
 import com.takealot.pda.BuildConfig
@@ -9,8 +10,14 @@ import kotlinx.coroutines.flow.StateFlow
 
 internal data class AuthRequestScope(val baseUrl: String, val token: String, val userId: Int, val generation: Int)
 
-class SessionStore(context: Context) {
-    private val prefs = context.getSharedPreferences("pda_session", Context.MODE_PRIVATE)
+class SessionStore internal constructor(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(
+        SecurePrefs.open(
+            context = context,
+            encryptedName = SECURE_PREFS_NAME,
+            legacyPlaintextName = LEGACY_PREFS_NAME,
+        )
+    )
     private val authTickState = MutableStateFlow(0)
     val authTick: StateFlow<Int> = authTickState
 
@@ -122,13 +129,14 @@ class SessionStore(context: Context) {
                 lower.contains("127.0.0.1")
         }
 
-        fun resolveBaseUrl(raw: String): String {
+        fun resolveBaseUrl(raw: String, allowCleartext: Boolean = BuildConfig.DEBUG): String {
             var value = raw.trim().trimEnd('/')
             if (value.isEmpty() || looksLikeLanDev(value)) return PRODUCTION_API_BASE
             if (!value.startsWith("http://", ignoreCase = true) && !value.startsWith("https://", ignoreCase = true)) {
                 value = "https://$value"
             }
-            if (value.contains("erp.sztekeluo.com", ignoreCase = true) && value.startsWith("http://", ignoreCase = true)) {
+            if (value.startsWith("http://", ignoreCase = true) &&
+                (!allowCleartext || value.contains("erp.sztekeluo.com", ignoreCase = true))) {
                 value = "https://" + value.substring(7)
             }
             return value
@@ -149,6 +157,8 @@ class SessionStore(context: Context) {
             }
         }
 
+        private const val SECURE_PREFS_NAME = "pda_session_secure"
+        private const val LEGACY_PREFS_NAME = "pda_session"
         private const val KEY_BASE = "base_url"
         private const val KEY_TOKEN = "token"
         private const val KEY_USER_ID = "user_id"

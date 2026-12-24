@@ -146,10 +146,6 @@ export const PERM_GROUPS: PermissionGroup[] = [
       { id: 'pricing.view', label: '货盘库存 · 查看' },
       { id: 'pricing.set', label: '货盘库存 · 定价' },
       { id: 'pricing.sync_oms', label: '货盘库存 · 同步 OMS' },
-      { id: 'store_monitor.view', label: '店铺监控 · 查看' },
-      { id: 'store_monitor.view_all', label: '店铺监控 · 查看全部' },
-      { id: 'store_monitor.assign', label: '店铺监控 · 分配陪跑' },
-      { id: 'store_monitor.manage', label: '店铺监控 · 配置 API' },
     ],
   },
   {
@@ -205,6 +201,10 @@ export const DEPRECATED_PERM_CODES: readonly string[] = [
   'mingrui.order',
   'pricing.freight_callback',
   'purchase.box_label',
+  'store_monitor.view',
+  'store_monitor.view_all',
+  'store_monitor.assign',
+  'store_monitor.manage',
 ]
 
 /** 旧码 → 新码；值为 null 表示直接删除 */
@@ -213,6 +213,10 @@ export const PERM_ALIASES: Record<string, string | null> = {
   'mingrui.order': 'mingrui.manage',
   'pricing.freight_callback': null,
   'purchase.box_label': null,
+  'store_monitor.view': null,
+  'store_monitor.view_all': null,
+  'store_monitor.assign': null,
+  'store_monitor.manage': null,
 }
 
 /** 角色默认权限模板（按中文角色名） */
@@ -242,7 +246,6 @@ export const ROLE_PERM_TEMPLATES: Record<string, string[]> = {
     'capacity.view', 'capacity.manage', 'wms_reports.view', 'wms_reports.export',
     'inbound_fee.view', 'inbound_fee.manage',
     'pricing.view', 'pricing.set', 'pricing.sync_oms',
-    'store_monitor.view', 'store_monitor.view_all', 'store_monitor.manage', 'store_monitor.assign',
     'cost.view', 'cost.export', 'operating_ledger.view', 'operating_ledger.manage', 'operating_ledger.export',
     'billing.view', 'billing.generate', 'billing.manual', 'billing.export',
     'receivable_payable.view', 'receivable_payable.manual', 'receivable_payable.export',
@@ -324,14 +327,12 @@ export const ROLE_PERM_TEMPLATES: Record<string, string[]> = {
     'inventory_query.view', 'inventory_query.detail', 'inventory_query.adjust',
     'operation_log.view',
     'async_io.import', 'async_io.export',
-    'store_monitor.view', 'store_monitor.view_all', 'store_monitor.assign',
   ],
   产品开发: [
     'dashboard.view', 'dashboard.kpi_products',
     'products.view',
     'product_dev.view', 'product_dev.create', 'product_dev.edit',
     'inventory_query.view', 'inventory_query.detail', 'inventory_query.adjust', 'sku_query.export',
-    'store_monitor.view', 'store_monitor.view_all',
   ],
   陪跑: [
     'dashboard.view', 'dashboard.kpi_products',
@@ -344,20 +345,17 @@ export const ROLE_PERM_TEMPLATES: Record<string, string[]> = {
     'products.view',
     'pricing.view', 'pricing.set', 'pricing.sync_oms',
     'inventory_query.view',
-    'store_monitor.view',
   ],
   陪跑2: [
     'dashboard.view', 'dashboard.kpi_products',
     'products.view',
     'pricing.view', 'pricing.set', 'pricing.sync_oms',
     'inventory_query.view',
-    'store_monitor.view',
   ],
   运营: [
     'dashboard.view', 'dashboard.kpi_inventory', 'dashboard.kpi_products', 'dashboard.pipeline_overseas',
     'products.view',
     'pricing.view', 'pricing.set', 'pricing.sync_oms',
-    'store_monitor.view', 'store_monitor.view_all',
     'inventory_query.view', 'inventory_query.detail',
     'inbound.view', 'outbound.view',
   ],
@@ -365,7 +363,6 @@ export const ROLE_PERM_TEMPLATES: Record<string, string[]> = {
     'dashboard.view', 'dashboard.kpi_inventory', 'dashboard.kpi_products', 'dashboard.pipeline_overseas',
     'products.view',
     'pricing.view', 'pricing.set', 'pricing.sync_oms',
-    'store_monitor.view', 'store_monitor.view_all', 'store_monitor.assign', 'store_monitor.manage',
     'inventory_query.view', 'inventory_query.detail',
     'inbound.view', 'outbound.view',
     'operation_log.view', 'async_io.export',
@@ -490,8 +487,8 @@ export type RoleDefinition = {
 /** 角色元数据（种子 / 管理页）。side=warehouse 表示仓内岗位，仍使用同一 ERP 网页，无独立 PDA/仓储端 App */
 export const ROLE_DEFINITIONS: readonly RoleDefinition[] = [
   { roleCode: 'admin', roleName: '系统管理员', templateKey: '系统管理员', description: '拥有全部业务权限', side: 'system' },
-  { roleCode: 'ops', roleName: '运营', templateKey: '运营', description: '货盘定价、店铺监控与日常运营', side: 'office' },
-  { roleCode: 'ops_manager', roleName: '运营主管', templateKey: '运营主管', description: '运营协调、店铺分配与货盘管理', side: 'office' },
+  { roleCode: 'ops', roleName: '运营', templateKey: '运营', description: '货盘定价与日常运营', side: 'office' },
+  { roleCode: 'ops_manager', roleName: '运营主管', templateKey: '运营主管', description: '运营协调与货盘管理', side: 'office' },
   { roleCode: 'purchaser', roleName: '采购', templateKey: '采购', description: '采购下单、发运与明瑞物流', side: 'office' },
   { roleCode: 'purchase_manager', roleName: '采购主管', templateKey: '采购主管', description: '采购分配、主管审核与国内物流协调', side: 'office' },
   { roleCode: 'warehouse_manager', roleName: '仓库主管', templateKey: '仓库主管', description: '仓内作业管理、盘点审批与异常处理', side: 'warehouse' },
@@ -506,8 +503,8 @@ export const ROLE_DEFINITIONS: readonly RoleDefinition[] = [
   { roleCode: 'dev_manager', roleName: '产品开发主管', templateKey: '产品开发主管', description: '选品审核与定价', side: 'office' },
   { roleCode: 'viewer', roleName: '产品开发', templateKey: '产品开发', description: '选品提交', side: 'office' },
   { roleCode: 'coach', roleName: '陪跑', templateKey: '陪跑', description: '定价与 OMS 同步', side: 'office' },
-  { roleCode: 'coach1', roleName: '陪跑1', templateKey: '陪跑1', description: '店铺监控 1-5', side: 'office' },
-  { roleCode: 'coach2', roleName: '陪跑2', templateKey: '陪跑2', description: '店铺监控 6-9,0', side: 'office' },
+  { roleCode: 'coach1', roleName: '陪跑1', templateKey: '陪跑1', description: '定价与 OMS 同步', side: 'office' },
+  { roleCode: 'coach2', roleName: '陪跑2', templateKey: '陪跑2', description: '定价与 OMS 同步', side: 'office' },
 ]
 
 /** 可被分配为线索归属人的销售角色 */
@@ -603,8 +600,6 @@ export function exportPermForModule(module: string): string | null {
   const key = String(module || '').trim()
   return EXPORT_MODULE_PERM[key] ?? null
 }
-
-export const STORE_MONITOR_ASSIGN_PERM = 'store_monitor.assign'
 
 export function permLabel(code: string): string {
   return PERM_LABEL_MAP.get(code) || code

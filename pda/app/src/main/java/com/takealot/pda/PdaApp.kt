@@ -1,6 +1,9 @@
 package com.takealot.pda
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.takealot.pda.data.ErpClient
 import com.takealot.pda.data.LanguageStore
 import com.takealot.pda.data.PdaWorkJournal
@@ -21,8 +24,15 @@ class PdaApp : Application() {
         instance = this
         session = SessionStore(this)
         workJournal = PdaWorkJournal(this, session)
-        api = ErpClient(session, workJournal)
+        api = ErpClient(session, workJournal, isNetworkOnline = ::checkNetworkOnline)
         language = LanguageStore(this)
+    }
+
+    private fun checkNetworkOnline(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     companion object {

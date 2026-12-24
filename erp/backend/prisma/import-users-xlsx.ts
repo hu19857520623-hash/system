@@ -17,7 +17,7 @@ const DEFAULT_PASSWORD = '123456'
 
 const ROLE_DEFS: Record<string, { roleName: string; description: string }> = {
   admin: { roleName: '系统管理员', description: '拥有全部权限' },
-  ops_manager: { roleName: '运营主管', description: '运营协调与店铺分配' },
+  ops_manager: { roleName: '运营主管', description: '运营协调与货盘管理' },
   purchase_manager: { roleName: '采购主管', description: '采购审核与分配' },
   purchaser: { roleName: '采购', description: '采购下单' },
   finance: { roleName: '财务', description: '财务审核与结算' },
@@ -32,8 +32,8 @@ const ROLE_DEFS: Record<string, { roleName: string; description: string }> = {
   cs: { roleName: '销售', description: '线索跟进' },
   sales_manager: { roleName: '销售主管', description: '线索分配与团队管理' },
   coach: { roleName: '陪跑', description: '定价与 OMS' },
-  coach1: { roleName: '陪跑1', description: '店铺监控 1-5' },
-  coach2: { roleName: '陪跑2', description: '店铺监控 6-9,0' },
+  coach1: { roleName: '陪跑1', description: '定价与 OMS 同步' },
+  coach2: { roleName: '陪跑2', description: '定价与 OMS 同步' },
 }
 
 function cellStr(v: unknown): string {

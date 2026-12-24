@@ -1,5 +1,15 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
 import { PrismaService } from '../../common/prisma/prisma.service'
+import { code128Svg } from '@erp/shared/code128'
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
 import { locationPath } from '../../common/location-path.util'
 import { OperationLogService } from '../operation-log/operation-log.service'
 
@@ -279,14 +289,16 @@ export class WarehouseLocationService {
     autoPrint = true,
   ) {
     const blocks = locations.map((loc) => {
-      const zoneLabel = loc.zoneName || loc.zoneCode || ''
-      const whLabel = loc.warehouseName || loc.warehouseCode
+      const zoneLabel = escapeHtml(loc.zoneName || loc.zoneCode || '')
+      const whLabel = escapeHtml(loc.warehouseName || loc.warehouseCode)
+      const safeCode = escapeHtml(loc.locationCode)
+      const barcodeSvg = code128Svg(loc.locationCode, 36)
       return `
       <div class="label">
         <div class="wh">${whLabel}</div>
         <div class="zone">${zoneLabel}</div>
-        <div class="code">${loc.locationCode}</div>
-        <svg class="barcode" jsbarcode-value="${loc.locationCode}" jsbarcode-height="36" jsbarcode-width="1.2" jsbarcode-fontsize="0"></svg>
+        <div class="code">${safeCode}</div>
+        ${barcodeSvg}
       </div>`
     }).join('')
 
@@ -302,17 +314,11 @@ body { margin: 0; font-family: Arial, sans-serif; }
 .wh { font-size: 9px; color: #444; }
 .zone { font-size: 10px; color: #666; margin-bottom: 1mm; }
 .code { font-size: 20px; font-weight: bold; letter-spacing: 0.5px; font-family: Consolas, monospace; }
-.barcode { width: 100%; height: 10mm; }
+.barcode { width: 100%; height: 10mm; fill: #000; }
 </style>
-<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"><\/script>
 </head><body>
 ${blocks}
-<script>
-document.querySelectorAll('.barcode').forEach(function(el) {
-  try { JsBarcode(el, el.getAttribute('jsbarcode-value'), { format: 'CODE128', displayValue: false, margin: 0 }); } catch (e) {}
-});
-${autoPrint ? 'window.onload = function() { setTimeout(function() { window.print(); }, 300); };' : ''}
-<\/script>
+${autoPrint ? '<script>window.onload = function() { setTimeout(function() { window.print(); }, 300); };</script>' : ''}
 </body></html>`
   }
 

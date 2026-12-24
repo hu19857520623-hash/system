@@ -25,7 +25,6 @@ Thumbs.db
 
 # Uploads & local data
 **/uploads/
-store-monitor/data/
 **/data/imports/
 **/prisma/dev.db
 **/prisma/dev.db-journal

@@ -42,7 +42,6 @@ export declare const EXPORT_MODULE_PERM: Record<string, string>;
 export declare function isExportPermission(permId: string): boolean;
 export declare function canAssignPermission(roleCode: string, permId: string): boolean;
 export declare function exportPermForModule(module: string): string | null;
-export declare const STORE_MONITOR_ASSIGN_PERM = "store_monitor.assign";
 export declare function permLabel(code: string): string;
 export declare function permModule(code: string): string;
 /** 剔除废弃码、应用别名，并去掉当前职位不能授予的权限 */

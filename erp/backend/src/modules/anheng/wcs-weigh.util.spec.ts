@@ -84,9 +84,9 @@ describe('buildWcsWeighReply', () => {
 })
 
 describe('deviceKeyAccepted', () => {
-  it('allows all traffic when no key is configured', () => {
-    expect(deviceKeyAccepted('', 'anything')).toBe(true)
-    expect(deviceKeyAccepted(null, '')).toBe(true)
+  it('fails closed when no key is configured', () => {
+    expect(deviceKeyAccepted('', 'anything')).toBe(false)
+    expect(deviceKeyAccepted(null, '')).toBe(false)
   })
 
   it('requires an exact match when a key is set', () => {

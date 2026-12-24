@@ -14,17 +14,23 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import java.util.UUID
+import com.takealot.pda.BuildConfig
 import com.takealot.pda.scan.ScanDiagnostics
 
-class ErpClient(private val session: SessionStore, private val journal: PdaWorkJournal? = null) {
+class ErpClient(
+    private val session: SessionStore,
+    private val journal: PdaWorkJournal? = null,
+    private val isNetworkOnline: () -> Boolean = { true },
+) {
     private val gson = Gson()
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val requestGuard = InFlightRequestGuard()
     private val http = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
         .callTimeout(50, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
+        .retryOnConnectionFailure(false)
         .build()
 
     suspend fun login(username: String, password: String): AuthUser = withContext(Dispatchers.IO) {
@@ -67,16 +73,33 @@ class ErpClient(private val session: SessionStore, private val journal: PdaWorkJ
         gson.fromJson(get("/inbound/$id?reconcileCatalog=false"), InboundOrder::class.java)
     }
 
-    suspend fun arrivalScan(scanCode: String, warehouseCode: String): ArrivalScanResult = withContext(Dispatchers.IO) {
-        val receipt = gson.fromJson(postJson("/inbound/arrival-scan", mapOf("scanCode" to scanCode, "warehouseCode" to warehouseCode)), ArrivalScanResult::class.java)
+    suspend fun arrivalScan(
+        scanCode: String,
+        warehouseCode: String,
+        clientRequestId: String = UUID.randomUUID().toString(),
+    ): ArrivalScanResult = withContext(Dispatchers.IO) {
+        val receipt = gson.fromJson(
+            postJson(
+                "/inbound/arrival-scan",
+                mapOf("scanCode" to scanCode, "warehouseCode" to warehouseCode, "clientRequestId" to clientRequestId),
+            ),
+            ArrivalScanResult::class.java,
+        )
         if (receipt?.order?.let { it.id > 0 && it.no.isNotBlank() && it.warehouseCode == warehouseCode } != true) {
             throw ErpException("到仓回执缺少原单信息，请到「待同步记录」核对", retriable = true)
         }
         receipt
     }
 
-    suspend fun bindCatalogInbound(scanCode: String, warehouseCode: String): InboundOrder = withContext(Dispatchers.IO) {
-        val result = postJson("/inbound/catalog-bind", mapOf("scanCode" to scanCode, "warehouseCode" to warehouseCode))
+    suspend fun bindCatalogInbound(
+        scanCode: String,
+        warehouseCode: String,
+        clientRequestId: String = UUID.randomUUID().toString(),
+    ): InboundOrder = withContext(Dispatchers.IO) {
+        val result = postJson(
+            "/inbound/catalog-bind",
+            mapOf("scanCode" to scanCode, "warehouseCode" to warehouseCode, "clientRequestId" to clientRequestId),
+        )
         catalogBindingReceipt(result, scanCode, warehouseCode, gson)
     }
 
@@ -199,8 +222,8 @@ class ErpClient(private val session: SessionStore, private val journal: PdaWorkJ
             .requireOutboundStageReceipt(id, OutboundReceiptStage.PICK)
     }
 
-    suspend fun startReview(id: Int): OutboundOrder = withContext(Dispatchers.IO) {
-        gson.fromJson(postJson("/outbound/$id/start-review", emptyMap<String, Any>()), OutboundOrder::class.java)
+    suspend fun startReview(id: Int, clientRequestId: String = UUID.randomUUID().toString()): OutboundOrder = withContext(Dispatchers.IO) {
+        gson.fromJson(postJson("/outbound/$id/start-review", mapOf("clientRequestId" to clientRequestId)), OutboundOrder::class.java)
     }
 
     suspend fun pack(id: Int, cartons: List<Map<String, Double>> = emptyList(), clientRequestId: String = UUID.randomUUID().toString()) = withContext(Dispatchers.IO) {
@@ -351,11 +374,16 @@ class ErpClient(private val session: SessionStore, private val journal: PdaWorkJ
         result
     }
 
-    private fun get(path: String): JsonElement = execute(request(path).get().build(), requireAuth = true)
+    private fun get(path: String): JsonElement = execute(request(path).get().build(), requireAuth = true, clientRequestId = null)
 
     private fun postJson(path: String, body: Any, auth: Boolean = true): JsonElement {
+        val clientRequestId = extractClientRequestId(body)
         val payload = gson.toJson(body).toRequestBody(jsonType)
-        return execute(request(path, auth).post(payload).build(), requireAuth = auth)
+        val builder = request(path, auth)
+        if (clientRequestId != null) {
+            builder.header("X-Client-Request-Id", clientRequestId)
+        }
+        return execute(builder.post(payload).build(), requireAuth = auth, clientRequestId = clientRequestId)
     }
 
     private fun requireCurrentScope(scope: AuthRequestScope) {
@@ -367,6 +395,9 @@ class ErpClient(private val session: SessionStore, private val journal: PdaWorkJ
     private fun request(path: String, auth: Boolean = true): Request.Builder {
         val scope = replayScope.get()?.also(::requireCurrentScope) ?: session.requestScope()
         val baseUrl = scope.baseUrl
+        if (!BuildConfig.DEBUG && baseUrl.startsWith("http://", ignoreCase = true)) {
+            throw ErpException("正式环境禁止明文 HTTP 连接，请使用 HTTPS 服务器地址", retriable = false)
+        }
         val builder = Request.Builder().url("$baseUrl$path")
         val token = scope.token
         if (auth) builder.tag(AuthRequestScope::class.java, scope)
@@ -381,16 +412,27 @@ class ErpClient(private val session: SessionStore, private val journal: PdaWorkJ
         return builder
     }
 
-    private fun execute(request: Request, requireAuth: Boolean): JsonElement {
+    private fun execute(request: Request, requireAuth: Boolean, clientRequestId: String?): JsonElement {
         val journalStarted = System.nanoTime()
         if (request.method != "GET" && requireAuth) journal?.flushBeforeRequest()
         val scope = request.tag(AuthRequestScope::class.java) ?: replayScope.get()
         scope?.let(::requireCurrentScope)
+        if (!isNetworkOnline()) {
+            throw ErpException("当前设备已离线，作业已保存在本地「待同步记录」，恢复网络后可安全重试", retriable = true)
+        }
+        requestGuard.acquire(clientRequestId)
         val journalMs = ScanDiagnostics.millis(System.nanoTime() - journalStarted)
         val requestStarted = System.nanoTime()
+        val isIdempotent = request.method == "GET" || clientRequestId != null
         try {
-            return executeResponse(request, scope)
+            val result = executeWithSafeRetry(isIdempotent = isIdempotent) {
+                scope?.let(::requireCurrentScope)
+                executeResponse(request, scope)
+            }
+            requestGuard.markConfirmed(clientRequestId)
+            return result
         } finally {
+            requestGuard.release(clientRequestId)
             ScanDiagnostics.recordRequest(request.url.encodedPath, journalMs, ScanDiagnostics.millis(System.nanoTime() - requestStarted))
         }
     }

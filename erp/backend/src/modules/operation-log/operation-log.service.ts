@@ -30,6 +30,10 @@ export class OperationLogService {
       operatorName = user?.realName || user?.username || undefined
     }
 
+    const rawClientRequestId = typeof params.detail?.clientRequestId === 'string'
+      ? params.detail.clientRequestId.trim().slice(0, 120)
+      : ''
+
     return client.operationLog.create({
       data: {
         operatorId: params.operatorId ? BigInt(params.operatorId) : undefined,
@@ -38,6 +42,7 @@ export class OperationLogService {
         action: params.action,
         targetType: params.targetType,
         targetId: params.targetId != null ? String(params.targetId) : undefined,
+        clientRequestId: rawClientRequestId || undefined,
         detail: params.detail ? (params.detail as Prisma.InputJsonValue) : undefined,
         ipAddress: params.ipAddress,
       },
@@ -47,7 +52,17 @@ export class OperationLogService {
   async hasClientRequest(module: string, action: string, clientRequestId?: string) {
     const key = String(clientRequestId || '').trim()
     if (!key) return false
-    const row = await this.prisma.operationLog.findFirst({
+    const byColumn = await this.prisma.operationLog.findFirst({
+      where: {
+        module,
+        action,
+        clientRequestId: key,
+      },
+      select: { id: true },
+      orderBy: { id: 'desc' },
+    })
+    if (byColumn) return true
+    const byLegacyJson = await this.prisma.operationLog.findFirst({
       where: {
         module,
         action,
@@ -56,7 +71,7 @@ export class OperationLogService {
       select: { id: true },
       orderBy: { id: 'desc' },
     })
-    return Boolean(row)
+    return Boolean(byLegacyJson)
   }
 
   async list(q: PaginationDto & {

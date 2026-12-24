@@ -54,6 +54,20 @@ const tabLabels: Record<Tab, string> = {
   cancelled: '已撤回',
 }
 
+function safeAttachmentHref(url: string | undefined): string | undefined {
+  if (!url) return undefined
+  const trimmed = url.trim()
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined
+  if (/^(?:\/api\/|https?:\/\/)/i.test(trimmed)) return trimmed
+  if (/^data:/i.test(trimmed)) {
+    if (/^data:(?:text\/(?:html|javascript|xml)|application\/(?:xhtml\+xml|javascript|xml)|image\/svg\+xml)/i.test(trimmed)) {
+      return undefined
+    }
+    return trimmed
+  }
+  return undefined
+}
+
 export default function ReturnProcessing() {
   const { role, can, userId, authToken, permissions, authReady } = useRole()
   const dataScope = useDataScope()
@@ -570,7 +584,9 @@ export default function ReturnProcessing() {
                 <ul className="space-y-1 text-xs">
                   {detail.inspectionPhotos.map(a => (
                     <li key={`${a.fileName}-${a.uploadedAt}`}>
-                      <a href={a.url} target="_blank" rel="noreferrer" className="text-primary-600 hover:underline">{a.fileName}</a>
+                      {safeAttachmentHref(a.url)
+                        ? <a href={safeAttachmentHref(a.url)} target="_blank" rel="noreferrer" className="text-primary-600 hover:underline">{a.fileName}</a>
+                        : <span className="text-text-muted">{a.fileName}</span>}
                     </li>
                   ))}
                 </ul>
@@ -582,15 +598,19 @@ export default function ReturnProcessing() {
                 <ul className="space-y-1 text-xs">
                   {detail.attachments.map(a => (
                     <li key={`${a.fileName}-${a.uploadedAt}`}>
-                      <a
-                        href={a.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        download={a.fileName}
-                        className="text-primary-600 hover:underline"
-                      >
-                        {a.fileName}
-                      </a>
+                      {safeAttachmentHref(a.url) ? (
+                        <a
+                          href={safeAttachmentHref(a.url)}
+                          target="_blank"
+                          rel="noreferrer"
+                          download={a.fileName}
+                          className="text-primary-600 hover:underline"
+                        >
+                          {a.fileName}
+                        </a>
+                      ) : (
+                        <span className="text-text-muted">{a.fileName}</span>
+                      )}
                     </li>
                   ))}
                 </ul>

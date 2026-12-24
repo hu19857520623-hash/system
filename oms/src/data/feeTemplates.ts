@@ -1,5 +1,3 @@
-import type { LogisticsChannel } from './mockData'
-
 export interface SkuDimensions {
   lengthCm: number
   widthCm: number
@@ -472,7 +470,7 @@ export function buildOutboundTemplateSnapshot(
   }
 }
 
-export function logisticsChannelLabel(channel: LogisticsChannel | string): string {
+export function logisticsChannelLabel(channel: string): string {
   return channel
 }
 

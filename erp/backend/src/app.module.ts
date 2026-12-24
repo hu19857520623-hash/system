@@ -34,7 +34,6 @@ import { PricingModule } from './modules/pricing/pricing.module'
 import { LogisticsReceiptModule } from './modules/logistics-receipt/logistics-receipt.module'
 import { WarehouseLocationModule } from './modules/warehouse-location/warehouse-location.module'
 import { OutboundModule } from './modules/outbound/outbound.module'
-import { StoreMonitorModule } from './modules/store-monitor/store-monitor.module'
 import { OperationLogModule } from './modules/operation-log/operation-log.module'
 import { ReturnsModule } from './modules/returns/returns.module'
 import { MingruiModule } from './modules/mingrui/mingrui.module'
@@ -78,7 +77,6 @@ import { FlowDebugModule } from './modules/flow-debug/flow-debug.module'
     ReturnsModule,
     MingruiModule,
     OperatingLedgerModule,
-    StoreMonitorModule,
     WarehouseLocationModule,
     OperationLogModule,
     ManagementLoopModule,

@@ -3,7 +3,7 @@ import { PrismaService } from '../../common/prisma/prisma.service'
 import catalog from './catalog.generated.json'
 
 const LIMIT = 20
-const LOOKUPS = new Set(['Customer', 'CustomerAccount', 'Supplier', 'Warehouse', 'WarehouseZone', 'WarehouseLocation', 'StoreAccount', 'TakealotStore'])
+const LOOKUPS = new Set(['Customer', 'CustomerAccount', 'Supplier', 'Warehouse', 'WarehouseZone', 'WarehouseLocation', 'StoreAccount'])
 const DOC_FIELDS = new Set(['inboundNo', 'outboundNo', 'returnNo', 'orderNo', 'poNo', 'referenceNo', 'bizRef', 'sourceRef', 'targetId', 'batchNo'])
 const SKUS = new Set(['sku', 'internalSku'])
 const quote = (value: string) => {

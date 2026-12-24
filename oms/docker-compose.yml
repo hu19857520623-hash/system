@@ -4,6 +4,12 @@ x-build-args: &build-args
   DOCKER_REGISTRY: ${DOCKER_REGISTRY:-docker.io/library/}
   NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
 
+x-default-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   oms-api:
     build:
@@ -34,8 +40,8 @@ services:
       OMS_WEBHOOK_SECRET: ${OMS_WEBHOOK_SECRET:?Set OMS_WEBHOOK_SECRET in oms/.env}
       OMS_CORS_ORIGINS: ${OMS_CORS_ORIGINS:-https://oms.sztekeluo.com,https://www.oms.sztekeluo.com}
       OMS_ALLOW_INSECURE_DEV_AUTH: "false"
-      OMS_BOOTSTRAP_ADMIN_USERNAME: ${OMS_BOOTSTRAP_ADMIN_USERNAME:-omsadmin}
-      OMS_BOOTSTRAP_ADMIN_PASSWORD: ${OMS_BOOTSTRAP_ADMIN_PASSWORD:-DevAdmin123!}
+      OMS_BOOTSTRAP_ADMIN_USERNAME: ${OMS_BOOTSTRAP_ADMIN_USERNAME:-}
+      OMS_BOOTSTRAP_ADMIN_PASSWORD: ${OMS_BOOTSTRAP_ADMIN_PASSWORD:-}
     ports:
       - "127.0.0.1:${OMS_API_PORT:-3001}:3001"
     healthcheck:
@@ -48,6 +54,8 @@ services:
       - production
     security_opt:
       - no-new-privileges:true
+    mem_limit: 1g
+    logging: *default-logging
     tmpfs:
       - /tmp
 
@@ -70,6 +78,8 @@ services:
     security_opt:
       - no-new-privileges:true
     read_only: true
+    mem_limit: 256m
+    logging: *default-logging
     tmpfs:
       - /tmp
       - /var/cache/nginx

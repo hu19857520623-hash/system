@@ -1,39 +1,43 @@
-import { renderPickListHtml } from '@erp/shared/outbound-pick-list'
-import { catalogBaseSkuFromInternal, catalogSkuLookupKeys, toCatalogInternalSku } from '../../common/catalog-customer.util'
-import { ERP_MASTER_PRODUCT_WHERE } from '../../common/product-source.util'
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   Logger,
   NotFoundException,
-  ServiceUnavailableException,
 } from '@nestjs/common'
-import { createHash, randomUUID } from 'crypto'
+import { isWarehouseStaffRole } from '@erp/shared/permissions.catalog'
+import { buildOutboundNo, nextSeqFromNos, outboundNoPrefix } from '@erp/shared/wms-doc-no'
 import { Prisma } from '@prisma/client'
-import { PrismaService } from '../../common/prisma/prisma.service'
-import { PermissionsService } from '../../common/permissions/permissions.service'
+import { createHash } from 'crypto'
+import { catalogSkuLookupKeys, toCatalogInternalSku } from '../../common/catalog-customer.util'
 import { FileStoreService } from '../../common/file-store.service'
-import { OperationLogService } from '../operation-log/operation-log.service'
-import { BillingService } from '../billing/billing.service'
-import { OutboundBillingService } from './outbound-billing.service'
 import { InventoryMutationService } from '../../common/inventory/inventory-mutation.service'
-import { PaginationDto, getPagination } from '../../common/dto/pagination.dto'
-import { toCsv } from '../../common/csv.util'
-import { readableDisplayText } from '../../common/display-text.util'
 import {
-  APPOINTMENT_LABELS,
-  OUTBOUND_STATUSES,
-  OUTBOUND_STATUS_LABELS,
+  parseOmsOutboundMeta,
+  parseOmsOutboundPreDeduct,
+  parseStockSourceFromRemark,
+  resetOutboundRemarkForReissue,
+  upsertOutboundActualFeesInRemark,
+  upsertOutboundMeasureInRemark,
+  type OmsOutboundActualFees,
+  type OmsOutboundMeasure,
+} from '../../common/oms-sync-meta.util'
+import { PermissionsService } from '../../common/permissions/permissions.service'
+import { PrismaService } from '../../common/prisma/prisma.service'
+import { BillingService } from '../billing/billing.service'
+import { OperationLogService } from '../operation-log/operation-log.service'
+import { CreateOmsOutboundDto } from './dto/oms-outbound.dto'
+import { OutboundAttachmentHelper } from './outbound-attachment.helper'
+import { OutboundBillingService } from './outbound-billing.service'
+import { calculateOutboundActualFees, resolveFeeTemplateSnapshot } from './outbound-fee-calc.util'
+import { type OutboundAttachmentInput } from './outbound-label.util'
+import { computeOutboundCartonMeasures, sumOutboundCartonTotals, type OutboundCartonInput } from './outbound-measure.util'
+import { OutboundOmsHelper } from './outbound-oms.helper'
+import {
   ORDER_EXCEPTION_LABELS,
   PICKING_PROBLEM_LABELS,
-  PICK_SOURCE_LABELS,
-  REVIEW_SOURCE_LABELS,
   barcodeMatchesProduct,
   canApplyDeliveryOutcome,
-  cargoTypeLabel,
-  formatPickerStationLabel,
-  formatWorkDate,
   isPostShipStatus,
   normalizeScanCode,
   outboundPickBlockedReason,
@@ -41,167 +45,27 @@ import {
   parseWorkDate,
   pdaPickerMismatchReason,
   resolveCargoType,
-  summarizeRemark,
-  summarizeSkus,
   type PickSource,
   type ReviewSource,
 } from './outbound.policy'
-import { isWarehouseStaffRole } from '@erp/shared/permissions.catalog'
-import { buildOutboundNo, nextSeqFromNos, outboundNoPrefix } from '@erp/shared/wms-doc-no'
-import { notifyOms } from '../../common/oms-notify.util'
-import { erpFbaCodesForOmsWarehouse, outboundDestinationLabel } from './oms-warehouse.util'
-import { toOmsLogisticsStatus, toOmsOutboundStatus } from './oms-status.util'
-import { loadPlatformBarcodesByInternalSku, productScanFields } from '../../common/platform-barcode-lookup.util'
+import { OutboundQueryHelper } from './outbound-query.helper'
 import {
-  buildOutboundRemark,
-  parseOmsOutboundMeta,
-  parseOmsOutboundPreDeduct,
-  parseOmsOutboundMeasure,
-  parseOmsOutboundActualFees,
-  resetOutboundRemarkForReissue,
-  upsertOutboundMeasureInRemark,
-  upsertOutboundActualFeesInRemark,
-  parseStockSourceFromRemark,
-  stripOmsSystemTags,
-  type OmsOutboundMeasure,
-  type OmsOutboundActualFees,
-} from '../../common/oms-sync-meta.util'
-import {
-  computeOutboundCartonMeasures,
-  sumOutboundCartonTotals,
-  type OutboundCartonInput,
-} from './outbound-measure.util'
-import {
-  calculateOutboundActualFees,
-  resolveFeeTemplateSnapshot,
-} from './outbound-fee-calc.util'
-import { CreateOmsOutboundDto } from './dto/oms-outbound.dto'
-import {
-  OutboundLabelValidationError,
-  decodeAttachmentBase64,
-  filterMatchedSkuLabelAttachments,
-  mergePdfBuffers,
-  normalizeOmsOutboundAttachments,
-  safePdfFilename,
-  sortStoredLabels,
-  type NormalizedOutboundAttachment,
-  type OutboundAttachmentInput,
-} from './outbound-label.util'
+  REVIEW_STATUSES,
+  fmtOutboundTime,
+  normalizeRecipient,
+  outboundWorkStatus,
+  type OutboundListQuery,
+  type OutboundRecipientPayload,
+} from './outbound-shared.util'
 
-export type OutboundListQuery = PaginationDto & {
-  keyword?: string
-  status?: string
-  warehouseCode?: string
-  customerId?: string
-  destType?: string
-  /** OMS 履约目的仓 id：jhb1 / jhb3 / cpt1 … */
-  destWarehouse?: string
-  sku?: string
-  createdFrom?: string
-  createdTo?: string
-  appointmentFrom?: string
-  appointmentTo?: string
-  logisticsProduct?: string
-  carrier?: string
-  pickerId?: string
-  needsRelabel?: string
-  isProblem?: string
-  batchNo?: string
-  platform?: string
-  appointmentStatus?: string
-  problemType?: string
-  exceptionType?: string
-}
-
-const REVIEW_STATUSES = ['picked', 'reviewing']
-const RELABEL_NOT_CONFIRMED = { needsRelabel: true, relabelConfirmedAt: null }
-
-function outboundWorkStatus(order: { status: string; needsRelabel?: boolean; relabelConfirmedAt?: Date | null }) {
-  if (REVIEW_STATUSES.includes(order.status) && order.needsRelabel && !order.relabelConfirmedAt) {
-    return 'pending_relabel'
-  }
-  return order.status
-}
-
-function outboundWorkStatusFilter(status: string): Prisma.OutboundOrderWhereInput {
-  // Older releases stored orders awaiting relabel as picked or reviewing.
-  if (status === 'pending_relabel') {
-    return { OR: [
-      { status },
-      { status: { in: REVIEW_STATUSES }, ...RELABEL_NOT_CONFIRMED },
-    ] }
-  }
-  if (REVIEW_STATUSES.includes(status)) {
-    return { status, OR: [{ needsRelabel: false }, { relabelConfirmedAt: { not: null } }] }
-  }
-  return { status }
-}
-
-export type OutboundRecipientPayload = {
-  name: string
-  province?: string
-  city: string
-  postalCode: string
-  phone: string
-  address1: string
-  address2?: string
-  email?: string
-}
-
-function normalizeRecipient(value: unknown): OutboundRecipientPayload | null {
-  if (!value || typeof value !== 'object') return null
-  const raw = value as Record<string, unknown>
-  const recipient = {
-    name: String(raw.name || '').trim(),
-    province: String(raw.province || '').trim() || undefined,
-    city: String(raw.city || '').trim(),
-    postalCode: String(raw.postalCode || '').trim(),
-    phone: String(raw.phone || '').trim(),
-    address1: String(raw.address1 || '').trim(),
-    address2: String(raw.address2 || '').trim() || undefined,
-    email: String(raw.email || '').trim() || undefined,
-  }
-  if (!recipient.name || !recipient.city || !recipient.postalCode || !recipient.phone || !recipient.address1) {
-    throw new BadRequestException('一件代发缺少完整收件人姓名、城市、邮编、电话或地址')
-  }
-  return recipient
-}
-
-function parseRecipient(raw: string | null | undefined): OutboundRecipientPayload | null {
-  if (!raw) return null
-  try {
-    return JSON.parse(raw) as OutboundRecipientPayload
-  } catch {
-    return null
-  }
-}
-
-function idempotencyPayload(value: {
-  customerCode: string
-  warehouseCode?: string
-  stockSource?: string
-  items?: { sku: string; qty: number }[]
-  preDeductTotal?: number
-  recipient?: OutboundRecipientPayload | null
-}) {
-  const quantities=new Map<string,number>()
-  for(const item of value.items||[]) {
-    const sku=value.stockSource==='owned'?String(item.sku).trim():catalogBaseSkuFromInternal(String(item.sku).trim())
-    quantities.set(sku,(quantities.get(sku)||0)+Math.floor(Number(item.qty)||0))
-  }
-  return JSON.stringify({
-    customerCode: value.customerCode.trim(),
-    warehouseCode: String(value.warehouseCode || 'WMS-JHB-01').trim(),
-    stockSource: value.stockSource === 'owned' ? 'owned' : 'catalog',
-    items: [...quantities].map(([sku,qty])=>({sku,qty})).sort((a,b)=>a.sku.localeCompare(b.sku)),
-    preDeductTotal: Math.round((Number(value.preDeductTotal) || 0) * 100) / 100,
-    recipient: value.recipient ? normalizeRecipient(value.recipient) : null,
-  })
-}
+export type { OutboundListQuery, OutboundRecipientPayload }
 
 @Injectable()
 export class OutboundService {
   private readonly logger = new Logger(OutboundService.name)
+  private _attachmentHelper?: OutboundAttachmentHelper
+  private _queryHelper?: OutboundQueryHelper
+  private _omsHelper?: OutboundOmsHelper
 
   constructor(
     private prisma: PrismaService,
@@ -213,6 +77,45 @@ export class OutboundService {
     private permissions: PermissionsService = new PermissionsService(prisma),
   ) {}
 
+  private get attachmentHelper(): OutboundAttachmentHelper {
+    if (!this._attachmentHelper) {
+      this._attachmentHelper = new OutboundAttachmentHelper(this.prisma, this.files, {
+        detail: (id) => this.detail(id),
+        pushOutboundStatusToOms: (outboundNo) => this.pushOutboundStatusToOms(outboundNo),
+      })
+    }
+    return this._attachmentHelper
+  }
+
+  private get queryHelper(): OutboundQueryHelper {
+    if (!this._queryHelper) {
+      this._queryHelper = new OutboundQueryHelper(
+        this.prisma,
+        this.files,
+        this.permissions ?? new PermissionsService(this.prisma),
+        this.attachmentHelper,
+        {
+          buildListWhere: (q, opts) => this.buildListWhere(q, opts),
+          enrichOrders: (rows, db) => this.enrichOrders(rows, db),
+          detail: (id, db) => this.detail(id, db),
+        },
+      )
+    }
+    return this._queryHelper
+  }
+
+  private get omsHelper(): OutboundOmsHelper {
+    if (!this._omsHelper) {
+      this._omsHelper = new OutboundOmsHelper(this.prisma, this.billing, this.files, this.attachmentHelper, {
+        create: (data, operatorId, tx) => this.create(data, operatorId, tx),
+        allocateOutboundNo: (customerCode, customerId, db) => this.allocateOutboundNo(customerCode, customerId, db),
+        mapOutboundForOms: (order) => this.mapOutboundForOms(order),
+        getByOutboundNoForOms: (outboundNo) => this.getByOutboundNoForOms(outboundNo),
+      })
+    }
+    return this._omsHelper
+  }
+
   private runInTx<T>(
     tx: Prisma.TransactionClient | undefined,
     work: (client: Prisma.TransactionClient) => Promise<T>,
@@ -221,411 +124,92 @@ export class OutboundService {
     return this.prisma.$transaction(work, { timeout: 20000 })
   }
 
-  private writeAttachment(fileName: string, contentBase64: string) {
-    const buf = decodeAttachmentBase64(contentBase64)
-    const storageName = fileName.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
-    const { relativePath } = this.files.write(
-      'outbound-attachments',
-      `${Date.now()}_${randomUUID()}_${storageName}`,
-      buf,
-    )
-    return {
-      attachmentName: fileName,
-      attachmentPath: relativePath,
-      contentHash: createHash('sha256').update(buf).digest('hex'),
-    }
+  private fmtTime(d: Date | null | undefined) {
+    return fmtOutboundTime(d)
+  }
+
+  private persistAttachments(tx: any, outboundId: bigint, attachments: OutboundAttachmentInput[]) {
+    return this.attachmentHelper.persistAttachments(tx, outboundId, attachments)
   }
 
   private mapAttachments(rows: any[]) {
-    return (rows || []).map((a) => ({
-      id: Number(a.id),
-      fileType: a.fileType,
-      fileName: a.fileName,
-      sku: a.sku || null,
-      platformBarcode: a.platformBarcode || null,
-      unitIndex: a.unitIndex ?? null,
-      sourcePage: a.sourcePage ?? null,
-      sourceRow: a.sourceRow ?? null,
-      sourceColumn: a.sourceColumn ?? null,
-      labelRole: a.labelRole || null,
-      contentHash: a.contentHash || null,
-      createdAt: this.fmtTime(a.createdAt),
-      downloadable: Boolean(a.filePath && this.files.exists(a.filePath)),
-    }))
+    return this.attachmentHelper.mapAttachments(rows)
   }
 
-  private normalizeAttachmentInputs(
-    attachments: OutboundAttachmentInput[] | undefined,
-  ): NormalizedOutboundAttachment[] {
-    try {
-      return normalizeOmsOutboundAttachments(attachments)
-    } catch (error) {
-      if (error instanceof OutboundLabelValidationError) {
-        throw new BadRequestException(error.message)
-      }
-      throw error
-    }
+  private resolvePodStatus(order: Parameters<OutboundAttachmentHelper['resolvePodStatus']>[0]) {
+    return this.attachmentHelper.resolvePodStatus(order)
   }
 
-  private async persistAttachments(
-    tx: any,
-    outboundId: bigint,
-    attachments: OutboundAttachmentInput[],
-  ) {
-    let first: { attachmentName: string; attachmentPath: string } | null = null
-    for (const att of this.normalizeAttachmentInputs(attachments)) {
-      const saved = this.writeAttachment(att.fileName, att.contentBase64)
-      if (!first) first = saved
-      await tx.outboundAttachment.create({
-        data: {
-          outboundId,
-          fileType: att.fileType,
-          fileName: saved.attachmentName,
-          filePath: saved.attachmentPath,
-          sku: att.sku,
-          platformBarcode: att.platformBarcode,
-          unitIndex: att.unitIndex,
-          sourcePage: att.sourcePage,
-          sourceRow: att.sourceRow,
-          sourceColumn: att.sourceColumn,
-          labelRole: att.labelRole,
-          contentHash: att.contentHash || saved.contentHash,
-        },
-      })
-    }
-    return first
+  private mapOutboundForOms(order: Parameters<OutboundOmsHelper['mapOutboundForOms']>[0]) {
+    return this.omsHelper.mapOutboundForOms(order)
   }
 
-  private fmtTime(d: Date | null | undefined) {
-    if (!d) return ''
-    return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  private normalizeAttachmentInputs(attachments: OutboundAttachmentInput[] | undefined) {
+    return this.attachmentHelper.normalizeAttachmentInputs(attachments)
   }
 
   private buildListWhere(q: OutboundListQuery, opts?: { skipStatus?: boolean }) {
-    const where: any = {}
-    if (q.warehouseCode && q.warehouseCode !== 'all') where.warehouseCode = q.warehouseCode
-    if (q.customerId) where.customerId = BigInt(q.customerId)
-    if (q.destType && q.destType !== 'all') where.destType = q.destType
-    if (q.destWarehouse && q.destWarehouse !== 'all') {
-      const fbaCodes = erpFbaCodesForOmsWarehouse(q.destWarehouse)
-      if (fbaCodes?.length) where.fbaWarehouse = { in: fbaCodes }
-    }
-    if (q.logisticsProduct && q.logisticsProduct !== 'all') {
-      where.logisticsProduct = q.logisticsProduct
-    }
-    const carrier = q.carrier?.trim()
-    if (carrier) where.carrier = { contains: carrier }
-    if (q.pickerId) where.pickerId = BigInt(q.pickerId)
-    if (q.needsRelabel === 'true') where.needsRelabel = true
-    if (q.needsRelabel === 'false') where.needsRelabel = false
-    if (q.isProblem === 'true') where.isProblem = true
-    if (q.isProblem === 'false') where.isProblem = false
-    if (q.problemType && q.problemType !== 'all') where.problemType = q.problemType
-    if (q.exceptionType && q.exceptionType !== 'all') where.exceptionType = q.exceptionType
-    const batchNo = q.batchNo?.trim()
-    if (batchNo) where.batchNo = { contains: batchNo }
-    if (q.platform && q.platform !== 'all') where.platform = q.platform
-    if (q.appointmentStatus && q.appointmentStatus !== 'all') {
-      where.appointmentStatus = q.appointmentStatus
-    }
-    if (q.appointmentFrom || q.appointmentTo) {
-      where.appointmentDate = {}
-      const from = parseWorkDate(q.appointmentFrom)
-      const to = parseWorkDate(q.appointmentTo)
-      if (from) where.appointmentDate.gte = from
-      if (to) where.appointmentDate.lte = to
-    }
-    if (q.createdFrom || q.createdTo) {
-      where.createdAt = {}
-      if (q.createdFrom) where.createdAt.gte = new Date(q.createdFrom)
-      if (q.createdTo) {
-        const end = new Date(q.createdTo)
-        end.setHours(23, 59, 59, 999)
-        where.createdAt.lte = end
-      }
-    }
-    const sku = q.sku?.trim()
-    if (sku) {
-      where.items = { some: { sku: { contains: sku } } }
-    }
-    const kw = q.keyword?.trim()
-    if (kw) {
-      where.OR = [
-        { outboundNo: { contains: kw } },
-        { fbaNo: { contains: kw } },
-        { trackingNo: { contains: kw } },
-        { batchNo: { contains: kw } },
-      ]
-    }
-    return q.status && !opts?.skipStatus ? { AND: [where, outboundWorkStatusFilter(q.status)] } : where
+    return this.queryHelper.buildListWhere(q, opts)
   }
 
-  private async enrichOrders(rows: any[], db: Prisma.TransactionClient = this.prisma) {
-    const customerIds = [...new Set(rows.map((r) => r.customerId).filter(Boolean))] as bigint[]
-    const pickerIds = [...new Set(rows.map((r) => r.pickerId).filter(Boolean))] as bigint[]
-    const reviewerIds = [...new Set(rows.map((r) => r.reviewerId).filter(Boolean))] as bigint[]
-    const userIds = [...new Set([...pickerIds, ...reviewerIds])]
-    const customers = customerIds.length
-      ? await db.customer.findMany({ where: { id: { in: customerIds } } })
-      : []
-    const users = userIds.length
-      ? await db.sysUser.findMany({ where: { id: { in: userIds } } })
-      : []
-    const custMap = new Map(
-      customers.map((c) => [
-        Number(c.id),
-        { name: readableDisplayText(c.customerName, c.customerCode), code: c.customerCode },
-      ]),
-    )
-    const userMap = new Map(
-      users.map((u) => [
-        Number(u.id),
-        { name: u.realName || u.username, workstation: u.workstation || '' },
-      ]),
-    )
-    const productIds = [...new Set(
-      rows.flatMap((r) => (r.items || []).map((i: any) => i.productId).filter(Boolean)),
-    )] as bigint[]
-    const products = productIds.length
-      ? await db.product.findMany({ where: { id: { in: productIds } } })
-      : []
-    const productMap = new Map(products.map((p) => [Number(p.id), p]))
-    const platformBySku = await loadPlatformBarcodesByInternalSku(
-      db,
-      rows.flatMap((r) =>
-        (r.items || []).flatMap((i: any) => {
-          const product = productMap.get(Number(i.productId))
-          return [i.sku, product?.sku, product?.customerSku]
-        }),
-      ).filter(Boolean),
-    )
-    return rows.map((r) => ({
-      id: Number(r.id),
-      outboundNo: r.outboundNo,
-      customerId: r.customerId ? Number(r.customerId) : null,
-      customerCode: r.customerId ? custMap.get(Number(r.customerId))?.code || '' : '',
-      customerName: r.customerId ? custMap.get(Number(r.customerId))?.name || '—' : '—',
-      destination: outboundDestinationLabel(r),
-      warehouseCode: r.warehouseCode,
-      destType: r.destType,
-      fbaNo: r.fbaNo || '',
-      sellerStoreName: r.sellerStoreName || '',
-      takealotSellerId: r.takealotSellerId || '',
-      takealotBookingRef: r.takealotBookingRef || '',
-      recipient: parseRecipient(r.recipientJson),
-      shipmentDueDate: formatWorkDate(r.shipmentDueDate),
-      trackingNo: r.trackingNo || '',
-      logisticsProduct: r.logisticsProduct || '',
-      carrier: r.carrier || '',
-      cargoType: r.cargoType || '',
-      cargoTypeLabel: cargoTypeLabel(r.cargoType),
-      fbaWarehouse: r.fbaWarehouse || '',
-      pickerId: r.pickerId ? Number(r.pickerId) : null,
-      pickerName: r.pickerId ? userMap.get(Number(r.pickerId))?.name || '—' : '',
-      pickerWorkstation: r.pickerId ? userMap.get(Number(r.pickerId))?.workstation || '' : '',
-      batchNo: r.batchNo || '',
-      platform: r.platform || '',
-      appointmentStatus: r.appointmentStatus || '',
-      appointmentStatusLabel: APPOINTMENT_LABELS[r.appointmentStatus || ''] || r.appointmentStatus || '—',
-      appointmentDate: formatWorkDate(r.appointmentDate),
-      reviewerId: r.reviewerId ? Number(r.reviewerId) : null,
-      reviewerName: r.reviewerId ? userMap.get(Number(r.reviewerId))?.name || '—' : '',
-      reviewedAt: r.reviewedAt ? this.fmtTime(r.reviewedAt) : null,
-      reviewSource: r.reviewSource || '',
-      reviewSourceLabel: REVIEW_SOURCE_LABELS[r.reviewSource || ''] || '',
-      pickSource: r.pickSource || '',
-      pickSourceLabel: PICK_SOURCE_LABELS[r.pickSource || ''] || '',
-      pickingStartedAt: r.pickingStartedAt ? this.fmtTime(r.pickingStartedAt) : null,
-      pickedAt: r.pickedAt ? this.fmtTime(r.pickedAt) : null,
-      isPalletized: !!r.isPalletized,
-      palletInfo: r.palletInfo || '',
-      isProblem: !!r.isProblem,
-      problemType: r.problemType || '',
-      problemTypeLabel: PICKING_PROBLEM_LABELS[r.problemType || ''] || r.problemType || '',
-      exceptionType: r.exceptionType || '',
-      exceptionTypeLabel: ORDER_EXCEPTION_LABELS[r.exceptionType || ''] || r.exceptionType || '',
-      problemRemark: r.problemRemark || '',
-      exceptionFromStatus: (r as { exceptionFromStatus?: string | null }).exceptionFromStatus || '',
-      status: outboundWorkStatus(r),
-      needsRelabel: r.needsRelabel,
-      relabelConfirmedAt: r.relabelConfirmedAt ? this.fmtTime(r.relabelConfirmedAt) : null,
-      relabelPrintCount: r.relabelPrintCount ?? 0,
-      remark: r.remark || '',
-      customerRemark: stripOmsSystemTags(r.remark) || '',
-      remarkSummary: summarizeRemark(stripOmsSystemTags(r.remark)),
-      omsPreDeduct: parseOmsOutboundPreDeduct(r.remark),
-      omsMeasure: parseOmsOutboundMeasure(r.remark),
-      omsActualFees: parseOmsOutboundActualFees(r.remark),
-      attachmentName: r.attachmentName || '',
-      attachmentDownloadable: Boolean(r.attachmentPath && this.files.exists(r.attachmentPath)),
-      attachments: this.mapAttachments(r.attachments),
-      shippedAt: r.shippedAt ? this.fmtTime(r.shippedAt) : null,
-      deliveredAt: r.deliveredAt ? this.fmtTime(r.deliveredAt) : null,
-      podCode: r.podCode || '',
-      podScannedAt: r.podScannedAt ? this.fmtTime(r.podScannedAt) : null,
-      createdAt: this.fmtTime(r.createdAt),
-      items: (r.items || []).map((i: any) => {
-        const product = productMap.get(Number(i.productId))
-        const scan = productScanFields(i.sku, product, platformBySku)
-        return {
-          id: Number(i.id),
-          productId: Number(i.productId),
-          sku: i.sku,
-          barcode: scan.barcode,
-          platformBarcode: scan.platformBarcode,
-          platformBarcodes: scan.platformBarcodes,
-          productName: i.productName || '',
-          qty: i.qty,
-          needsRelabel: i.needsRelabel !== false,
-          pickedQty: i.pickedQty ?? 0,
-          locationCode: i.locationCode || '',
-          oldBarcode: i.oldBarcode || '',
-          newBarcode: i.newBarcode || '',
-          relabelScannedAt: i.relabelScannedAt ? this.fmtTime(i.relabelScannedAt) : null,
-        pickAllocations: (i.pickAllocations || []).map((a: any) => ({
-          id: Number(a.id),
-          locationCode: a.locationCode,
-          qty: a.qty,
-          status: a.status,
-          inboundNo: a.inboundNo || '',
-          batchNo: a.batchNo || '',
-          costRmb: a.costRmb != null ? Number(a.costRmb) : null,
-          seaFreightPerUnit: a.seaFreightPerUnit != null ? Number(a.seaFreightPerUnit) : null,
-          unitCostRmb: a.unitCostRmb != null ? Number(a.unitCostRmb) : null,
-        })),
-      }
-      }),
-      totalQty: (r.items || []).reduce((s: number, i: any) => s + i.qty, 0),
-      skuSummary: summarizeSkus(r.items || []),
-    }))
+  private enrichOrders(rows: any[], db: Prisma.TransactionClient = this.prisma) {
+    return this.queryHelper.enrichOrders(rows, db)
   }
 
-  async statusCounts(q: OutboundListQuery) {
-    const base = this.buildListWhere(q, { skipStatus: true })
-    const entries = await Promise.all([
-      this.prisma.outboundOrder.count({ where: base }),
-      ...OUTBOUND_STATUSES.map(async (status) => [
-        status,
-        await this.prisma.outboundOrder.count({ where: { AND: [base, outboundWorkStatusFilter(status)] } }),
-      ] as const),
-      this.prisma.outboundOrder.count({ where: { ...base, isProblem: true } }),
-    ])
-    const counts: Record<string, number> = { all: entries[0] as number }
-    OUTBOUND_STATUSES.forEach((status, i) => {
-      counts[status] = (entries[i + 1] as [string, number])[1]
-    })
-    counts.problem = entries[entries.length - 1] as number
-    return counts
+  private suggestPickLocations(warehouseCode: string, sku: string, needQty: number, db: Prisma.TransactionClient = this.prisma) {
+    return this.queryHelper.suggestPickLocations(warehouseCode, sku, needQty, db)
   }
 
-  async list(q: OutboundListQuery) {
-    const { page, pageSize } = getPagination(q, 50)
-    const where = this.buildListWhere(q)
-    const [rows, total] = await Promise.all([
-      this.prisma.outboundOrder.findMany({
-        where,
-        include: {
-          items: true,
-          attachments: {
-            where: { OR: [
-              { fileType: { not: 'skuLabel' } },
-              { labelRole: 'sourceDocument' },
-              { labelRole: null, sku: null, unitIndex: null },
-            ] },
-            orderBy: { id: 'asc' },
-          },
-        },
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-        orderBy: { id: 'desc' },
-      }),
-      this.prisma.outboundOrder.count({ where }),
-    ])
-    return { items: await this.enrichOrders(rows), total, page, pageSize }
+  statusCounts(q: OutboundListQuery) {
+    return this.queryHelper.statusCounts(q)
   }
 
-  async exportList(q: OutboundListQuery) {
-    const where = this.buildListWhere(q)
-    const items = await this.prisma.$transaction(async tx => {
-      const result: any[] = []
-      let lastId: bigint | undefined
-      // The order, its lines and display names share one read snapshot. Keyset
-      // paging has no history cap and cannot silently return a partial file.
-      for (;;) {
-        const rows = await tx.outboundOrder.findMany({
-          where: lastId == null ? where : { AND: [where, { id: { lt: lastId } }] },
-          include: { items: true, attachments: { orderBy: { id: 'asc' } } },
-          orderBy: { id: 'desc' },
-          take: 500,
-        })
-        result.push(...await this.enrichOrders(rows, tx))
-        if (rows.length < 500) break
-        lastId = rows[rows.length - 1].id
-      }
-      return result
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000 })
-    const destLabel: Record<string, string> = { cpt: 'CPT自提', fba: 'FBA转运', local: '本地配送' }
-    const headers = [
-      '出库单号', '客户', '仓库', '目的地', '箱货类型', '目的仓', 'PO单号', '批次号', '平台', '预约状态', '预约送仓时间', 'SKU摘要', '件数', '状态',
-      '物流产品', '承运商', '拣货员', '拣货来源', '复核人', '复核来源', '复核时间', '打托', '打托信息', '跟踪号', '换标', '问题件',
-      'POD', '备注', '创建时间', '发运时间', '送达时间',
-    ]
-    const dataRows = items.map((r) => [
-      r.outboundNo,
-      r.customerName,
-      r.warehouseCode,
-      destLabel[r.destType] || r.destType,
-      r.cargoTypeLabel || r.cargoType,
-      r.fbaWarehouse,
-      r.fbaNo,
-      r.batchNo,
-      r.platform,
-      r.appointmentStatusLabel,
-      r.appointmentDate || '',
-      r.skuSummary,
-      r.totalQty,
-      OUTBOUND_STATUS_LABELS[r.status] || r.status,
-      r.logisticsProduct,
-      r.carrier,
-      r.pickerName ? formatPickerStationLabel(r.pickerName, r.pickerWorkstation) : '',
-      r.pickSourceLabel || '',
-      r.reviewerName,
-      r.reviewSourceLabel || '',
-      r.reviewedAt || '',
-      r.isPalletized ? '是' : '否',
-      r.palletInfo,
-      r.trackingNo,
-      r.needsRelabel ? '是' : '否',
-      r.isProblem ? '是' : '否',
-      r.podCode || '',
-      r.customerRemark || r.remark,
-      r.createdAt,
-      r.shippedAt || '',
-      r.deliveredAt || '',
-    ])
-    return toCsv(headers, dataRows)
+  list(q: OutboundListQuery) {
+    return this.queryHelper.list(q)
   }
 
-  async detail(id: number, db: Prisma.TransactionClient = this.prisma) {
-    const row = await db.outboundOrder.findUnique({
-      where: { id: BigInt(id) },
-      include: {
-        items: { include: { pickAllocations: { where: { status: { not: 'cancelled' } }, orderBy: { id: 'asc' } } } },
-        attachments: { orderBy: { id: 'asc' } },
-      },
-    })
-    if (!row) throw new NotFoundException('出库单不存在')
-    const [item] = await this.enrichOrders([row], db)
-    const pickStatus = row.status === 'exception' ? row.exceptionFromStatus : row.status
-    const showSuggestions = pickStatus === 'pending_pick' || pickStatus === 'picking'
-    const items = await Promise.all(item.items.map(async (line) => {
-      if (!showSuggestions || line.pickAllocations.length || line.pickedQty > 0) {
-        return { ...line, suggestedLocations: [], locationUncovered: 0 }
-      }
-      const plan = await this.suggestPickLocations(row.warehouseCode, line.sku, line.qty, db)
-      return { ...line, suggestedLocations: plan.suggestions, locationUncovered: plan.uncovered }
-    }))
-    return { ...item, items }
+  exportList(q: OutboundListQuery) {
+    return this.queryHelper.exportList(q)
+  }
+
+  detail(id: number, db: Prisma.TransactionClient = this.prisma) {
+    return this.queryHelper.detail(id, db)
+  }
+
+  pickers() {
+    return this.queryHelper.pickers()
+  }
+
+  buildPickListHtml(id: number) {
+    return this.queryHelper.buildPickListHtml(id)
+  }
+
+  getPickSuggestions(id: number) {
+    return this.queryHelper.getPickSuggestions(id)
+  }
+
+  uploadAttachment(id: number, data: OutboundAttachmentInput) {
+    return this.attachmentHelper.uploadAttachment(id, data)
+  }
+
+  downloadPodAttachment(id: number) {
+    return this.attachmentHelper.downloadPodAttachment(id)
+  }
+
+  downloadAttachment(id: number, attachmentId?: number) {
+    return this.attachmentHelper.downloadAttachment(id, attachmentId)
+  }
+
+  downloadUnitLabel(id: number, sku: string, unitIndex: number) {
+    return this.attachmentHelper.downloadUnitLabel(id, sku, unitIndex)
+  }
+
+  downloadSkuLabels(id: number, sku: string) {
+    return this.attachmentHelper.downloadSkuLabels(id, sku)
+  }
+
+  downloadOutboundLabels(id: number) {
+    return this.attachmentHelper.downloadOutboundLabels(id)
   }
 
   private async allocateOutboundNo(
@@ -705,15 +289,41 @@ export class OutboundService {
           `${warehouse.warehouseName} 缺少必传文件：${missingTypes.map(item => labels[item] || item).join('、')}`,
         )
       }
+      // 按 productId 聚合数量并固定顺序加 FOR UPDATE 锁，防止重复 SKU 行绕过校验及并发超卖/死锁
+      const demandByProduct = new Map<bigint, { sku: string; qty: number }>()
       for (const line of lines) {
         const qty = Number(line.qty)
-        if (qty <= 0) throw new BadRequestException(`${line.sku} 数量须大于 0`)
+        if (!Number.isInteger(qty) || qty <= 0) throw new BadRequestException(`${line.sku} 数量须为正整数`)
         const productId = BigInt(line.productId)
-        const inv = await client.inventory.findUnique({
-          where: { productId_warehouseCode: { productId, warehouseCode } },
+        const prev = demandByProduct.get(productId)
+        demandByProduct.set(productId, { sku: line.sku, qty: (prev?.qty ?? 0) + qty })
+      }
+      const sortedDemands = [...demandByProduct.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      for (const [productId, demand] of sortedDemands) {
+        await client.$queryRaw`
+          SELECT id FROM inventory
+          WHERE product_id = ${productId} AND warehouse_code = ${warehouseCode}
+          FOR UPDATE
+        `
+        const reserved = await client.inventory.updateMany({
+          where: {
+            productId,
+            warehouseCode,
+            availableQty: { gte: demand.qty },
+          },
+          data: {
+            availableQty: { decrement: demand.qty },
+            lockedQty: { increment: demand.qty },
+          },
         })
-        if (!inv || inv.availableQty < qty) {
-          throw new BadRequestException(`${line.sku} 可用库存不足（可用 ${inv?.availableQty ?? 0}，需要 ${qty}）`)
+        if (reserved.count !== 1) {
+          const inv = await client.inventory.findUnique({
+            where: { productId_warehouseCode: { productId, warehouseCode } },
+            select: { availableQty: true },
+          })
+          throw new BadRequestException(
+            `${demand.sku} 可用库存不足（可用 ${inv?.availableQty ?? 0}，需要 ${demand.qty}）`,
+          )
         }
       }
 
@@ -773,21 +383,6 @@ export class OutboundService {
         include: { items: true, attachments: { orderBy: { id: 'asc' } } },
       })
       if (!fullOrder) throw new BadRequestException('创建出库单失败')
-
-      for (const item of fullOrder.items) {
-        const inv = await client.inventory.findUnique({
-          where: {
-            productId_warehouseCode: { productId: item.productId, warehouseCode },
-          },
-        })!
-        await client.inventory.update({
-          where: { id: inv!.id },
-          data: {
-            availableQty: inv!.availableQty - item.qty,
-            lockedQty: inv!.lockedQty + item.qty,
-          },
-        })
-      }
 
       const [result] = await this.enrichOrders([fullOrder])
       return result
@@ -863,196 +458,6 @@ export class OutboundService {
       })
     })
     return this.detail(id)
-  }
-
-  async uploadAttachment(
-    id: number,
-    data: OutboundAttachmentInput,
-  ) {
-    const attachment = this.normalizeAttachmentInputs([data])[0]
-    const order = await this.prisma.outboundOrder.findUnique({ where: { id: BigInt(id) } })
-    if (!order) throw new NotFoundException('出库单不存在')
-    if (order.status === 'cancelled') throw new BadRequestException('已取消不可上传附件')
-    const fileType = attachment.fileType
-    if (fileType !== 'pod' && isPostShipStatus(order.status)) {
-      throw new BadRequestException('当前状态不可上传该类型附件')
-    }
-    await this.prisma.$transaction(async (tx) => {
-      const saved = await this.persistAttachments(tx, BigInt(id), [attachment])
-      if (saved && !order.attachmentPath && fileType !== 'pod') {
-        await tx.outboundOrder.update({
-          where: { id: BigInt(id) },
-          data: { attachmentName: saved.attachmentName, attachmentPath: saved.attachmentPath },
-        })
-      }
-    })
-    if (fileType === 'pod' && order.outboundNo) {
-      await this.pushOutboundStatusToOms(order.outboundNo)
-    }
-    return this.detail(id)
-  }
-
-  async downloadPodAttachment(id: number) {
-    const att = await this.prisma.outboundAttachment.findFirst({
-      where: { outboundId: BigInt(id), fileType: 'pod' },
-      orderBy: { id: 'desc' },
-    })
-    if (!att) throw new NotFoundException('该出库单暂无 POD 签收单')
-    if (!att.filePath || !this.files.exists(att.filePath)) {
-      throw new NotFoundException('POD 签收单文件不存在，可能未同步到本机或已被清理')
-    }
-    return { fileName: att.fileName, content: this.files.read(att.filePath) }
-  }
-
-  async downloadAttachment(id: number, attachmentId?: number) {
-    if (attachmentId != null && Number.isFinite(attachmentId) && attachmentId > 0) {
-      const att = await this.prisma.outboundAttachment.findFirst({
-        where: { id: BigInt(attachmentId), outboundId: BigInt(id) },
-      })
-      if (!att) throw new NotFoundException('附件不存在')
-      if (!att.filePath || !this.files.exists(att.filePath)) {
-        throw new NotFoundException('附件文件不存在，可能未同步到本机或已被清理')
-      }
-      return { fileName: att.fileName, content: this.files.read(att.filePath) }
-    }
-    const order = await this.prisma.outboundOrder.findUnique({ where: { id: BigInt(id) } })
-    if (!order?.attachmentPath) {
-      const first = await this.prisma.outboundAttachment.findFirst({
-        where: { outboundId: BigInt(id) },
-        orderBy: { id: 'asc' },
-      })
-      if (!first) throw new NotFoundException('该出库单无附件')
-      if (!first.filePath || !this.files.exists(first.filePath)) {
-        throw new NotFoundException('附件文件不存在，可能未同步到本机或已被清理')
-      }
-      return { fileName: first.fileName, content: this.files.read(first.filePath) }
-    }
-    if (!this.files.exists(order.attachmentPath)) {
-      throw new NotFoundException('附件文件不存在，可能未同步到本机或已被清理')
-    }
-    return {
-      fileName: order.attachmentName || 'attachment',
-      content: this.files.read(order.attachmentPath),
-    }
-  }
-
-  private async getLabelOrder(id: number, sku?: string) {
-    const order = await this.prisma.outboundOrder.findUnique({
-      where: { id: BigInt(id) },
-      include: { items: { orderBy: { id: 'asc' } } },
-    })
-    if (!order) throw new NotFoundException('出库单不存在')
-    const normalizedSku = String(sku || '').trim()
-    if (sku != null && !normalizedSku) throw new BadRequestException('缺少 SKU')
-    if (normalizedSku && !order.items.some((item) => item.sku === normalizedSku)) {
-      throw new BadRequestException(`SKU ${normalizedSku} 不属于出库单 ${order.outboundNo}`)
-    }
-    return { order, sku: normalizedSku }
-  }
-
-  private async mergeStoredLabels(attachments: { filePath: string }[]) {
-    try {
-      return await mergePdfBuffers(attachments.map((attachment) => this.files.read(attachment.filePath)))
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (message.includes('pdf-lib dependency')) {
-        throw new ServiceUnavailableException('标签合并组件暂不可用，请联系管理员')
-      }
-      this.logger.warn(`出库标签合并失败: ${message}`)
-      throw new BadRequestException('标签 PDF 合并失败，请重新生成标签后再试')
-    }
-  }
-
-  async downloadUnitLabel(id: number, sku: string, unitIndex: number) {
-    const context = await this.getLabelOrder(id, sku)
-    if (!Number.isInteger(unitIndex) || unitIndex < 1) {
-      throw new BadRequestException('单件标签序号必须是大于等于 1 的整数')
-    }
-    const attachment = await this.prisma.outboundAttachment.findFirst({
-      where: {
-        outboundId: context.order.id,
-        fileType: 'skuLabel',
-        sku: context.sku,
-        unitIndex,
-      },
-      orderBy: { id: 'asc' },
-    })
-    if (!attachment || attachment.labelRole === 'sourceDocument') {
-      throw new NotFoundException(
-        `出库单 ${context.order.outboundNo} 的 SKU ${context.sku} 不存在第 ${unitIndex} 张标签`,
-      )
-    }
-    return {
-      fileName: safePdfFilename(context.order.outboundNo, context.sku, `unit-${unitIndex}`),
-      content: this.files.read(attachment.filePath),
-    }
-  }
-
-  async downloadSkuLabels(id: number, sku: string) {
-    const context = await this.getLabelOrder(id, sku)
-    const storedAttachments = await this.prisma.outboundAttachment.findMany({
-      where: {
-        outboundId: context.order.id,
-        fileType: 'skuLabel',
-        sku: context.sku,
-      },
-    })
-    const attachments = storedAttachments.filter(
-      (attachment) =>
-        attachment.labelRole !== 'sourceDocument'
-        && attachment.unitIndex != null,
-    )
-    if (!attachments.length) {
-      throw new NotFoundException(`出库单 ${context.order.outboundNo} 的 SKU ${context.sku} 暂无标签`)
-    }
-    const ordered = sortStoredLabels(attachments)
-    return {
-      fileName: safePdfFilename(context.order.outboundNo, context.sku, 'labels'),
-      content: await this.mergeStoredLabels(ordered),
-    }
-  }
-
-  async downloadOutboundLabels(id: number) {
-    const context = await this.getLabelOrder(id)
-    const storedAttachments = await this.prisma.outboundAttachment.findMany({
-      where: {
-        outboundId: context.order.id,
-        fileType: 'skuLabel',
-      },
-    })
-    const attachments = storedAttachments.filter(
-      (attachment) =>
-        attachment.labelRole !== 'sourceDocument'
-        && attachment.sku != null
-        && attachment.unitIndex != null,
-    )
-    if (!attachments.length) {
-      throw new NotFoundException(`出库单 ${context.order.outboundNo} 暂无 SKU 标签`)
-    }
-    const lineSkus = context.order.items.map((item) => item.sku)
-    const lineSkuSet = new Set(lineSkus)
-    const invalid = attachments.find((attachment) => !attachment.sku || !lineSkuSet.has(attachment.sku))
-    if (invalid) {
-      throw new BadRequestException(`标签附件 ${invalid.id} 的 SKU 不属于当前出库单`)
-    }
-    const ordered = sortStoredLabels(attachments, lineSkus)
-    return {
-      fileName: safePdfFilename(context.order.outboundNo, 'labels'),
-      content: await this.mergeStoredLabels(ordered),
-    }
-  }
-
-  async pickers() {
-    const rows = await this.prisma.sysUser.findMany({ where: { status: 1 },
-      select: { id: true, username: true, realName: true, workstation: true, roleCode: true }, orderBy: { id: 'asc' } })
-    const eligible: { id: number; name: string; workstation: string }[] = []
-    // Reuse the same effective permission resolution as the API guard (custom > role > defaults).
-    for (const row of rows) {
-      if (isWarehouseStaffRole(row.roleCode) && await this.permissions.userHasPerm(Number(row.id), row.roleCode, 'outbound.pick')) {
-        eligible.push({ id: Number(row.id), name: row.realName || row.username, workstation: row.workstation || '' })
-      }
-    }
-    return { items: eligible, total: eligible.length }
   }
 
   async assignPicker(ids: number[], pickerId: number, original?: { clientRequestId: string; expectedOrders: { id: number; status: string; pickerId?: number | null }[] }, actor?: number) {
@@ -1320,88 +725,6 @@ export class OutboundService {
     return {
       ...result.item, ...(result.duplicate ? { duplicate: true } : {}),
       ...(syncPending ? { syncPending: true, message: '标记已保存，OMS 状态待同步；请核对原单，重试原请求不会重复修改标记' } : {})
-    }
-  }
-
-  private suggestPickLocations(warehouseCode: string, sku: string, needQty: number, db: Prisma.TransactionClient = this.prisma) {
-    return db.inventoryLocation.findMany({
-      where: { warehouseCode, sku, qty: { gt: 0 } },
-      orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }],
-    }).then((locs) => {
-      const suggestions: { locationCode: string; pickQty: number; available: number }[] = []
-      const byLocation = new Map<string, number>()
-      for (const loc of locs) {
-        byLocation.set(loc.locationCode, (byLocation.get(loc.locationCode) || 0) + loc.qty)
-      }
-      let remaining = needQty
-      for (const [locationCode, available] of byLocation) {
-        if (remaining <= 0) break
-        const pickQty = Math.min(remaining, available)
-        suggestions.push({ locationCode, pickQty, available })
-        remaining -= pickQty
-      }
-      const primary = suggestions[0]?.locationCode || ''
-      return { suggestions, primary, uncovered: Math.max(0, remaining) }
-    })
-  }
-
-  async buildPickListHtml(id: number) {
-    const order = await this.detail(id)
-    const html = renderPickListHtml([order])
-
-    return {
-      fileName: `拣货清单_${order.outboundNo}.html`,
-      content: Buffer.from(html, 'utf-8'),
-      mimeType: 'text/html;charset=utf-8',
-    }
-  }
-
-  async getPickSuggestions(id: number) {
-    const order = await this.prisma.outboundOrder.findUnique({
-      where: { id: BigInt(id) },
-      include: { items: true },
-    })
-    if (!order) throw new NotFoundException('出库单不存在')
-    const blocked = outboundPickBlockedReason(order)
-    if (blocked) throw new BadRequestException(blocked)
-
-    const productIds = [...new Set(order.items.map((item) => item.productId))]
-    const products = productIds.length
-      ? await this.prisma.product.findMany({ where: { id: { in: productIds } } })
-      : []
-    const productMap = new Map(products.map((p) => [Number(p.id), p]))
-    const platformBySku = await loadPlatformBarcodesByInternalSku(
-      this.prisma,
-      order.items.flatMap((item) => {
-        const product = productMap.get(Number(item.productId))
-        return [item.sku, product?.sku, product?.customerSku]
-      }).filter(Boolean) as string[],
-    )
-    const items = await Promise.all(
-      order.items.map(async (item) => {
-        const pickQty = item.pickedQty && item.pickedQty > 0 ? item.pickedQty : item.qty
-        const plan = await this.suggestPickLocations(order.warehouseCode, item.sku, pickQty)
-        const product = productMap.get(Number(item.productId))
-        const scan = productScanFields(item.sku, product, platformBySku)
-        return {
-          id: Number(item.id),
-          sku: item.sku,
-          barcode: scan.barcode,
-          platformBarcode: scan.platformBarcode,
-          platformBarcodes: scan.platformBarcodes,
-          productName: item.productName || '',
-          qty: item.qty,
-          pickedQty: pickQty,
-          locationCode: item.locationCode || plan.primary,
-          suggestions: plan.suggestions,
-          uncovered: plan.uncovered,
-        }
-      }),
-    )
-    return {
-      outboundNo: order.outboundNo,
-      warehouseCode: order.warehouseCode,
-      items,
     }
   }
 
@@ -2243,40 +1566,69 @@ export class OutboundService {
   }
 
   async cancel(id: number, restriction?: { customerId: bigint; pendingOnly: true }) {
-    const order = await this.prisma.outboundOrder.findUnique({
+    const precheck = await this.prisma.outboundOrder.findUnique({
       where: { id: BigInt(id) },
       include: { items: true, pickAllocations: true },
     })
-    if (!order) throw new NotFoundException('出库单不存在')
-    if (restriction && order.customerId !== restriction.customerId) throw new NotFoundException('出库单不存在')
-    if (restriction?.pendingOnly && order.status !== 'pending_pick') {
+    if (!precheck) throw new NotFoundException('出库单不存在')
+    if (restriction && precheck.customerId !== restriction.customerId) throw new NotFoundException('出库单不存在')
+    if (restriction?.pendingOnly && precheck.status !== 'pending_pick') {
       throw new BadRequestException('仅待拣货的出库单可以撤回，仓库开始拣货后不能撤回')
     }
-    if (isPostShipStatus(order.status)) throw new BadRequestException('已发运不可取消')
-    if (order.status === 'cancelled') throw new BadRequestException('出库单已取消')
-    const stockSource = parseStockSourceFromRemark(order.remark)
-    const preDeduct = parseOmsOutboundPreDeduct(order.remark)
-    const preDeductTotal = Math.max(0, Number(preDeduct?.preDeductTotal) || 0)
+    if (isPostShipStatus(precheck.status)) throw new BadRequestException('已发运不可取消')
+    if (precheck.status === 'cancelled') throw new BadRequestException('出库单已取消')
+
+    let outboundNo = precheck.outboundNo
+    let preDeductTotal = 0
 
     await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM outbound_order WHERE id = ${BigInt(id)} FOR UPDATE`
+      const order = typeof tx.outboundOrder.findUnique === 'function'
+        ? await tx.outboundOrder.findUnique({
+            where: { id: BigInt(id) },
+            include: { items: true, pickAllocations: true },
+          })
+        : precheck
+      if (!order) throw new NotFoundException('出库单不存在')
+      if (restriction && order.customerId !== restriction.customerId) throw new NotFoundException('出库单不存在')
+      if (restriction?.pendingOnly && order.status !== 'pending_pick') {
+        throw new BadRequestException('仅待拣货的出库单可以撤回，仓库开始拣货后不能撤回')
+      }
+      if (isPostShipStatus(order.status)) throw new BadRequestException('已发运不可取消')
+      if (order.status === 'cancelled') throw new BadRequestException('出库单已取消')
+
+      outboundNo = order.outboundNo
+      const stockSource = parseStockSourceFromRemark(order.remark)
+      const preDeduct = parseOmsOutboundPreDeduct(order.remark)
+      preDeductTotal = Math.max(0, Number(preDeduct?.preDeductTotal) || 0)
+
       if (order.customerId) await tx.$queryRaw`SELECT id FROM customer WHERE id = ${order.customerId} FOR UPDATE`
       if (
         ['pending_pick', 'picking', 'picked', 'reviewing', 'pending_relabel', 'packed', 'exception'].includes(
           order.status,
         )
       ) {
-        for (const item of order.items) {
+        const sortedItems = [...order.items].sort((a, b) =>
+          a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0,
+        )
+        for (const item of sortedItems) {
+          await tx.$queryRaw`
+            SELECT id FROM inventory
+            WHERE product_id = ${item.productId} AND warehouse_code = ${order.warehouseCode}
+            FOR UPDATE
+          `
           const inv = await tx.inventory.findUnique({
             where: {
               productId_warehouseCode: { productId: item.productId, warehouseCode: order.warehouseCode },
             },
           })
           if (inv) {
+            const releaseLocked = Math.min(inv.lockedQty, item.qty)
             await tx.inventory.update({
               where: { id: inv.id },
               data: {
-                availableQty: inv.availableQty + item.qty,
-                lockedQty: Math.max(0, inv.lockedQty - item.qty),
+                availableQty: { increment: item.qty },
+                lockedQty: { decrement: releaseLocked },
               },
             })
           }
@@ -2334,650 +1686,56 @@ export class OutboundService {
         throw new BadRequestException('出库单状态已变化，取消操作已回滚，请刷新后重试')
       }
     })
-    await this.pushOutboundStatusToOms(order.outboundNo)
+    await this.pushOutboundStatusToOms(outboundNo)
     if (preDeductTotal > 0) {
-      await this.pushOutboundRefundToOms(order.outboundNo, preDeductTotal)
+      await this.pushOutboundRefundToOms(outboundNo, preDeductTotal)
     }
     return this.detail(id)
   }
 
   // ───────────── OMS P1：客户预约出库 / 物流回写 ─────────────
 
-  /** 把已有出库状态再推给 OMS（只发 outbound.status，不重放库存/退款）。 */
-  async replayOmsStatuses(): Promise<{ outboundNo: string; omsStatus: string; ok: boolean }[]> {
-    const rows = await this.prisma.outboundOrder.findMany({
-      where: { customerId: { not: null } },
-      select: { outboundNo: true },
-      orderBy: { id: 'asc' },
-    })
-    const out: { outboundNo: string; omsStatus: string; ok: boolean }[] = []
-    for (const row of rows) {
-      const mapped = await this.getByOutboundNoForOms(row.outboundNo)
-      if (!mapped.customerCode) continue
-      const ok = await notifyOms(
-        'outbound.status',
-        mapped.customerCode,
-        mapped as unknown as Record<string, unknown>,
-      )
-      out.push({ outboundNo: mapped.outboundNo, omsStatus: String(mapped.omsStatus), ok })
-    }
-    return out
+
+  replayOmsStatuses() {
+    return this.omsHelper.replayOmsStatuses()
   }
 
-  private mapOutboundForOms(order: {
-    id: bigint | number
-    outboundNo: string
-    customerId: bigint | null
-    warehouseCode: string
-    status: string
-    trackingNo: string | null
-    carrier: string | null
-    logisticsProduct: string | null
-    platform: string | null
-    remark: string | null
-    fbaNo: string | null
-    fbaWarehouse: string | null
-    sellerStoreName: string | null
-    takealotSellerId: string | null
-    takealotBookingRef: string | null
-    recipientJson: string | null
-    shipmentDueDate: Date | null
-    appointmentDate: Date | null
-    shippedAt: Date | null
-    deliveredAt: Date | null
-    podCode: string | null
-    createdAt: Date
-    updatedAt: Date
-    items?: { sku: string; productName: string | null; qty: number; productId: bigint; needsRelabel?: boolean }[]
-    attachments?: any[]
-    customerName?: string | null
-    customerCode?: string | null
-    exceptionType?: string | null
-    problemRemark?: string | null
-  }) {
-    const meta = parseOmsOutboundMeta(order.remark)
-    const preDeduct = parseOmsOutboundPreDeduct(order.remark)
-    const measure = parseOmsOutboundMeasure(order.remark)
-    const actualFees = parseOmsOutboundActualFees(order.remark)
-    const stockSource = parseStockSourceFromRemark(order.remark)
-    const destination =
-      meta.destination ||
-      outboundDestinationLabel({
-        fbaWarehouse: order.fbaWarehouse,
-        platform: order.platform,
-        destType: (order as { destType?: string }).destType,
-      })
-    return {
-      id: Number(order.id),
-      outboundNo: order.outboundNo,
-      customerId: order.customerId ? Number(order.customerId) : null,
-      customerCode: order.customerCode ?? null,
-      customerName: readableDisplayText(order.customerName, order.customerCode ?? '') || null,
-      warehouseCode: order.warehouseCode,
-      status: order.status,
-      omsStatus: toOmsOutboundStatus(order.status),
-      exceptionCode: order.status === 'exception' ? order.exceptionType || null : null,
-      exceptionReason: order.status === 'exception' ? order.problemRemark || null : null,
-      trackingNo: order.trackingNo,
-      carrier: order.carrier,
-      logisticsProduct: order.logisticsProduct,
-      shippingMethod: meta.shippingMethod || order.logisticsProduct,
-      platform: order.platform,
-      fbaNo: order.fbaNo,
-      fbaWarehouse: order.fbaWarehouse,
-      destination,
-      source: meta.source || null,
-      orderNo: meta.orderNo || null,
-      destRegion: preDeduct?.destRegion || meta.destRegion || null,
-      preDeduct: preDeduct || null,
-      measure: measure || null,
-      actualFees: actualFees || null,
-      stockSource: stockSource || 'catalog',
-      sellerStoreName: order.sellerStoreName,
-      takealotSellerId: order.takealotSellerId,
-      takealotBookingRef: order.takealotBookingRef,
-      parcelCount: meta.parcelCount ? Number(meta.parcelCount) : null,
-      recipient: parseRecipient(order.recipientJson),
-      shipmentDueDate: formatWorkDate(order.shipmentDueDate),
-      remark: stripOmsSystemTags(order.remark),
-      appointmentDate: formatWorkDate(order.appointmentDate),
-      shippedAt: order.shippedAt,
-      deliveredAt: order.deliveredAt,
-      podCode: order.podCode,
-      createdAt: order.createdAt,
-      updatedAt: order.updatedAt,
-      attachments: this.mapAttachments(order.attachments || []),
-      items: (order.items || []).map((i) => ({
-        sku: i.sku,
-        productName: i.productName,
-        qty: i.qty,
-        productId: Number(i.productId),
-        needsRelabel: i.needsRelabel !== false,
-      })),
-    }
+  createFromOms(data: CreateOmsOutboundDto) {
+    return this.omsHelper.createFromOms(data)
   }
 
-  /** OMS：预约出库（锁仓存；货盘来源额外扣减客户持有量） */
-  async createFromOms(data: CreateOmsOutboundDto) {
-    const lines = Array.isArray(data.items) ? data.items : []
-    if (!lines.length) throw new BadRequestException('请添加出库明细')
-    const normalizedAttachments = this.normalizeAttachmentInputs(data.attachments)
-
-    const customerCode = String(data.customerCode || '').trim()
-    if (!customerCode) throw new BadRequestException('缺少客户编码')
-    const customer = await this.prisma.customer.findUnique({ where: { customerCode } })
-    if (!customer) throw new NotFoundException(`客户代码 ${customerCode} 不存在`)
-    if (customer.status !== 1) throw new BadRequestException('客户已停用')
-
-    const outboundNo = String(data.outboundNo || '').trim() || await this.allocateOutboundNo(customerCode)
-    if (outboundNo.length > 30) {
-      throw new BadRequestException(`出库单号最长 30 字符，当前 ${outboundNo.length} 字符`)
-    }
-    const existing = await this.prisma.outboundOrder.findUnique({
-      where: { outboundNo },
-      include: { items: true, attachments: { orderBy: { id: 'asc' } } },
-    })
-    if (existing) {
-      const incomingPayload = idempotencyPayload({
-        customerCode,
-        warehouseCode: data.warehouseCode,
-        stockSource: data.stockSource,
-        items: data.items,
-        preDeductTotal: data.preDeduct?.preDeductTotal,
-        recipient: data.recipient ? normalizeRecipient(data.recipient) : null,
-      })
-      const existingPayload = idempotencyPayload({
-        customerCode,
-        warehouseCode: existing.warehouseCode,
-        stockSource: parseStockSourceFromRemark(existing.remark) ?? undefined,
-        items: existing.items,
-        preDeductTotal: parseOmsOutboundPreDeduct(existing.remark)?.preDeductTotal,
-        recipient: parseRecipient(existing.recipientJson),
-      })
-      if (incomingPayload !== existingPayload) {
-        throw new ConflictException(`出库单号 ${outboundNo} 已存在，但请求载荷不一致`)
-      }
-      return {
-        ...this.mapOutboundForOms({
-          ...existing,
-          customerCode,
-          customerName: readableDisplayText(customer.customerName, customerCode),
-        }),
-        idempotent: true,
-      }
-    }
-
-    const warehouseCode = String(data.warehouseCode || 'WMS-JHB-01').trim()
-    const stockSource = data.stockSource === 'owned' ? 'owned' : 'catalog'
-    const destType =
-      data.destType ||
-      (data.platform === 'Takealot' ? 'fba' : data.fbaWarehouse ? 'fba' : 'local')
-    const shippingMethod = data.shippingMethod?.trim() || undefined
-    const preDeduct = data.preDeduct && Array.isArray(data.preDeduct.lines) && data.preDeduct.lines.length
-      ? {
-          destRegion: data.preDeduct.destRegion?.trim() || undefined,
-          priceTemplateId: data.preDeduct.priceTemplateId?.trim() || undefined,
-          priceTemplateName: data.preDeduct.priceTemplateName?.trim() || undefined,
-          preDeductTotal: Number(data.preDeduct.preDeductTotal) || 0,
-          totalVolumeM3: data.preDeduct.totalVolumeM3,
-          totalWeightKg: data.preDeduct.totalWeightKg,
-          lines: data.preDeduct.lines.map(l => ({
-            type: String(l.type || ''),
-            label: String(l.label || ''),
-            amount: Number(l.amount) || 0,
-            detail: l.detail ? String(l.detail) : undefined,
-          })),
-          deductedAt: data.preDeduct.deductedAt?.trim() || undefined,
-          templateSnapshot: data.preDeduct.templateSnapshot,
-        }
-      : null
-    const preDeductTotal = Math.max(0, Number(preDeduct?.preDeductTotal) || 0)
-    if (preDeductTotal > Number(customer.balance)) {
-      throw new BadRequestException(
-        `客户余额不足：需预扣 ¥${preDeductTotal.toFixed(2)}，当前余额 ¥${Number(customer.balance).toFixed(2)}`,
-      )
-    }
-    const remark = buildOutboundRemark({
-      customerCode,
-      stockSource,
-      userRemark: data.remark,
-      meta: {
-        destination: data.destination?.trim(),
-        shippingMethod,
-        source: data.source?.trim(),
-        orderNo: data.orderNo?.trim(),
-        destRegion: preDeduct?.destRegion,
-        parcelCount: data.parcelCount ? String(data.parcelCount) : undefined,
-      },
-      preDeduct,
-    })
-    const resolved: { productId: bigint; sku: string; holdingSku: string; qty: number; productName: string; needsRelabel: boolean }[] = []
-    for (const line of lines) {
-      const sku = String(line.sku || '').trim()
-      const qty = line.qty
-      if (!sku || !Number.isSafeInteger(qty) || qty <= 0 || qty > 2147483647) throw new BadRequestException('请核对商品编码，出库数量须为有效正整数')
-      const product = await this.prisma.product.findUnique({ where: { sku } })
-        ?? (stockSource === 'catalog' ? await this.prisma.product.findFirst({ where: { AND: [ERP_MASTER_PRODUCT_WHERE, {sku:{in:catalogSkuLookupKeys(sku)}}] } }) : null)
-      if (!product) throw new NotFoundException(`SKU ${sku} 不存在，请先完成入库建档`)
-      let holdingSku=sku
-      if(stockSource==='catalog') {
-        const holdings=await this.prisma.customerSkuInventory.findMany({where:{customerId:customer.id,sku:{in:catalogSkuLookupKeys(sku)},quantity:{gt:0}}})
-        if(holdings.length>1)throw new BadRequestException('商品有多份持有编码，请先核对后预约出库')
-        if(!holdings.length)throw new BadRequestException(`客户持有库存不足：${sku} 当前没有可预约持有，请先核对货盘申购`)
-        holdingSku=holdings[0].sku
-      }
-      const grouped=resolved.find(item=>item.productId===product.id)
-      if(grouped){grouped.qty+=qty;if(!Number.isSafeInteger(grouped.qty)||grouped.qty>2147483647)throw new BadRequestException('合并后的商品数量超出支持范围');grouped.needsRelabel ||= line.needsRelabel!==false;continue}
-      resolved.push({
-        productId: product.id,
-        sku: product.sku,
-        holdingSku,
-        qty,
-        productName: line.productName || product.productName,
-        needsRelabel: line.needsRelabel !== false,
-      })
-    }
-
-    if (stockSource === 'catalog') {
-      for (const line of resolved) {
-        const holding = await this.prisma.customerSkuInventory.findUnique({
-          where: { customerId_sku: { customerId: customer.id, sku: line.holdingSku } },
-        })
-        if (!holding || holding.quantity < line.qty) {
-          throw new BadRequestException(
-            `客户持有库存不足：${line.sku} 持有 ${holding?.quantity ?? 0}，需要 ${line.qty}（请先货盘申购）`,
-          )
-        }
-      }
-    }
-
-    const matchedAttachments = filterMatchedSkuLabelAttachments(resolved, normalizedAttachments)
-
-    const { created, fresh } = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM customer WHERE id = ${customer.id} FOR UPDATE`
-      const created = await this.create(
-        {
-          outboundNo,
-          warehouseCode,
-          customerId: Number(customer.id),
-          destType,
-          platform: data.platform,
-          fbaNo: data.fbaNo?.trim() || data.poNumber?.trim() || undefined,
-          fbaWarehouse: data.fbaWarehouse,
-          sellerStoreName: data.sellerStoreName?.trim() || undefined,
-          takealotSellerId: data.takealotSellerId?.trim() || undefined,
-          takealotBookingRef: data.takealotBookingRef?.trim() || undefined,
-          shipmentDueDate: data.shipmentDueDate,
-          appointmentDate: data.appointmentDate,
-          logisticsProduct: shippingMethod,
-          remark,
-          recipient: data.recipient,
-          needsRelabel: resolved.some((l) => l.needsRelabel !== false),
-          items: resolved.map((l) => ({
-            productId: Number(l.productId),
-            sku: l.sku,
-            productName: l.productName,
-            qty: l.qty,
-            needsRelabel: l.needsRelabel !== false,
-          })),
-          attachments: matchedAttachments,
-        },
-        undefined,
-        tx,
-      )
-
-      if (stockSource === 'catalog') {
-        for (const line of resolved) {
-          const holding = await tx.customerSkuInventory.findUnique({
-            where: { customerId_sku: { customerId: customer.id, sku: line.holdingSku } },
-          })
-          if (!holding || holding.quantity < line.qty) {
-            throw new BadRequestException(
-              `客户持有库存不足：${line.sku} 持有 ${holding?.quantity ?? 0}，需要 ${line.qty}`,
-            )
-          }
-          const consumed = await tx.customerSkuInventory.updateMany({
-            where: { id: holding.id, quantity: { gte: line.qty } },
-            data: { quantity: { decrement: line.qty } },
-          })
-          if (consumed.count !== 1) throw new BadRequestException('客户持有库存已变化，本次预约已回滚，请刷新后重试')
-        }
-      }
-      if (preDeductTotal > 0) {
-        const debited = await tx.customer.updateMany({
-          where: {
-            id: customer.id,
-            status: 1,
-            balance: { gte: preDeductTotal },
-          },
-          data: { balance: { decrement: preDeductTotal } },
-        })
-        if (debited.count !== 1) {
-          throw new BadRequestException(
-            `客户余额不足：需预扣 ¥${preDeductTotal.toFixed(2)}，当前余额 ¥${Number(customer.balance).toFixed(2)}`,
-          )
-        }
-      }
-      if (preDeduct?.lines?.length) {
-        await this.billing.recordOutboundCharges({
-          customerId: Number(customer.id),
-          outboundNo,
-          warehouseCode,
-          source: 'erp',
-          lines: preDeduct.lines,
-        }, tx)
-      }
-
-      const fresh = await tx.outboundOrder.findUnique({
-        where: { outboundNo },
-        include: { items: true, attachments: { orderBy: { id: 'asc' } } },
-      })
-      return { created, fresh }
-    }, { timeout: 20000 })
-
-    return {
-      ...this.mapOutboundForOms({
-        ...fresh!,
-        customerCode,
-        customerName: readableDisplayText(customer.customerName, customerCode),
-      }),
-      idempotent: false,
-      erpId: created?.id ?? Number(fresh!.id),
-    }
+  listByOmsCustomer(customerCode: string) {
+    return this.omsHelper.listByOmsCustomer(customerCode)
   }
 
-  async listByOmsCustomer(customerCode: string) {
-    const code = customerCode.trim()
-    if (!code) throw new BadRequestException('缺少客户编码')
-    const customer = await this.prisma.customer.findUnique({ where: { customerCode: code } })
-    if (!customer) throw new NotFoundException(`客户代码 ${code} 不存在`)
-    const rows = await this.prisma.outboundOrder.findMany({
-      where: { customerId: customer.id },
-      include: { items: true, attachments: { orderBy: { id: 'asc' } } },
-      orderBy: { id: 'desc' },
-      take: 200,
-    })
-    return {
-      items: rows.map((r) =>
-        this.mapOutboundForOms({
-          ...r,
-          customerCode: code,
-          customerName: readableDisplayText(customer.customerName, code),
-        }),
-      ),
-      total: rows.length,
-    }
+  listSkuOutboundsForOms(customerCode: string, sku: string) {
+    return this.omsHelper.listSkuOutboundsForOms(customerCode, sku)
   }
 
-  /** OMS：按 SKU 查客户出库单（含明细数量与状态） */
-  async listSkuOutboundsForOms(customerCode: string, sku: string) {
-    const limit = 100
-    const code = customerCode.trim()
-    const skuCode = sku.trim()
-    if (!code) throw new BadRequestException('缺少客户编码')
-    if (!skuCode) throw new BadRequestException('缺少 SKU')
-    const customer = await this.prisma.customer.findUnique({ where: { customerCode: code } })
-    if (!customer) throw new NotFoundException(`客户代码 ${code} 不存在`)
-
-    const rows = await this.prisma.outboundOrder.findMany({
-      where: {
-        customerId: customer.id,
-        items: { some: { sku: skuCode } },
-      },
-      include: { items: true, attachments: { orderBy: { id: 'asc' } } },
-      orderBy: { id: 'desc' },
-      take: limit + 1,
-    })
-
-    return {
-      items: rows.slice(0, limit).map((o) => {
-        const qty = o.items.reduce(
-          (sum, item) => item.sku === skuCode ? sum + (item.pickedQty || item.qty) : sum,
-          0,
-        )
-        const omsStatus = toOmsOutboundStatus(o.status)
-        return {
-          outboundNo: o.outboundNo,
-          outboundId: Number(o.id),
-          sku: skuCode,
-          qty,
-          status: o.status,
-          omsStatus,
-          statusLabel: OUTBOUND_STATUS_LABELS[o.status] || omsStatus,
-          refNo: o.fbaNo || null,
-          fbaNo: o.fbaNo,
-          fbaWarehouse: o.fbaWarehouse,
-          warehouseCode: o.warehouseCode,
-          destination: o.fbaWarehouse || o.destType?.toUpperCase() || '',
-          platform: o.platform,
-          trackingNo: o.trackingNo,
-          appointmentDate: formatWorkDate(o.appointmentDate),
-          attachments: this.mapAttachments(
-            o.attachments.filter((attachment) => attachment.sku === skuCode),
-          ),
-          createdAt: o.createdAt,
-          shippedAt: o.shippedAt,
-          deliveredAt: o.deliveredAt,
-        }
-      }),
-      total: Math.min(rows.length, limit),
-      ...(rows.length > limit ? { hasMore: true } : {}),
-    }
+  getByOutboundNoForOms(outboundNo: string) {
+    return this.omsHelper.getByOutboundNoForOms(outboundNo)
   }
 
-  async getByOutboundNoForOms(outboundNo: string) {
-    const no = outboundNo.trim()
-    const row = await this.prisma.outboundOrder.findUnique({
-      where: { outboundNo: no },
-      include: { items: true, attachments: { orderBy: { id: 'asc' } } },
-    })
-    if (!row) throw new NotFoundException(`出库单 ${no} 不存在`)
-    let customerCode: string | null = null
-    let customerName: string | null = null
-    if (row.customerId) {
-      const c = await this.prisma.customer.findUnique({ where: { id: row.customerId } })
-      customerCode = c?.customerCode ?? null
-      customerName = readableDisplayText(c?.customerName, c?.customerCode) || null
-    }
-    return this.mapOutboundForOms({ ...row, customerCode, customerName })
+  downloadPodForOms(outboundNo: string, customerCode: string) {
+    return this.omsHelper.downloadPodForOms(outboundNo, customerCode)
   }
 
-  /** OMS：下载 POD 签收单 */
-  async downloadPodForOms(outboundNo: string, customerCode: string) {
-    const no = String(outboundNo || '').trim()
-    const code = String(customerCode || '').trim()
-    if (!code) throw new BadRequestException('缺少客户代码')
-    const order = await this.prisma.outboundOrder.findUnique({
-      where: { outboundNo: no },
-      include: {
-        attachments: { where: { fileType: 'pod' }, orderBy: { id: 'desc' }, take: 1 },
-      },
-    })
-    if (!order) throw new NotFoundException(`出库单 ${no} 不存在`)
-    const customer = await this.prisma.customer.findUnique({
-      where: { customerCode: code },
-    })
-    if (!customer || order.customerId !== customer.id) {
-      throw new BadRequestException('客户编码与出库单不匹配')
-    }
-    const att = order.attachments[0]
-    if (!att) throw new NotFoundException('该出库单暂无 POD 签收单')
-    if (!att.filePath || !this.files.exists(att.filePath)) {
-      throw new NotFoundException('POD 签收单文件不存在，可能未同步到本机或已被清理')
-    }
-    return { fileName: att.fileName, content: this.files.read(att.filePath) }
+  listLogisticsByOmsCustomer(customerCode: string) {
+    return this.omsHelper.listLogisticsByOmsCustomer(customerCode)
   }
 
-  private async resolvePodStatus(order: {
-    id: bigint
-    status: string
-    podCode: string | null
-  }): Promise<'uploaded' | 'pending' | 'not_required'> {
-    if (order.status === 'shipped' || order.status === 'exception') return 'pending'
-    if (order.status === 'delivered') {
-      const podAtt = await this.prisma.outboundAttachment.findFirst({
-        where: { outboundId: order.id, fileType: 'pod' },
-      })
-      return podAtt ? 'uploaded' : 'pending'
-    }
-    return 'not_required'
-  }
-
-  private async pushOutboundFeesToOms(
+  private pushOutboundFeesToOms(
     outboundNo: string,
-    charges: Array<{
-      chargeNo: string
-      id?: number
-      chargeType: string
-      amount: number
-      description: string
-      bizRef?: string | null
-    }>,
+    charges: Parameters<OutboundOmsHelper['pushOutboundFeesToOms']>[1],
   ) {
-    try {
-      const mapped = await this.getByOutboundNoForOms(outboundNo)
-      if (!mapped.customerCode) return true
-      const row = await this.prisma.outboundOrder.findUnique({ where: { outboundNo } })
-      const customer = row?.customerId
-        ? await this.prisma.customer.findUnique({ where: { id: row.customerId } })
-        : null
-      return await notifyOms('outbound.fees', mapped.customerCode, {
-        outboundNo,
-        preDeduct: mapped.preDeduct,
-        actualFees: mapped.actualFees,
-        measure: mapped.measure,
-        charges,
-        balance: customer ? Number(customer.balance) : null,
-        status: mapped.omsStatus,
-      })
-    } catch (err) {
-      console.warn('[outbound] push fees to OMS skipped:', err)
-      return false
-    }
+    return this.omsHelper.pushOutboundFeesToOms(outboundNo, charges)
   }
 
-  private async pushOutboundRefundToOms(outboundNo: string, preDeductTotal: number) {
-    try {
-      const mapped = await this.getByOutboundNoForOms(outboundNo)
-      if (!mapped.customerCode) return
-      const row = await this.prisma.outboundOrder.findUnique({ where: { outboundNo } })
-      const customer = row?.customerId
-        ? await this.prisma.customer.findUnique({ where: { id: row.customerId } })
-        : null
-      void notifyOms('outbound.refund', mapped.customerCode, {
-        outboundNo,
-        preDeductTotal,
-        balance: customer ? Number(customer.balance) : null,
-        reason: 'cancelled',
-      })
-    } catch (err) {
-      console.warn('[outbound] push refund to OMS skipped:', err)
-    }
+  private pushOutboundRefundToOms(outboundNo: string, preDeductTotal: number) {
+    return this.omsHelper.pushOutboundRefundToOms(outboundNo, preDeductTotal)
   }
 
-  private async pushOutboundStatusToOms(outboundNo: string, strict = false) {
-    try {
-      const mapped = await this.getByOutboundNoForOms(outboundNo)
-      if (!mapped.customerCode) return true
-      const notifications: Promise<boolean>[] = []
-      notifications.push(notifyOms(
-        'outbound.status',
-        mapped.customerCode,
-        mapped as unknown as Record<string, unknown>,
-      ))
-      if (isPostShipStatus(mapped.status) || mapped.status === 'exception') {
-        const row = await this.prisma.outboundOrder.findUnique({
-          where: { outboundNo },
-          include: { attachments: { where: { fileType: 'pod' }, orderBy: { id: 'desc' }, take: 1 } },
-        })
-        const podAtt = row?.attachments[0]
-        const podStatus = row ? await this.resolvePodStatus(row) : 'pending'
-        notifications.push(notifyOms('logistics.update', mapped.customerCode, {
-          id: `lg-erp-${mapped.id}`,
-          refNo: mapped.outboundNo,
-          outboundNo: mapped.outboundNo,
-          carrier: mapped.carrier || mapped.logisticsProduct || '—',
-          trackingNo: mapped.trackingNo || '—',
-          status: toOmsLogisticsStatus(mapped.status),
-          destination: mapped.platform || '—',
-          updatedAt: new Date().toISOString(),
-          podStatus,
-          podCode: mapped.podCode,
-          podFileName: podAtt?.fileName ?? null,
-          podUploadedAt: podAtt?.createdAt.toISOString() ?? null,
-          shippedAt: mapped.shippedAt,
-          deliveredAt: mapped.deliveredAt,
-        }))
-      }
-      if (mapped.status === 'shipped' || mapped.status === 'cancelled') {
-        let inventoryItems: Array<Record<string, unknown>> = mapped.items
-        if (mapped.stockSource === 'owned') {
-          const rows = await this.prisma.inventory.findMany({
-            where: {
-              warehouseCode: mapped.warehouseCode,
-              productId: { in: mapped.items.map(item => BigInt(item.productId)) },
-            },
-            select: { productId: true, availableQty: true, lockedQty: true },
-          })
-          const byProduct = new Map(rows.map(row => [row.productId.toString(), row]))
-          inventoryItems = mapped.items.flatMap(item => {
-            const inventory = byProduct.get(String(item.productId))
-            return inventory ? [{ ...item, availableQty: inventory.availableQty, lockedQty: inventory.lockedQty }] : []
-          })
-        }
-        notifications.push(notifyOms('inventory.changed', mapped.customerCode, {
-          reason: 'outbound_' + mapped.status,
-          outboundNo: mapped.outboundNo,
-          stockSource: mapped.stockSource,
-          warehouseCode: mapped.warehouseCode,
-          items: inventoryItems,
-        }))
-      }
-      const completed = Promise.all(notifications).then(results => results.every(Boolean))
-      if (strict) return await completed
-      void completed
-      return true
-    } catch (err) {
-      console.warn('[outbound] push OMS skipped:', err)
-      return false
-    }
-  }
-
-  /** OMS：客户维度物流轨迹（已发运/已送达） */
-  async listLogisticsByOmsCustomer(customerCode: string) {
-    const code = customerCode.trim()
-    const customer = await this.prisma.customer.findUnique({ where: { customerCode: code } })
-    if (!customer) throw new NotFoundException(`客户代码 ${code} 不存在`)
-    const rows = await this.prisma.outboundOrder.findMany({
-      where: {
-        customerId: customer.id,
-        status: { in: ['shipped', 'delivered', 'partial_delivered', 'delivery_failed', 'exception'] },
-      },
-      include: { attachments: { where: { fileType: 'pod' }, take: 1 } },
-      orderBy: { updatedAt: 'desc' },
-      take: 200,
-    })
-    return {
-      items: await Promise.all(rows.map(async (r) => {
-        const podAtt = r.attachments[0]
-        return {
-        id: `lg-erp-${Number(r.id)}`,
-        refNo: r.fbaNo || r.outboundNo,
-        outboundNo: r.outboundNo,
-        carrier: r.carrier || r.logisticsProduct || '—',
-        trackingNo: r.trackingNo || '—',
-        status: toOmsLogisticsStatus(r.status),
-        destination: r.fbaWarehouse || r.platform || r.destType || '—',
-        updatedAt: (r.deliveredAt || r.shippedAt || r.updatedAt).toISOString(),
-        podStatus: await this.resolvePodStatus(r),
-        podCode: r.podCode,
-        podFileName: podAtt?.fileName ?? null,
-        podUploadedAt: podAtt?.createdAt.toISOString() ?? null,
-        shippedAt: r.shippedAt,
-        deliveredAt: r.deliveredAt,
-        exceptionReason: r.problemRemark,
-      }})),
-      total: rows.length,
-    }
+  private pushOutboundStatusToOms(outboundNo: string, strict = false) {
+    return this.omsHelper.pushOutboundStatusToOms(outboundNo, strict)
   }
 }
