@@ -201,7 +201,7 @@ class OutboundViewModel : ViewModel() {
             try {
                 if (warehouse.isBlank()) throw ErpException("请返回首页选择作业仓后重试")
                 val statuses = when (requestedMode) {
-                    "pick" -> listOf("picking")
+                    "pick" -> listOf("pending_pick", "picking")
                     "review" -> listOf("picked", "reviewing")
                     else -> listOf("packed")
                 }
@@ -210,7 +210,7 @@ class OutboundViewModel : ViewModel() {
                     if (!isCurrent()) return@launch
                     pages += api.outboundList(
                         status = status,
-                        pickerId = if (requestedMode == "pick") userId else null,
+                        pickerId = null,
                         warehouseCode = warehouse,
                         pageSize = 50,
                         page = requestedPage,
@@ -339,7 +339,6 @@ class OutboundViewModel : ViewModel() {
         val page = api.outboundList(keyword = code, warehouseCode = session.warehouseCode.ifBlank { null }, pageSize = 20)
         val match = page.items.orEmpty().firstOrNull { it.no.equals(code, true) }
             ?: throw ErpException("未找到出库单 $code")
-        if (mode == "pick") assertPickerAssigned(match)
         loadOrder(match.id)
     }
 
@@ -376,8 +375,7 @@ class OutboundViewModel : ViewModel() {
         val nextLines: List<LocalPickLine>
         var shortageNotice: String? = null
         if (mode == "pick") {
-            assertPickerAssigned(detail)
-            if (detail.statusKey != "picking") throw ErpException("当前状态「${outboundStatusLabel(detail.statusKey)}」不可拣货")
+            if (detail.statusKey !in setOf("pending_pick", "picking")) throw ErpException("当前状态「${outboundStatusLabel(detail.statusKey)}」不可拣货")
             nextOrder = detail
             val suggestions = api.pickSuggestions(detail.id).itemList
             val shortages = suggestions.filter { it.uncovered > 0 }
@@ -421,16 +419,6 @@ class OutboundViewModel : ViewModel() {
         scannedPickLocation = null
         PdaApp.instance.workJournal.activate(PdaResumeWork("outbound", mode, nextOrder.id, nextOrder.no))
         shortageNotice?.let { feedback = Feedback(false, it) }
-    }
-
-    private fun assertPickerAssigned(order: OutboundOrder) {
-        if (order.statusKey == "pending_pick" || order.pickerId == null) {
-            throw ErpException("请先在电脑端分配拣货员，未分配不能扫")
-        }
-        if (order.pickerId != session.userId) {
-            val who = order.pickerWorkstation.orEmpty().ifBlank { order.pickerName.orEmpty() }.ifBlank { "其他工位" }
-            throw ErpException("该单已分配给 $who，不能扫")
-        }
     }
 
     private fun nextPickQty(current: Int, target: Int): Int {
@@ -513,7 +501,7 @@ class OutboundViewModel : ViewModel() {
         val key = reductionTaskKey ?: return
         val line = lines.find { it.taskKey == key } ?: return
         if (busy || pendingScanCount > 0 || quantity !in 1..line.scannedQty || reason.trim().length < 2) return
-        if ((mode == "pick" && current.statusKey != "picking") || (mode == "review" && current.statusKey != "reviewing")) {
+        if ((mode == "pick" && current.statusKey !in setOf("pending_pick", "picking")) || (mode == "review" && current.statusKey != "reviewing")) {
             feedback = Feedback(false, "已提交的作业请交主管处理"); return
         }
         val journal = PdaApp.instance.workJournal
@@ -773,7 +761,7 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
                     FeedbackBar(Feedback(false, listError))
                     TextButton(onClick = { vm.retryList() }) { Text("重试加载待作业单据") }
                 } else if (vm.list.isEmpty()) Text(
-                    if (vm.listHasMore) "本页暂无可作业单据，请加载更多或扫描出库单号" else if (vm.mode == "pick") "没有分配给你的拣货任务，请先在电脑端分配拣货员" else "暂无任务，可直接扫描出库单号",
+                    if (vm.listHasMore) "本页暂无可作业单据，请加载更多或扫描出库单号" else "暂无待作业任务，可直接扫描出库单号",
                     color = PdaMuted,
                     fontSize = 13.sp,
                 )

@@ -199,10 +199,7 @@ export function outboundPickBlockedReason(order: {
   status: string
   pickerId?: bigint | number | null
 }): string | null {
-  if (order.status === 'pending_pick' || !order.pickerId) {
-    return '请先分配拣货员后再完成拣货'
-  }
-  if (order.status !== 'picking') return '当前状态不可拣货'
+  if (!['pending_pick', 'picking'].includes(order.status)) return '当前状态不可拣货'
   return null
 }
 
@@ -211,7 +208,7 @@ export function pdaPickerMismatchReason(
   operatorId?: number,
 ): string | null {
   const assigned = Number(pickerId || 0)
-  if (!assigned) return '请先分配拣货员后再完成拣货'
+  if (!assigned) return null
   if (!operatorId || assigned !== Number(operatorId)) {
     return '该出库单已分配给其他拣货员，不能扫描'
   }

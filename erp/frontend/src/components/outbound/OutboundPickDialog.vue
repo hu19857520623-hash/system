@@ -66,8 +66,8 @@ watch(
 )
 
 async function loadPickLines(row: NonNullable<typeof props.order>, version: number) {
-  if (row.status !== 'picking' || !row.pickerId) {
-    ElMessage.warning('请先分配拣货员后再完成拣货')
+  if (!['pending_pick', 'picking'].includes(String(row.status || ''))) {
+    ElMessage.warning('当前状态不可拣货')
     emit('update:modelValue', false)
     return
   }

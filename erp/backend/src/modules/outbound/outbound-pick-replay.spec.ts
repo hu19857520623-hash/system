@@ -92,4 +92,10 @@ describe('pick original receipt binding and serialized replay',()=>{
     await expect(f.service.pick(61,{...f.payload,items:[]},59)).rejects.toThrow('不能更改')
     expect(f.mutation.deductLocationQtyFifo).not.toHaveBeenCalled()
   })
+  it('allows direct picking from pending_pick without prior picker assignment and records operator as pickerId',async()=>{
+    const f=fixture();f.order.status='pending_pick';f.order.pickerId=null
+    await expect(f.service.pick(61,f.payload,77)).resolves.toMatchObject({status:'picked'})
+    expect(f.order.pickerId).toBe(77n)
+    expect(f.mutation.deductLocationQtyFifo).toHaveBeenCalledTimes(1)
+  })
 })

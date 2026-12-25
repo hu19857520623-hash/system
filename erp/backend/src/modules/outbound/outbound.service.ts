@@ -828,7 +828,7 @@ export class OutboundService {
         await tx.$queryRaw`SELECT id FROM outbound_order WHERE id = ${BigInt(id)} FOR UPDATE`
         if (await this.readPickReplay(tx, order, payload, operatorId!, requestFingerprint)) return true
         const current = await tx.outboundOrder.findUnique({ where: { id: order.id } })
-        if (!current || current.status !== 'picking' || current.pickerId !== order.pickerId) throw new ConflictException('拣货状态或分配人员已变化，请核对原操作，勿重复扣减库位库存')
+        if (!current || !['pending_pick', 'picking'].includes(current.status) || current.pickerId !== order.pickerId) throw new ConflictException('拣货状态或分配人员已变化，请核对原操作，勿重复扣减库位库存')
       }
       for (const line of resolvedLines) {
         for (const allocation of line.allocations) {
@@ -874,12 +874,12 @@ export class OutboundService {
         })
       }
       const transitioned = await tx.outboundOrder.updateMany({
-        where: { id: BigInt(id), status: 'picking' },
+        where: { id: BigInt(id), status: { in: ['pending_pick', 'picking'] } },
         data: {
           status: order.needsRelabel && !order.relabelConfirmedAt ? 'pending_relabel' : 'picked',
           pickedAt: new Date(),
           pickSource,
-          pickerId: order.pickerId,
+          pickerId: order.pickerId ?? (operatorId ? BigInt(operatorId) : null),
           pickingStartedAt: order.pickingStartedAt || new Date(),
         },
       })

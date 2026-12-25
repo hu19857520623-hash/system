@@ -42,12 +42,13 @@ describe('outbound display policy', () => {
     expect(pickScanNextQty(4, 4, 'piece')).toBe(4)
   })
 
-  it('blocks unassigned and other-picker PDA scans', () => {
-    expect(outboundPickBlockedReason({ status: 'pending_pick', pickerId: null })).toBe('请先分配拣货员后再完成拣货')
+  it('allows unassigned pending_pick orders and blocks other-picker PDA scans when already assigned', () => {
+    expect(outboundPickBlockedReason({ status: 'pending_pick', pickerId: null })).toBeNull()
     expect(outboundPickBlockedReason({ status: 'picking', pickerId: 8 })).toBeNull()
+    expect(outboundPickBlockedReason({ status: 'packed', pickerId: 8 })).toBe('当前状态不可拣货')
+    expect(pdaPickerMismatchReason(null, 8)).toBeNull()
     expect(pdaPickerMismatchReason(8, 8)).toBeNull()
     expect(pdaPickerMismatchReason(8, 99)).toBe('该出库单已分配给其他拣货员，不能扫描')
-    expect(pdaPickerMismatchReason(null, 8)).toBe('请先分配拣货员后再完成拣货')
   })
 
   it('allows post-ship delivery outcomes', () => {
