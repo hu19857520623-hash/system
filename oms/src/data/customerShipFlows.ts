@@ -26,7 +26,7 @@ export const MANUAL_PLATFORMS = ['Makro', 'Temu'] as const
 export const ECOMMERCE_SHIP_FLOW: ShipFlowStep[] = [
   { id: 'open', order: 1, title: 'OMS 开户', desc: '联系工作人员开通 OMS 账号，管理员分配模块权限', module: '账号管理' },
   { id: 'recharge', order: 2, title: '充值余额', desc: '账户充值后用于仓储、操作与物流费用扣款', route: '/billing/recharge', module: '平台与费用中心' },
-  { id: 'product', order: 3, title: '创建商品信息', desc: '维护 SKU、申报信息、规格与绑码', route: '/products/new', module: '商品与编码中心' },
+  { id: 'product', order: 3, title: '创建商品信息', desc: '维护 SKU、申报信息与规格尺寸', route: '/products/new', module: '商品管理' },
   { id: 'inbound-create', order: 4, title: '预约入库', desc: '填写入库预报单：目的仓、预计到货与货品明细', route: '/inbound', module: '仓储履约预约中心' },
   { id: 'inbound-labels', order: 5, title: '打印入库清单、箱唛与 SKU 标签', desc: '提交后在入库记录下载入库清单（在途即可），并打印箱唛与 SKU 标签贴于外箱后发往海外仓', route: '/inbound/records', module: '仓储履约预约中心' },
   { id: 'inbound-receive', order: 6, title: '海外仓入库验收', desc: '在入库记录中跟踪在途、收货与上架进度', route: '/inbound/records', module: '仓储履约预约中心' },

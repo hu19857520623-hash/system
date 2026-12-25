@@ -12,7 +12,6 @@ import {
   stripOmsSystemTags,
 } from '../../common/oms-sync-meta.util'
 import { PermissionsService } from '../../common/permissions/permissions.service'
-import { loadPlatformBarcodesByInternalSku, productScanFields } from '../../common/platform-barcode-lookup.util'
 import { FileStoreService } from '../../common/file-store.service'
 import { PrismaService } from '../../common/prisma/prisma.service'
 import { erpFbaCodesForOmsWarehouse, outboundDestinationLabel } from './oms-warehouse.util'
@@ -34,6 +33,7 @@ import {
   summarizeSkus,
 } from './outbound.policy'
 import {
+  REVIEW_STATUSES,
   fmtOutboundTime,
   outboundWorkStatus,
   outboundWorkStatusFilter,
@@ -143,15 +143,6 @@ export class OutboundQueryHelper {
       ? await db.product.findMany({ where: { id: { in: productIds } } })
       : []
     const productMap = new Map(products.map((p) => [Number(p.id), p]))
-    const platformBySku = await loadPlatformBarcodesByInternalSku(
-      db,
-      rows.flatMap((r) =>
-        (r.items || []).flatMap((i: any) => {
-          const product = productMap.get(Number(i.productId))
-          return [i.sku, product?.sku, product?.customerSku]
-        }),
-      ).filter(Boolean),
-    )
     return rows.map((r) => ({
       id: Number(r.id),
       outboundNo: r.outboundNo,
@@ -219,14 +210,13 @@ export class OutboundQueryHelper {
       createdAt: fmtOutboundTime(r.createdAt),
       items: (r.items || []).map((i: any) => {
         const product = productMap.get(Number(i.productId))
-        const scan = productScanFields(i.sku, product, platformBySku)
         return {
           id: Number(i.id),
           productId: Number(i.productId),
           sku: i.sku,
-          barcode: scan.barcode,
-          platformBarcode: scan.platformBarcode,
-          platformBarcodes: scan.platformBarcodes,
+          barcode: String(product?.barcode || '').trim(),
+          platformBarcode: '',
+          platformBarcodes: [],
           productName: i.productName || '',
           qty: i.qty,
           needsRelabel: i.needsRelabel !== false,
@@ -443,25 +433,17 @@ export class OutboundQueryHelper {
       ? await this.prisma.product.findMany({ where: { id: { in: productIds } } })
       : []
     const productMap = new Map(products.map((p) => [Number(p.id), p]))
-    const platformBySku = await loadPlatformBarcodesByInternalSku(
-      this.prisma,
-      order.items.flatMap((item) => {
-        const product = productMap.get(Number(item.productId))
-        return [item.sku, product?.sku, product?.customerSku]
-      }).filter(Boolean) as string[],
-    )
     const items = await Promise.all(
       order.items.map(async (item) => {
         const pickQty = item.pickedQty && item.pickedQty > 0 ? item.pickedQty : item.qty
         const plan = await this.suggestPickLocations(order.warehouseCode, item.sku, pickQty)
         const product = productMap.get(Number(item.productId))
-        const scan = productScanFields(item.sku, product, platformBySku)
         return {
           id: Number(item.id),
           sku: item.sku,
-          barcode: scan.barcode,
-          platformBarcode: scan.platformBarcode,
-          platformBarcodes: scan.platformBarcodes,
+          barcode: String(product?.barcode || '').trim(),
+          platformBarcode: '',
+          platformBarcodes: [],
           productName: item.productName || '',
           qty: item.qty,
           pickedQty: pickQty,
@@ -474,6 +456,217 @@ export class OutboundQueryHelper {
     return {
       outboundNo: order.outboundNo,
       warehouseCode: order.warehouseCode,
+      items,
+    }
+  }
+
+  /** 复核换标扫描工作台：待复核队列（包含待换标、待复核及复核中尚未确认完成的出库单） */
+  async reviewQueue(q?: { warehouseCode?: string; keyword?: string; includeReviewed?: boolean }) {
+    const where: Prisma.OutboundOrderWhereInput = {
+      status: { in: ['pending_relabel', 'picked', 'reviewing'] },
+      ...(q?.includeReviewed ? {} : { reviewedAt: null }),
+    }
+    if (q?.warehouseCode && q.warehouseCode !== 'all') {
+      where.warehouseCode = q.warehouseCode
+    }
+    const kw = String(q?.keyword || '').trim()
+    if (kw) {
+      where.OR = [
+        { outboundNo: { contains: kw } },
+        { fbaNo: { contains: kw } },
+        { trackingNo: { contains: kw } },
+        { takealotBookingRef: { contains: kw } },
+        { items: { some: { sku: { contains: kw } } } },
+      ]
+    }
+    const rawRows = await this.prisma.outboundOrder.findMany({
+      where,
+      include: {
+        items: { orderBy: { id: 'asc' } },
+        attachments: { where: { fileType: 'skuLabel' }, orderBy: { id: 'asc' } },
+      },
+      orderBy: [{ pickedAt: 'asc' }, { id: 'asc' }],
+      take: 100,
+    })
+    const rows = rawRows.filter(
+      row =>
+        REVIEW_STATUSES.includes(row.status)
+        || Boolean(row.pickedAt)
+        || (row.items.length > 0 && row.items.every(item => (item.pickedQty ?? 0) >= item.qty)),
+    )
+    const customerIds = [...new Set(rows.map(r => r.customerId).filter(Boolean))] as bigint[]
+    const customers = customerIds.length
+      ? await this.prisma.customer.findMany({
+          where: { id: { in: customerIds } },
+          select: { id: true, customerCode: true, customerName: true },
+        })
+      : []
+    const customerMap = new Map(customers.map(c => [Number(c.id), c]))
+
+    return {
+      items: rows.map(row => {
+        const cust = row.customerId ? customerMap.get(Number(row.customerId)) : null
+        const workStatus = outboundWorkStatus(row)
+        const totalQty = row.items.reduce((sum, item) => sum + item.qty, 0)
+        const relabelItems = row.items.filter(item => row.needsRelabel && item.needsRelabel !== false)
+        const relabelQty = relabelItems.reduce((sum, item) => sum + item.qty, 0)
+        const unitLabelCount = row.attachments.filter(
+          att => att.labelRole !== 'sourceDocument' && att.unitIndex != null,
+        ).length
+        return {
+          id: Number(row.id),
+          outboundNo: row.outboundNo,
+          warehouseCode: row.warehouseCode,
+          customerCode: cust?.customerCode || '',
+          customerName: readableDisplayText(cust?.customerName, cust?.customerCode || '') || '—',
+          platform: row.platform || '',
+          fbaWarehouse: row.fbaWarehouse || '',
+          takealotBookingRef: row.takealotBookingRef || '',
+          status: row.status,
+          workStatus,
+          statusLabel: row.reviewedAt
+            ? '已复核换标·待打包'
+            : OUTBOUND_STATUS_LABELS[workStatus] || workStatus,
+          needsRelabel: row.needsRelabel,
+          relabelConfirmedAt: fmtOutboundTime(row.relabelConfirmedAt),
+          reviewedAt: fmtOutboundTime(row.reviewedAt),
+          relabelPrintCount: row.relabelPrintCount || 0,
+          skuCount: row.items.length,
+          relabelSkuCount: relabelItems.length,
+          relabelQty,
+          unitLabelCount,
+          totalQty,
+          skuSummary: summarizeSkus(row.items),
+          pickedAt: fmtOutboundTime(row.pickedAt),
+          createdAt: fmtOutboundTime(row.createdAt),
+        }
+      }),
+    }
+  }
+
+  /** 复核换标扫描工作台：按单号/跟踪号/预约号快速定位并加载复核换标详情 */
+  async scanLookupForReview(code: string) {
+    const normalized = String(code || '').trim()
+    if (!normalized) throw new BadRequestException('请扫描或输入出库单号')
+    const order = await this.prisma.outboundOrder.findFirst({
+      where: {
+        OR: [
+          { outboundNo: normalized },
+          { trackingNo: normalized },
+          { fbaNo: normalized },
+          { takealotBookingRef: normalized },
+        ],
+      },
+      orderBy: { id: 'desc' },
+      select: { id: true, outboundNo: true, status: true },
+    })
+    if (!order) throw new NotFoundException(`未找到出库单：${normalized}`)
+    return this.getReviewStation(Number(order.id))
+  }
+
+  /** 复核换标扫描工作台：加载单据明细、唯一识别码、商品缩略图及按 unitIndex 排好的客户标签索引 */
+  async getReviewStation(id: number) {
+    const order = await this.prisma.outboundOrder.findUnique({
+      where: { id: BigInt(id) },
+      include: {
+        items: { orderBy: { id: 'asc' } },
+        attachments: { where: { fileType: 'skuLabel' }, orderBy: { id: 'asc' } },
+      },
+    })
+    if (!order) throw new NotFoundException('出库单不存在')
+    const workStatus = outboundWorkStatus(order)
+    const eligible = ['pending_relabel', 'picked', 'reviewing'].includes(workStatus)
+    if (!eligible) {
+      throw new BadRequestException(
+        `出库单 ${order.outboundNo} 当前为「${OUTBOUND_STATUS_LABELS[workStatus] || workStatus}」，不可进入复核换标`,
+      )
+    }
+    const picked = REVIEW_STATUSES.includes(order.status)
+      || Boolean(order.pickedAt)
+      || (order.items.length > 0 && order.items.every(line => (line.pickedQty ?? 0) >= line.qty))
+    if (!picked) {
+      throw new BadRequestException(
+        `出库单 ${order.outboundNo} 尚未完成拣货，请先完成拣货再进入复核换标`,
+      )
+    }
+
+    const customer = order.customerId
+      ? await this.prisma.customer.findUnique({
+          where: { id: order.customerId },
+          select: { id: true, customerCode: true, customerName: true },
+        })
+      : null
+    const productIds = [...new Set(order.items.map(item => item.productId))]
+    const products = productIds.length
+      ? await this.prisma.product.findMany({ where: { id: { in: productIds } } })
+      : []
+    const productMap = new Map(products.map(p => [Number(p.id), p]))
+
+    const unitIndicesBySku = new Map<string, number[]>()
+    const orderLabelBarcodesBySku = new Map<string, string[]>()
+    for (const att of order.attachments) {
+      if (att.labelRole === 'sourceDocument' || !att.sku) continue
+      if (att.unitIndex != null) {
+        const list = unitIndicesBySku.get(att.sku) || []
+        list.push(att.unitIndex)
+        unitIndicesBySku.set(att.sku, list)
+      }
+      const labelBarcode = String(att.platformBarcode || '').trim()
+      if (labelBarcode) {
+        const barcodes = orderLabelBarcodesBySku.get(att.sku) || []
+        if (!barcodes.includes(labelBarcode)) barcodes.push(labelBarcode)
+        orderLabelBarcodesBySku.set(att.sku, barcodes)
+      }
+    }
+    for (const list of unitIndicesBySku.values()) {
+      list.sort((a, b) => a - b)
+    }
+
+    const items = order.items.map(item => {
+      const product = productMap.get(Number(item.productId))
+      const needsRelabel = Boolean(order.needsRelabel && item.needsRelabel !== false)
+      const unitIndices = unitIndicesBySku.get(item.sku) || []
+      return {
+        id: Number(item.id),
+        productId: Number(item.productId),
+        sku: item.sku,
+        customerSku: product?.customerSku || null,
+        barcode: product?.barcode || null,
+        platformBarcode: null,
+        platformBarcodes: orderLabelBarcodesBySku.get(item.sku) || [],
+        productName: item.productName || product?.productName || '',
+        spec: product?.spec || '',
+        imageUrl: product?.imageUrl || null,
+        qty: item.qty,
+        pickedQty: item.pickedQty || item.qty,
+        needsRelabel,
+        unitIndices,
+        labelCount: unitIndices.length,
+        oldBarcode: item.oldBarcode || null,
+        relabelScannedAt: fmtOutboundTime(item.relabelScannedAt),
+      }
+    })
+
+    return {
+      id: Number(order.id),
+      outboundNo: order.outboundNo,
+      warehouseCode: order.warehouseCode,
+      customerCode: customer?.customerCode || '',
+      customerName: readableDisplayText(customer?.customerName, customer?.customerCode || '') || '—',
+      platform: order.platform || '',
+      fbaWarehouse: order.fbaWarehouse || '',
+      takealotBookingRef: order.takealotBookingRef || '',
+      status: order.status,
+      workStatus,
+      statusLabel: order.reviewedAt
+        ? '已复核换标·待打包'
+        : OUTBOUND_STATUS_LABELS[workStatus] || workStatus,
+      needsRelabel: order.needsRelabel,
+      relabelConfirmedAt: fmtOutboundTime(order.relabelConfirmedAt),
+      reviewedAt: fmtOutboundTime(order.reviewedAt),
+      relabelPrintCount: order.relabelPrintCount || 0,
+      remark: stripOmsSystemTags(order.remark),
+      totalQty: items.reduce((sum, i) => sum + i.qty, 0),
       items,
     }
   }

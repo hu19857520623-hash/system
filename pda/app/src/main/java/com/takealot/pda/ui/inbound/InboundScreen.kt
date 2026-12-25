@@ -98,9 +98,9 @@ import kotlinx.coroutines.delay
 enum class InboundMode(val key: String, val title: String, val scanLabel: String) {
     Arrival("arrival", "电商入库", "扫入库单号"),
     Receive("receive", "确认箱数", "扫外箱箱唛"),
-    Qc("qc", "清点数量", "扫 SKU / 已绑 990"),
+    Qc("qc", "清点数量", "扫 SKU / 商品条码"),
     Catalog("catalog", "货盘入库", "扫入库单号绑定，再扫 SKU"),
-    Putaway("putaway", "上架", "扫 SKU / 已绑 990 或库位");
+    Putaway("putaway", "上架", "扫 SKU / 商品条码或库位");
     companion object { fun from(key: String) = entries.find { it.key == key } ?: Arrival }
 }
 
@@ -453,7 +453,7 @@ class InboundViewModel : ViewModel() {
         }
         if (guess == "inbound_no" && !matchesCurrentSku(code)) {
             scan = ""
-            throw ErpException("这是入库单号，清点请扫该 SKU / 条码 / 已绑 990")
+            throw ErpException("这是入库单号，清点请扫该 SKU 或商品条码")
         }
         if (guess == "carton" && !matchesCurrentSku(code)) {
             scan = ""
@@ -1218,7 +1218,7 @@ fun InboundScreen(modeKey: String, onBack: () -> Unit, vm: InboundViewModel = vi
         if (vm.mode == InboundMode.Qc) {
             val blocked = vm.countingCartonBlock
             if (blocked == null) {
-                Text("扫 SKU、商品条码或已绑 990，每扫一次按下方件数累加", color = PdaMuted, fontSize = 12.sp)
+                Text("扫 SKU 或商品条码，每扫一次按下方件数累加", color = PdaMuted, fontSize = 12.sp)
             } else {
                 Text(blocked, color = PdaWarn, fontSize = 13.sp)
                 Text("请返回首页进入「确认箱数」，或请收货人员确认后刷新本单。", color = PdaWarn, fontSize = 13.sp)
@@ -1238,7 +1238,7 @@ fun InboundScreen(modeKey: String, onBack: () -> Unit, vm: InboundViewModel = vi
         }
         if (vm.mode == InboundMode.Putaway) {
             Text(
-                if (order == null) "扫入库单号进入，或点选下方待上架单据" else "扫 SKU / 条码 / 990 选品，可手填每次上架件数，再扫库位",
+                if (order == null) "扫入库单号进入，或点选下方待上架单据" else "扫 SKU / 商品条码选品，可手填每次上架件数，再扫库位",
                 color = PdaMuted,
                 fontSize = 12.sp,
             )
@@ -1418,7 +1418,6 @@ fun InboundScreen(modeKey: String, onBack: () -> Unit, vm: InboundViewModel = vi
                 ) {
                     SkuCard(
                         sku = vm.displaySku(item.skuCode),
-                        bound990 = item.bound990,
                         progress = "${item.actualQty ?: 0}/${item.expectedQty}",
                         done = (item.actualQty ?: 0) == item.expectedQty,
                         selected = selected,

@@ -13,7 +13,6 @@ describe('inbound list ERP authority', () => {
       ]),
     }
     const service = new InboundService(prisma as any, null as any, null as any, null as any, null as any, null as any)
-    jest.spyOn(service as any, 'loadPlatformScanIndex').mockResolvedValue(new Map())
     return { service, prisma }
   }
 

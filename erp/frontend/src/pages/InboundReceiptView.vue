@@ -18,19 +18,6 @@ import { warehouseControlOptions, type WarehouseControlKind } from '@/utils/ware
 import { MANUAL_ARRIVAL_STATUSES, recordedReceivedCartonCount } from '@/utils/manual-inbound-receive'
 import { readWarehouseAttempts, saveWarehouseAttempt, clearWarehouseAttempt, runWarehouseAttempt, recoverWarehouseAttemptFailure, type WarehouseAttempt } from '@/utils/warehouseOperation'
 
-function bound990Text(row: any): string {
-  const codes = [
-    row?.platformBarcode,
-    ...(Array.isArray(row?.platformBarcodes) ? row.platformBarcodes : []),
-    row?.barcode,
-  ]
-    .map((c: any) => String(c || '').trim())
-    .filter((c: string) => /^990\d+/i.test(c))
-  const unique = [...new Set(codes)]
-  if (!unique.length) return ''
-  return unique.length === 1 ? unique[0] : `${unique[0]} 等${unique.length}个`
-}
-
 const app = useAppStore()
 const route = useRoute()
 const router = useRouter()
@@ -717,7 +704,6 @@ onMounted(async () => {
               <template #default="{ row }">
                 <div class="sku-cell">
                   <span class="mono">{{ inboundCustomerSku(row, detailOrder.omsCustomerCode) }}</span>
-                  <span v-if="bound990Text(row)" class="bound-990">已绑 {{ bound990Text(row) }}</span>
                 </div>
               </template>
             </el-table-column>
@@ -837,7 +823,6 @@ onMounted(async () => {
               <template #default="{ row }">
                 <div class="sku-cell">
                   <span class="mono">{{ row.customerSku || row.sku }}</span>
-                  <span v-if="bound990Text(row)" class="bound-990">已绑 {{ bound990Text(row) }}</span>
                 </div>
               </template>
             </el-table-column>

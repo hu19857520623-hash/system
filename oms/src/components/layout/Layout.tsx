@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   LayoutDashboard, ShoppingCart, Package, MapPin,
   RotateCcw, Receipt, CreditCard, Bell, LogOut,
-  Boxes, Link2, ArrowDownToLine, ArrowUpFromLine, Layers, Search, Users,
+  Boxes, ArrowDownToLine, ArrowUpFromLine, Layers, Search, Users,
   ChevronDown, ChevronUp, ClipboardList, FileCheck, Truck, Wallet,
   MonitorCog,
 } from 'lucide-react'
@@ -92,7 +92,6 @@ const accordionNav: NavAccordion[] = [
     icon: Boxes,
     items: [
       { to: '/catalog', label: '货盘选品', icon: Layers, end: true },
-      { to: '/codes', label: '990码绑定', icon: Link2, end: true },
       { to: '/products', label: '我的商品', icon: Boxes, end: true },
     ],
   },

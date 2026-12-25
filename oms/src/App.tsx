@@ -18,7 +18,6 @@ const Catalog = lazy(() => import('./pages/Catalog'))
 const Products = lazy(() => import('./pages/Products'))
 const ProductCreate = lazy(() => import('./pages/ProductCreate'))
 const ProductDetail = lazy(() => import('./pages/ProductDetail'))
-const Codes = lazy(() => import('./pages/Codes'))
 const Inbound = lazy(() => import('./pages/Inbound'))
 const InboundRecords = lazy(() => import('./pages/InboundRecords'))
 const InboundDetail = lazy(() => import('./pages/InboundDetail'))
@@ -72,8 +71,8 @@ export default function App() {
         <Route path="products/new" element={<ProductCreate />} />
         <Route path="products/:id/edit" element={<ProductCreate />} />
         <Route path="products/:id" element={<ProductDetail />} />
-        <Route path="platform-bindings" element={<Navigate to="/codes" replace />} />
-        <Route path="codes" element={<Codes />} />
+        <Route path="platform-bindings" element={<Navigate to="/products" replace />} />
+        <Route path="codes" element={<Navigate to="/products" replace />} />
         <Route path="inbound" element={<Inbound />} />
         <Route path="inbound/new" element={<Navigate to="/inbound" replace />} />
         <Route path="inbound/records" element={<InboundRecords />} />

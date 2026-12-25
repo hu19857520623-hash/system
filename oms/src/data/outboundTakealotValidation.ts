@@ -137,7 +137,10 @@ export function buildTakealotValidationRows(params: {
   })
 }
 
-export function buildTakealotGeneratedLines(rows: TakealotValidationRow[]): OutboundLineItem[] {
+export function buildTakealotGeneratedLines(
+  rows: TakealotValidationRow[],
+  defaultNeedsRelabel = false,
+): OutboundLineItem[] {
   const grouped = new Map<string, OutboundLineItem>()
   for (const row of rows) {
     if (row.expectedQty <= 0 || row.resolution.status !== 'resolved') continue
@@ -157,7 +160,7 @@ export function buildTakealotGeneratedLines(rows: TakealotValidationRow[]): Outb
       declaredValue: product.declaredValue || product.price || 0,
       note: `Takealot ${row.barcode}`,
       source: 'takealot',
-      needsRelabel: true,
+      needsRelabel: defaultNeedsRelabel,
     })
   }
   return [...grouped.values()]
@@ -197,6 +200,14 @@ export function summarizeTakealotDiagnostics(params: {
       .filter(attachment => attachment.labelRole === 'sourceDocument')
       .map(attachment => attachment.fileType),
   )
+  const hasSkuLabelSource = sourceAttachmentTypes.has(TAKEALOT_ATTACHMENT_KINDS.skuLabel)
+  const labelCountBySku = new Map<string, number>()
+  for (const attachment of attachments) {
+    if (attachment.labelRole === 'unitCrop' && attachment.sku) {
+      const sku = attachment.sku.trim()
+      labelCountBySku.set(sku, (labelCountBySku.get(sku) || 0) + 1)
+    }
+  }
   const anyNeedsRelabel = lines.some(line => line.needsRelabel)
   const skuLabelRequired = hasTakealotDocuments && anyNeedsRelabel
   const skipSkuLabelQtyIssue = (row: TakealotValidationRow) => {
@@ -220,17 +231,59 @@ export function summarizeTakealotDiagnostics(params: {
       return !sourceAttachmentTypes.has(item.fileType)
     })
     .map(item => item.label)
-  const missingSkuLabelDoc = skuLabelRequired && !sourceAttachmentTypes.has(TAKEALOT_ATTACHMENT_KINDS.skuLabel)
+  const missingSkuLabelDoc = skuLabelRequired && !hasSkuLabelSource
   const labelBlockingStates = Object.values(takealotLabelResults)
     .flatMap(result => result.blockingStates)
   const identityConflicts = takealotParseConflicts(parsedParts)
   const expectedTotal = takealotValidationRows.reduce((sum, row) => sum + row.expectedQty, 0)
   const observedTotal = takealotValidationRows.reduce((sum, row) => sum + row.observedQty, 0)
+
+  // 强拦截：只要存在勾选需换标的 SKU，必须上传完整的 SKU 标签文件且张数与出库件数严格一致
+  const relabelLabelBlockers: string[] = []
+  if (skuLabelRequired) {
+    if (!hasSkuLabelSource) {
+      relabelLabelBlockers.push('已勾选需要换标的 SKU，但尚未上传 SKU 标签文件；请上传完整标签或取消换标')
+    }
+    for (const state of labelBlockingStates) {
+      relabelLabelBlockers.push(state.message)
+    }
+    const relabelQtyBySku = new Map<string, number>()
+    for (const line of lines) {
+      if (!line.needsRelabel) continue
+      const sku = line.sku.trim()
+      if (!sku) continue
+      relabelQtyBySku.set(sku, (relabelQtyBySku.get(sku) || 0) + line.qty)
+    }
+    if (hasSkuLabelSource) {
+      for (const [sku, neededQty] of relabelQtyBySku) {
+        const matchedCount = labelCountBySku.get(sku) || 0
+        const shownSku = displaySkuForLine(sku)
+        if (matchedCount < neededQty) {
+          relabelLabelBlockers.push(
+            `SKU ${shownSku} 需换标 ${neededQty} 件，仅匹配到 ${matchedCount} 张标签（少传/漏传 ${neededQty - matchedCount} 张），请补齐标签后再提交`,
+          )
+        } else if (matchedCount > neededQty) {
+          relabelLabelBlockers.push(
+            `SKU ${shownSku} 需换标 ${neededQty} 件，但匹配到 ${matchedCount} 张标签（多出 ${matchedCount - neededQty} 张），请核对标签与出库数量`,
+          )
+        }
+      }
+      for (const row of takealotValidationRows) {
+        if (skipSkuLabelQtyIssue(row)) continue
+        if (row.resolution.status === 'unmatched' && row.expectedQty > 0) {
+          relabelLabelBlockers.push(`条码 ${row.barcode} 未匹配到仓库商品，无法匹配换标标签，请点「指定商品」或取消换标`)
+        } else if (row.resolution.status === 'ambiguous' && row.expectedQty > 0) {
+          relabelLabelBlockers.push(`条码 ${row.barcode} 匹配到多个商品，无法匹配换标标签，请点「指定商品」确认唯一仓库 SKU`)
+        }
+      }
+    }
+  }
+
   const takealotWarnings = [
     ...(takealotParsedDoc ? takealotParseWarnings(takealotParsedDoc) : []),
-    ...(missingSkuLabelDoc ? ['尚未上传 SKU 标签，未匹配到标签的 SKU 将无标签出库'] : []),
-    ...(skuLabelRequired ? labelBlockingStates.map(state => state.message) : []),
-    ...takealotValidationRows.flatMap(row => rowDisplayIssues(row).map(issue => `${row.barcode}：${issue}（未匹配将无标签）`)),
+    ...takealotValidationRows
+      .filter(row => skipSkuLabelQtyIssue(row))
+      .flatMap(row => rowDisplayIssues(row).map(issue => `${row.barcode}：${issue}`)),
     ...(takealotParsedDoc?.totalUnits != null && takealotParsedDoc.totalUnits !== expectedTotal
       ? [`预约单总件数 ${takealotParsedDoc.totalUnits} 与清单 ${expectedTotal} 不一致`]
       : []),
@@ -239,6 +292,7 @@ export function summarizeTakealotDiagnostics(params: {
     ...missingTakealotDocs.map(label => `缺少${label}`),
     ...parseErrors,
     ...identityConflicts,
+    ...relabelLabelBlockers,
     ...(takealotParsedDoc
       ? takealotMissingFields(takealotParsedDoc, isTfs ? 'tfs' : 'takealot').map(field => `缺少${field}`)
       : ['尚未解析 Takealot 文件']),
@@ -246,6 +300,8 @@ export function summarizeTakealotDiagnostics(params: {
 
   return {
     sourceAttachmentTypes,
+    hasSkuLabelSource,
+    labelCountBySku,
     anyNeedsRelabel,
     skuLabelRequired,
     skipSkuLabelQtyIssue,

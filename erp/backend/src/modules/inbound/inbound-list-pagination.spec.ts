@@ -20,7 +20,6 @@ function fixture(erpCount = 5001, omsCount = 0) {
     $queryRawUnsafe: jest.fn(async (sql: string, ...params: any[]) => sql.includes('i.id IN') ? oms.filter(row => params.includes(row.id)) : oms),
   }
   const service = new InboundService(prisma as any, null as any, null as any, null as any, null as any, null as any)
-  jest.spyOn(service as any, 'loadPlatformScanIndex').mockResolvedValue(new Map())
   return { service, prisma, erp, oms }
 }
 

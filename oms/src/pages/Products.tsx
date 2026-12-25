@@ -17,7 +17,6 @@ import {
   useProducts,
 } from '../data/inventoryStore'
 import { useInboundOrders } from '../data/entityStore'
-import { getPlatformBarcodeAliases } from '../data/platformBindingUtils'
 import { printBarcodeLabels, type BarcodeLabelInput } from '../data/barcodeLabelTemplate'
 import { PrintCodeTypeDialog } from '../components/PrintCodeTypeDialog'
 import { getCustomerSkuDisplay } from '../data/skuCode'
@@ -79,12 +78,12 @@ function inboundOrderUsesSku(order: InboundOrder, product: Product) {
     .some(sku => sku.trim() === product.internalSku)
 }
 
-function applyProductFilters(list: Product[], f: ProductFilters, tab: string, customerId?: string | null) {
+function applyProductFilters(list: Product[], f: ProductFilters, tab: string) {
   return list.filter(p => {
     if (tab === 'draft' ? !['draft', 'reviewing'].includes(p.productStatus) : tab !== 'all' && p.productStatus !== tab) return false
     if (!matchTriState(p.hasBattery, f.battery)) return false
     if (!matchTriState(p.hasBoxSpec, f.boxSpec)) return false
-    const skuValues = [displaySku(p), p.internalSku, ...getPlatformBarcodeAliases(p.internalSku, customerId ?? p.customerId)]
+    const skuValues = [displaySku(p), p.internalSku, p.customCode || '', p.outerBoxBarcode || ''].filter(Boolean)
     if (!skuValues.some(value => matchText(value, f.sku, f.skuMode))) return false
     if (!matchText(p.customCode ?? '', f.customCode, f.customCodeMode)) return false
     if (!matchText(p.name, f.productName, f.productNameMode)) return false
@@ -104,7 +103,6 @@ export default function Products() {
   const { can, authToken, customerId, user } = useRole()
   const canWrite = can('product:write')
   const dataScope = useDataScope()
-  const barcodeCustomerId = dataScope.bindingCustomerId
   const products = useProducts()
   const inboundOrders = useInboundOrders()
   const [tab, setTab] = useState('all')
@@ -122,8 +120,8 @@ export default function Products() {
   )
 
   const filtered = useMemo(
-    () => applyProductFilters(myProducts, applied, tab, barcodeCustomerId),
-    [myProducts, applied, tab, barcodeCustomerId],
+    () => applyProductFilters(myProducts, applied, tab),
+    [myProducts, applied, tab],
   )
   const selectedProducts = useMemo(
     () => myProducts.filter(product => selected.has(product.id)),
@@ -153,14 +151,14 @@ export default function Products() {
   }, [filtered, page, pageSize])
 
   const tabCounts = useMemo(() => {
-    const base = applyProductFilters(myProducts, applied, 'all', barcodeCustomerId)
+    const base = applyProductFilters(myProducts, applied, 'all')
     return {
       all: base.length,
       available: base.filter(p => p.productStatus === 'available').length,
       draft: base.filter(p => ['draft', 'reviewing'].includes(p.productStatus)).length,
       discarded: base.filter(p => p.productStatus === 'discarded').length,
     }
-  }, [myProducts, applied, barcodeCustomerId])
+  }, [myProducts, applied])
 
   const setDraftField = <K extends keyof ProductFilters>(key: K, value: ProductFilters[K]) => {
     setDraft(prev => ({ ...prev, [key]: value }))
@@ -368,9 +366,6 @@ export default function Products() {
                   <Link to={`/products/${p.id}`} className="font-mono text-xs font-medium text-primary-600 hover:underline">
                     {getCustomerSkuDisplay(p, dataScope.getCustomerCode(p.customerId))}
                   </Link>
-                  {getPlatformBarcodeAliases(p.internalSku, barcodeCustomerId ?? p.customerId).map(code => (
-                    <p key={code} className="mt-1 text-[11px] text-text-muted">990 辅助码：<span className="font-mono">{code}</span></p>
-                  ))}
                 </td>
                 <AdminCustomerCell customerId={p.customerId} scope={dataScope} />
                 <td className="table-cell">

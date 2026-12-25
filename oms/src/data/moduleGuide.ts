@@ -44,7 +44,7 @@ export const MODULE_GUIDES: Record<string, ModuleGuide> = {
   },
   products: {
     title: '我的商品',
-    desc: 'OMS 客户商品：申报信息、规格尺寸与绑码状态；提交后显示在 ERP 的 SKU 查询中。',
+    desc: 'OMS 客户商品：申报信息与规格尺寸；提交后显示在 ERP 的 SKU 查询中。',
     features: [
       '筛选：含电池 / 箱规 / SKU / 申报价值 / 重量',
       '状态 Tab：全部 / 可用 / 草稿 / 废弃（历史本地状态仍可在「全部」查看）',

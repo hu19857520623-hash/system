@@ -96,7 +96,6 @@ data class InboundItem(
 ) {
     val skuCode get() = sku.orEmpty()
     val remainingPutaway get() = ((actualQty ?: expectedQty) - (putawayQty ?: 0)).coerceAtLeast(0)
-    val bound990 get() = boundTakealotBarcode(platformBarcode, barcode)
     fun matchesScan(code: String, customerCode: String? = null) = scanMatchesProduct(code, skuCode, barcode, platformBarcode, customerCode = customerCode)
     fun hasMeasuredDims(): Boolean {
         val treatAsMeasured = dimensionsSource == "measured" || dimensionsSource == null
@@ -216,18 +215,9 @@ data class LocalPickLine(
     val reviewBarcodes: List<String> = emptyList(),
 ) {
     val done get() = scannedQty >= qty
-    val bound990 get() = boundTakealotBarcode(*reviewBarcodes.toTypedArray(), platformBarcode, barcode)
     fun matchesScan(code: String) =
         scanMatchesProduct(code, sku, barcode, platformBarcode, customerCode = customerCode) ||
             reviewBarcodes.any { it.equals(code.trim(), ignoreCase = true) }
-}
-
-fun boundTakealotBarcode(vararg aliases: String?): String {
-    val codes = aliases.asSequence()
-        .flatMap { it.orEmpty().split(',', '|', ';') }
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-    return codes.firstOrNull { it.startsWith("990") }.orEmpty()
 }
 
 class ErpException(message: String, val code: Int = -1, val retriable: Boolean = false) : RuntimeException(message)

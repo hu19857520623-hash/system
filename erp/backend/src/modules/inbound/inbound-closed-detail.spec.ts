@@ -16,7 +16,6 @@ describe('PDA detail for legacy closed inbound orders', () => {
     const pricing = { applyInboundActual: jest.fn() }
     const service = new InboundService(prisma as any, null as any, null as any, pricing as any, null as any, null as any)
     const persistCartons = jest.spyOn(service as any, 'persistCartons').mockResolvedValue(undefined)
-    jest.spyOn(service as any, 'loadPlatformScanIndex').mockResolvedValue(new Map())
 
     await expect(service.detail(11, { reconcileCatalog: false, backfillClosedCartons: false }))
       .resolves.toMatchObject({ id: 11, status, cartons: [] })

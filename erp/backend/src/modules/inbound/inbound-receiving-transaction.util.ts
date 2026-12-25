@@ -2,7 +2,6 @@ import { BadRequestException, ConflictException, ForbiddenException, NotFoundExc
 import { Prisma } from '@prisma/client'
 import { createHash } from 'crypto'
 import type { PrismaService } from '../../common/prisma/prisma.service'
-import { loadPlatformBarcodesByInternalSku, productScanFields } from '../../common/platform-barcode-lookup.util'
 import { findInboundItemByScan } from './inbound-item-scan.util'
 import { matchCartonByScan } from '@erp/shared/wms-doc-no'
 import { parseInboundQcScanInput } from './inbound-qc-scan.util'
@@ -207,16 +206,10 @@ export async function runInboundReceiving(prisma: PrismaService, id: number, kin
       const ids = [...new Set(order.items.map(line => line.productId))].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
       for (const productId of ids) await tx.$queryRaw`SELECT id FROM product WHERE id = ${productId} FOR UPDATE`
       const products = await tx.product.findMany({ where: { id: { in: ids } } }), byId = new Map(products.map(product => [Number(product.id), product]))
-      const codes = order.items.flatMap(line => { const product = byId.get(Number(line.productId)); return [line.sku, product?.sku, product?.customerSku].filter(Boolean) as string[] })
-      const aliases = await loadPlatformBarcodesByInternalSku(tx, codes), barcodes = new Map<number, string[]>()
+      const barcodes = new Map<number, string[]>()
       for (const line of order.items) {
         const product = byId.get(Number(line.productId))
-        // A bare customer SKU can exist for several customers. Only a binding to
-        // this complete warehouse SKU is sufficient proof for an automatic increment.
-        const fullKeys = new Set([line.sku, product?.sku].filter(Boolean).map(code => code!.toUpperCase()))
-        const scopedAliases = new Map([...aliases].filter(([key]) => fullKeys.has(key)))
-        const scan = productScanFields(line.sku, product, scopedAliases)
-        barcodes.set(Number(line.productId), [line.sku, product?.sku || '', scan.barcode, scan.platformBarcode, ...scan.platformBarcodes].filter(Boolean))
+        barcodes.set(Number(line.productId), [line.sku, product?.sku || '', String(product?.barcode || '').trim()].filter(Boolean))
       }
       const matches = order.items.filter(line => !!findInboundItemByScan([line], body.skuToken, barcodes))
       if (matches.length > 1) throw new BadRequestException('扫描码对应本单多条明细，请按明细编号人工核对清点，不能自动累加到任意一条')

@@ -110,6 +110,26 @@ export class OutboundController {
     return this.service.pickers()
   }
 
+  @RequireAnyPerm('outbound.view', 'outbound.pack', 'outbound.relabel')
+  @Get('review-queue')
+  reviewQueue(
+    @Query('warehouseCode') warehouseCode?: string,
+    @Query('keyword') keyword?: string,
+    @Query('includeReviewed') includeReviewed?: string,
+  ) {
+    return this.service.reviewQueue({
+      warehouseCode,
+      keyword,
+      includeReviewed: includeReviewed === 'true' || includeReviewed === '1',
+    })
+  }
+
+  @RequireAnyPerm('outbound.view', 'outbound.pack', 'outbound.relabel')
+  @Get('scan-lookup')
+  scanLookupForReview(@Query('code') code: string) {
+    return this.service.scanLookupForReview(code)
+  }
+
   @RequirePerms('outbound.pick')
   @Post('assign-picker')
   assignPicker(@Body() body: AssignPickerDto, @CurrentUser('userId') userId: number) {
@@ -178,7 +198,13 @@ export class OutboundController {
     res.send(file.content)
   }
 
-  @RequirePerms('outbound.view')
+  @RequireAnyPerm('outbound.view', 'outbound.pack', 'outbound.relabel')
+  @Get(':id/review-station')
+  reviewStation(@Param('id', ParseIntPipe) id: number) {
+    return this.service.getReviewStation(id)
+  }
+
+  @RequireAnyPerm('outbound.view', 'outbound.pack', 'outbound.relabel')
   @Get(':id/labels/sku/:sku/unit/:unitIndex')
   async downloadUnitLabel(
     @Param('id', ParseIntPipe) id: number,
@@ -264,6 +290,16 @@ export class OutboundController {
   @Post(':id/start-review')
   startReview(@Param('id', ParseIntPipe) id: number, @CurrentUser('userId') userId: number) {
     return this.service.startReview(id, userId)
+  }
+
+  @RequireAnyPerm('outbound.pack', 'outbound.relabel')
+  @Post(':id/complete-review-relabel')
+  completeReviewRelabel(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: any,
+    @CurrentUser('userId') userId: number,
+  ) {
+    return this.service.completeReviewRelabel(id, body, userId)
   }
 
   @RequirePerms('outbound.pack')

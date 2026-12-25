@@ -188,6 +188,18 @@ export class OutboundService {
     return this.queryHelper.getPickSuggestions(id)
   }
 
+  reviewQueue(q?: { warehouseCode?: string; keyword?: string; includeReviewed?: boolean }) {
+    return this.queryHelper.reviewQueue(q)
+  }
+
+  scanLookupForReview(code: string) {
+    return this.queryHelper.scanLookupForReview(code)
+  }
+
+  getReviewStation(id: number) {
+    return this.queryHelper.getReviewStation(id)
+  }
+
   uploadAttachment(id: number, data: OutboundAttachmentInput) {
     return this.attachmentHelper.uploadAttachment(id, data)
   }
@@ -997,6 +1009,134 @@ export class OutboundService {
         detail: { reviewSource: 'pda_or_web' },
       } })
     })
+    return this.detail(id)
+  }
+
+  /**
+   * 复核与换标合一保存：核验全部 SKU 扫齐后，一次性落库换标确认与复核记录，
+   * 状态保持 reviewing（已复核换标·待打包称重），后续在出库单管理单独执行打包称重(pack)。
+   */
+  async completeReviewRelabel(
+    id: number,
+    payload: {
+      clientRequestId?: string
+      printedCount?: number
+      items: Array<{
+        id: number
+        scannedQty: number
+        scannedCode?: string
+        printedLabels?: number
+      }>
+    },
+    operatorId?: number,
+  ) {
+    const clientRequestId = String(payload?.clientRequestId || '').trim()
+    const rawItems = Array.isArray(payload?.items) ? payload.items : []
+    if (!rawItems.length) {
+      throw new BadRequestException('请先扫码完成全部商品复核后再保存')
+    }
+
+    await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM outbound_order WHERE id = ${BigInt(id)} FOR UPDATE`
+      const order = await tx.outboundOrder.findUnique({
+        where: { id: BigInt(id) },
+        include: { items: { orderBy: { id: 'asc' } } },
+      })
+      if (!order) throw new NotFoundException('出库单不存在')
+
+      if (clientRequestId) {
+        const replayed = await tx.operationLog.findFirst({
+          where: {
+            module: 'outbound',
+            action: 'complete_review_relabel',
+            targetId: order.outboundNo,
+            clientRequestId,
+          },
+          select: { id: true },
+        })
+        if (replayed) return
+      }
+
+      if (order.status === 'exception') {
+        throw new BadRequestException('异常单已暂停流程，请先解除异常')
+      }
+      const workStatus = outboundWorkStatus(order)
+      if (!['pending_relabel', 'picked', 'reviewing'].includes(workStatus)) {
+        throw new BadRequestException('当前状态不可提交复核换标结果')
+      }
+      const picked = REVIEW_STATUSES.includes(order.status)
+        || Boolean(order.pickedAt)
+        || (order.items.length > 0 && order.items.every(line => (line.pickedQty ?? 0) >= line.qty))
+      if (!picked) {
+        throw new BadRequestException('该出库单尚未完成拣货，请先拣货再提交复核换标')
+      }
+
+      const scanById = new Map(rawItems.map(item => [Number(item.id), item]))
+      const incomplete: string[] = []
+      for (const line of order.items) {
+        const scanned = scanById.get(Number(line.id))
+        const scannedQty = Math.floor(Number(scanned?.scannedQty) || 0)
+        if (scannedQty !== line.qty) {
+          incomplete.push(`${line.sku}（已扫 ${scannedQty}/${line.qty}）`)
+        }
+      }
+      if (incomplete.length) {
+        throw new BadRequestException(`仍有未复核完成的商品：${incomplete.join('、')}`)
+      }
+
+      const now = new Date()
+      let totalPrinted = Math.max(0, Math.floor(Number(payload.printedCount) || 0))
+      if (totalPrinted === 0) {
+        totalPrinted = rawItems.reduce((sum, item) => sum + Math.max(0, Math.floor(Number(item.printedLabels) || 0)), 0)
+      }
+
+      for (const line of order.items) {
+        const scanned = scanById.get(Number(line.id))
+        const scannedCode = String(scanned?.scannedCode || line.sku).trim().slice(0, 50)
+        const lineNeedsRelabel = Boolean(order.needsRelabel && line.needsRelabel !== false)
+        await tx.outboundOrderItem.update({
+          where: { id: line.id },
+          data: {
+            oldBarcode: scannedCode || line.oldBarcode,
+            ...(lineNeedsRelabel ? { relabelScannedAt: now } : {}),
+          },
+        })
+      }
+
+      await tx.outboundOrder.update({
+        where: { id: order.id },
+        data: {
+          status: 'reviewing',
+          reviewerId: operatorId ? BigInt(operatorId) : order.reviewerId,
+          reviewedAt: now,
+          reviewSource: 'pick_list',
+          ...(order.needsRelabel
+            ? { relabelConfirmedAt: order.relabelConfirmedAt ?? now }
+            : {}),
+          ...(totalPrinted > 0
+            ? { relabelPrintCount: { increment: totalPrinted } }
+            : {}),
+        },
+      })
+
+      await tx.operationLog.create({
+        data: {
+          operatorId: operatorId ? BigInt(operatorId) : null,
+          module: 'outbound',
+          action: 'complete_review_relabel',
+          targetId: order.outboundNo,
+          clientRequestId: clientRequestId || null,
+          detail: {
+            clientRequestId: clientRequestId || undefined,
+            printedCount: totalPrinted,
+            needsRelabel: order.needsRelabel,
+            itemCount: order.items.length,
+            totalQty: order.items.reduce((sum, line) => sum + line.qty, 0),
+          },
+        },
+      })
+    }, { timeout: 20000 })
+
     return this.detail(id)
   }
 

@@ -4,7 +4,6 @@ import {
   Badge, Card, MonoCode,
 } from '../components/ui'
 import { statusLabels, formatCurrency } from '../data/mockData'
-import { getPlatformBarcodeAliases } from '../data/platformBindingUtils'
 import { getCustomerSkuDisplay } from '../data/skuCode'
 import { useProducts } from '../data/inventoryStore'
 import { useProductById } from '../components/products/ProductForm'
@@ -39,7 +38,6 @@ export default function ProductDetail() {
   }
 
   const skuLabel = getCustomerSkuDisplay(product, dataScope.getCustomerCode(product.customerId))
-  const auxiliaryCodes = getPlatformBarcodeAliases(product.internalSku, dataScope.bindingCustomerId ?? product.customerId)
 
   return (
     <div className="page-shell">
@@ -66,7 +64,6 @@ export default function ProductDetail() {
         <div className="grid gap-x-6 gap-y-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
           <DetailField label="产品状态" value={statusLabels[product.productStatus]} />
           <DetailField label="SKU" value={<MonoCode>{skuLabel}</MonoCode>} />
-          <DetailField label="990 辅助码" value={auxiliaryCodes.length ? auxiliaryCodes.map(code => <div key={code}><MonoCode>{code}</MonoCode></div>) : '—'} />
           <DetailField label="内部 SKU" value={<MonoCode>{product.internalSku}</MonoCode>} />
           <DetailField label="自定义编号" value={product.customCode ? <MonoCode>{product.customCode}</MonoCode> : '—'} />
           <DetailField label="产品名称" value={product.name} />

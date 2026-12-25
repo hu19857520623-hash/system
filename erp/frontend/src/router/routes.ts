@@ -36,6 +36,7 @@ export const routes: RouteRecordRaw[] = [
       { path: 'returns', name: 'ReturnManagement', component: () => import('@/pages/ReturnManagementView.vue'), meta: { title: '退件管理', section: '海外仓 · 仓储作业' } },
       { path: 'inbound/putaway', redirect: to => ({ path: '/inbound/arrival-scan', query: { ...to.query, step: 'putaway' }, hash: to.hash }) },
       { path: 'outbound', name: 'Outbound', component: () => import('@/pages/OutboundView.vue'), meta: { title: '出库单管理', section: '海外仓 · 仓储作业' } },
+      { path: 'outbound/review-scan', name: 'OutboundReviewScan', component: () => import('@/pages/OutboundReviewScanView.vue'), meta: { title: '复核换标扫描', section: '海外仓 · 仓储作业' } },
       { path: 'outbound/create', redirect: '/outbound' },
       { path: 'pricing', name: 'Pricing', component: () => import('@/pages/PricingView.vue'), meta: { title: '货盘库存', section: '运营' } },
       { path: 'inventory', name: 'InventoryQuery', component: () => import('@/pages/InventoryQueryView.vue'), meta: { title: '库存查询', section: '海外仓 · 仓储作业' } },

@@ -27,6 +27,7 @@ import { readSavedInboundDrafts } from '../inbound-draft-read.util.js'
 import { InboundIdentityError } from '../inbound-order-persistence.util.js'
 import { requireOutboundAttachmentContent } from '../outbound-attachment-content.util.js'
 import { resolveServerOutboundPreDeduct } from '../outbound-pre-deduct.util.js'
+import { enforceOutboundRelabelLabels } from '../outbound-relabel-guard.util.js'
 import {
   authenticatedCustomerCode,
   mapOmsAsnRequest,
@@ -395,7 +396,7 @@ export function registerErpFulfillmentRoutes(app: express.Express, prisma: Prism
           address2?: string
           email?: string
         }
-        items?: { sku: string; qty: number; productName?: string }[]
+        items?: { sku: string; qty: number; productName?: string; needsRelabel?: boolean }[]
         attachments?: {
           fileType?: string
           fileName: string
@@ -452,9 +453,14 @@ export function registerErpFulfillmentRoutes(app: express.Express, prisma: Prism
         }
       })
 
+      const relabelCheck = enforceOutboundRelabelLabels(body.items || [], attachments)
+      if (relabelCheck.error) {
+        return res.status(400).json({ error: relabelCheck.error })
+      }
+
       const serverPreDeduct = await resolveServerOutboundPreDeduct(prisma, {
         customerCode,
-        items: body.items || [],
+        items: relabelCheck.items,
         shippingMethod: body.shippingMethod,
         destRegion: body.preDeduct?.destRegion,
         fbaWarehouse: body.fbaWarehouse,
@@ -481,7 +487,7 @@ export function registerErpFulfillmentRoutes(app: express.Express, prisma: Prism
         source: body.source,
         orderNo: body.orderNo,
         recipient: body.recipient,
-        items: body.items || [],
+        items: relabelCheck.items,
         attachments,
         preDeduct: serverPreDeduct ?? undefined,
       })

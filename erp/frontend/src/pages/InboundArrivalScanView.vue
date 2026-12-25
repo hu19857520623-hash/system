@@ -14,27 +14,13 @@ import { warehouseControlOptions, type WarehouseControlKind } from '@/utils/ware
 import { loadWarehouseOrderChoices } from '@/utils/warehouseOrderChoices'
 import { clearWarehouseAttempt, readWarehouseAttempts, runWarehouseAttempt, saveWarehouseAttempt, recoverWarehouseAttemptFailure, type WarehouseAttempt, type WarehouseOperation } from '@/utils/warehouseOperation'
 
-function bound990Text(row: any): string {
-  const codes = [
-    row?.platformBarcode,
-    ...(Array.isArray(row?.platformBarcodes) ? row.platformBarcodes : []),
-    row?.barcode,
-  ]
-    .map((c: any) => String(c || '').trim())
-    .filter((c: string) => /^990\d+/i.test(c))
-  const unique = [...new Set(codes)]
-  if (!unique.length) return ''
-  return unique.length === 1 ? unique[0] : `${unique[0]} 等${unique.length}个`
-}
-
 function lineMatchesScan(line: any, raw: string): boolean {
   const token = String(raw || '').trim().toUpperCase()
   if (!token) return false
   if (String(line?.sku || '').trim().toUpperCase() === token) return true
   const aliases = [
     line?.barcode,
-    line?.platformBarcode,
-    ...(Array.isArray(line?.platformBarcodes) ? line.platformBarcodes : []),
+    line?.customerSku,
   ]
   return aliases.some((a) => String(a || '').trim().toUpperCase() === token)
 }
@@ -1127,7 +1113,6 @@ onMounted(async () => {
             <template #default="{ row }">
               <div class="sku-cell">
                 <span class="mono">{{ displaySku(row) }}</span>
-                <span v-if="bound990Text(row)" class="bound-990">已绑 {{ bound990Text(row) }}</span>
               </div>
             </template>
           </el-table-column>
@@ -1161,7 +1146,7 @@ onMounted(async () => {
           <el-button v-if="canResolve" link type="primary" @click="resolveAndPutaway">确认并继续</el-button>
         </el-alert>
         <el-alert v-else type="info" :closable="false" show-icon style="margin-bottom:12px">
-          本环节确认 SKU 实收件数（支持 1 SKU 一箱扫 1 次、或一箱多件时设置「每次件数」后扫描完整仓库 SKU / 已绑 990 累加，仓库 SKU 见下方明细）；测量机回传长宽高会自动填入（也支持 JSON 或「SKU|长|宽|高」）。确认后点击「提交清点与测量」。
+          本环节确认 SKU 实收件数（支持 1 SKU 一箱扫 1 次、或一箱多件时设置「每次件数」后扫描商品 SKU / 条码累加，仓库 SKU 见下方明细）；测量机回传长宽高会自动填入（也支持 JSON 或「SKU|长|宽|高」）。确认后点击「提交清点与测量」。
         </el-alert>
 
         <el-descriptions :column="4" border size="small" class="order-summary">
@@ -1190,7 +1175,7 @@ onMounted(async () => {
               <el-input
                 ref="qcScanRef"
                 v-model="qcSkuScan"
-                  placeholder="完整仓库 SKU / 已绑 990 / 测量机输出"
+                  placeholder="完整仓库 SKU / 商品条码 / 测量机输出"
                 style="width:320px"
                 clearable
                 :disabled="qcScanning"
@@ -1209,7 +1194,7 @@ onMounted(async () => {
             </el-form-item>
           </el-form>
           <p v-if="qcSelectedLine" class="hint">
-            当前：{{ displaySku(qcSelectedLine) }}<template v-if="bound990Text(qcSelectedLine)"> · 已绑 {{ bound990Text(qcSelectedLine) }}</template> · 实收 {{ qcSelectedLine.actualQty }} / {{ qcSelectedLine.expectedQty }}
+            当前：{{ displaySku(qcSelectedLine) }} · 实收 {{ qcSelectedLine.actualQty }} / {{ qcSelectedLine.expectedQty }}
             <template v-if="displaySku(qcSelectedLine) !== qcSelectedLine.sku"> · 仓库 SKU：{{ qcSelectedLine.sku }}</template>
             <template v-if="hasDimensions(qcSelectedLine)">
               · {{ qcSelectedLine.lengthCm }}×{{ qcSelectedLine.widthCm }}×{{ qcSelectedLine.heightCm }} cm
@@ -1231,7 +1216,6 @@ onMounted(async () => {
               <div class="sku-cell">
                 <span class="mono">{{ displaySku(row) }}</span>
                 <span v-if="displaySku(row) !== row.sku" class="bound-990 mono">仓库 SKU：{{ row.sku }}</span>
-                <span v-if="bound990Text(row)" class="bound-990">已绑 {{ bound990Text(row) }}</span>
               </div>
             </template>
           </el-table-column>
@@ -1365,21 +1349,21 @@ onMounted(async () => {
                 <el-select
                   v-model="putawaySelectedItemId"
                   filterable
-                  placeholder="选择或扫描完整仓库 SKU / 已绑 990"
+                  placeholder="选择或扫描完整仓库 SKU / 商品条码"
                   style="width:260px"
                   size="small"
                 >
                   <el-option
                     v-for="line in putawayReadyLines"
                     :key="line.id"
-                    :label="bound990Text(line) ? `${displaySku(line)} / ${bound990Text(line)}（待上架 ${line.remaining}）` : `${displaySku(line)}（待上架 ${line.remaining}）`"
+                    :label="`${displaySku(line)}（待上架 ${line.remaining}）`"
                     :value="line.id"
                   />
                 </el-select>
                 <el-input
                   ref="putawayScanRef"
                   v-model="putawaySkuScan"
-                  placeholder="扫描完整仓库 SKU 或已绑 990"
+                  placeholder="扫描完整仓库 SKU 或商品条码"
                   style="width:200px;margin-left:8px"
                   size="small"
                   clearable
@@ -1432,7 +1416,6 @@ onMounted(async () => {
                   <span class="sku-index">{{ idx + 1 }}</span>
                   <span class="mono sku-code">{{ displaySku(line) }}</span>
                   <span v-if="displaySku(line) !== line.sku" class="bound-990 mono">仓库 SKU：{{ line.sku }}</span>
-                  <span v-if="bound990Text(line)" class="bound-990">已绑 {{ bound990Text(line) }}</span>
                   <span v-if="line.productName" class="sku-name">{{ line.productName }}</span>
                 </div>
                 <div class="sku-qty-tags">

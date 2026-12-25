@@ -5,7 +5,7 @@ import { bindingStockSource } from '../data/bindingStockSource'
 import { getErpCatalog } from '../api/erp'
 import { useMemo, useState, useEffect, useRef } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { AlertTriangle, CheckCircle2, Link2, ListOrdered, Plus, Trash2, Upload, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Link2, ListOrdered, Plus, Trash2, Upload, XCircle } from 'lucide-react'
 import { Button, Card, MonoCode, Table } from '../components/ui'
 import { FormSection, FormGrid, FormField, formInput, formSelect, formTextarea } from '../components/ui/form'
 import {
@@ -35,11 +35,9 @@ import {
 } from '../data/customerShipFlows'
 import {
   findProductByCode,
-  findTakealotStoresForSeller,
   pickTakealotStoreForBinding,
 } from '../data/platformBindingUtils'
 import { applyTakealotShippingNoteBindings } from '../data/takealotAutoBind'
-import { mappingBelongsToCustomer } from '../data/platformBarcodeScope'
 import {
   calculateOutboundPreDeduct, warehouseIdToRegion,
   enabledDispatchRules, findDispatchRuleForRegion, regionLabel,
@@ -79,11 +77,8 @@ import { ImportTemplateLegend } from '../components/ui/ImportTemplateLegend'
 import PlatformBindingModal, { type BindingFormState } from '../components/platform/PlatformBindingModal'
 import OutboundSkuPickerModal, { type OutboundSkuPickerConfirmRow } from '../components/outbound/OutboundSkuPickerModal'
 import {
-  setPlatformSkuMappings,
-  usePlatformSkuMappings,
   useStores,
 } from '../data/entityStore'
-import { apiPut } from '../api/client'
 import { notifyIfUserError, notifySuccess, notifyInfo } from '../utils/userNotify'
 import { getFulfillmentWarehouses } from '../data/fulfillmentWarehouseConfig'
 import { restoreTakealotDraftAttachments } from '../data/takealotDraftRestore'
@@ -159,6 +154,7 @@ export default function Outbound() {
   const [destRegion, setDestRegion] = useState('jhb')
   const [dispatchRuleId, setDispatchRuleId] = useState('')
   const [quickBindTarget, setQuickBindTarget] = useState<{ barcode: string; title?: string } | null>(null)
+  const [validationTableExpanded, setValidationTableExpanded] = useState(false)
   const [skuPickerOpen, setSkuPickerOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const generalAttachmentRef = useRef<HTMLInputElement>(null)
@@ -166,7 +162,6 @@ export default function Outbound() {
   const takealotParsedParts = useRef<Map<string, Partial<TakealotParsedDoc>[]>>(new Map())
   const destinationExplicitlySelected = useRef(false)
   const hydratedEditId = useRef<string | null>(null)
-  const platformMappings = usePlatformSkuMappings()
   const stores = useStores()
 
   const { regionDispatchRules } = useFeeTemplates()
@@ -301,7 +296,7 @@ export default function Outbound() {
       declaredValue: line.declaredValue || 0,
       note: line.note || '',
       source: 'manual',
-      needsRelabel: line.needsRelabel ?? editOrder.type !== 'dropship',
+      needsRelabel: line.needsRelabel ?? false,
     })))
   }, [editOrder])
 
@@ -505,6 +500,33 @@ export default function Outbound() {
       setTakealotLabelResults(result.labelResults)
       setParseErrors(result.errors)
       setAttachments(result.attachments)
+      if (
+        customerId
+        && result.parsed?.lineItems.some(item => item.barcode && item.sku)
+      ) {
+        const bindResult = applyTakealotShippingNoteBindings({
+          items: result.parsed.lineItems,
+          mappings: [],
+          products: allProducts,
+          customerId,
+          sellerId: result.parsed.sellerId || takealotSellerId.trim() || undefined,
+          store: pickTakealotStoreForBinding(
+            result.parsed.sellerId || takealotSellerId.trim() || undefined,
+            customerId,
+          ),
+          stockSource: catalogOnly ? 'catalog' : 'owned',
+          now: todayDateInput(),
+        })
+        if (bindResult.mappings.length) {
+          setShipmentBindings(prev => {
+            const existingBarcodes = new Set(prev.map(m => m.platformBarcode))
+            const additions = bindResult.mappings
+              .filter(m => !existingBarcodes.has(m.platformBarcode))
+              .map(m => ({ ...m, status: 'active' as const }))
+            return additions.length ? [...prev, ...additions] : prev
+          })
+        }
+      }
       if (isTfs && result.parsed) applyTakealotParsed(result.parsed)
     }).catch(error => {
       if (!cancelled) setParseErrors([userFacingError(`草稿文件校验失败：${error instanceof Error ? error.message : String(error)}`)])
@@ -561,12 +583,20 @@ export default function Outbound() {
     () => buildTakealotValidationRows({
       takealotParsedDoc,
       labelCrops,
-      platformMappings,
+      platformMappings: [],
       shipmentBindings,
       customerId: customerId ?? undefined,
       sellerId: effectiveTakealotSellerId,
     }),
-    [takealotParsedDoc, labelCrops, platformMappings, shipmentBindings, allProducts, customerId, effectiveTakealotSellerId],
+    [takealotParsedDoc, labelCrops, shipmentBindings, allProducts, customerId, effectiveTakealotSellerId],
+  )
+
+  const hasSkuLabelUploaded = useMemo(
+    () => attachments.some(
+      attachment => attachment.labelRole === 'sourceDocument'
+        && attachment.fileType === TAKEALOT_ATTACHMENT_KINDS.skuLabel,
+    ),
+    [attachments],
   )
 
   useEffect(() => {
@@ -579,7 +609,7 @@ export default function Outbound() {
       })
       return
     }
-    const mapped = buildTakealotGeneratedLines(takealotValidationRows)
+    const mapped = buildTakealotGeneratedLines(takealotValidationRows, hasSkuLabelUploaded)
     let effectiveDismissed = dismissedTakealotSkus
     if (draftSavedSkusRef.current && mapped.length > 0) {
       const savedSkus = draftSavedSkusRef.current
@@ -591,7 +621,7 @@ export default function Outbound() {
       }
     }
     setLines(previous => mergeTakealotGeneratedLines(previous, mapped, effectiveDismissed))
-  }, [isDetail, takealotParsedDoc, takealotValidationRows, dismissedTakealotSkus])
+  }, [isDetail, takealotParsedDoc, takealotValidationRows, dismissedTakealotSkus, hasSkuLabelUploaded])
 
   useEffect(() => {
     if (isDetail) return
@@ -617,6 +647,8 @@ export default function Outbound() {
   const parsedParts = [...takealotParsedParts.current.values()].flat()
   const {
     sourceAttachmentTypes,
+    hasSkuLabelSource,
+    labelCountBySku,
     anyNeedsRelabel,
     skuLabelRequired,
     skipSkuLabelQtyIssue,
@@ -639,6 +671,12 @@ export default function Outbound() {
     parseErrors,
     displaySkuForLine: sku => displaySku(sku, customerId),
   })
+
+  const hasValidationIssues =
+    takealotValidationBlockers.length > 0
+    || takealotWarnings.length > 0
+    || takealotValidationRows.some(row => rowDisplayIssues(row).length > 0)
+  const showValidationDetails = hasValidationIssues || validationTableExpanded
 
   const onPickGeneralAttachments = async (files: FileList | null) => {
     if (!files?.length) return
@@ -678,6 +716,7 @@ export default function Outbound() {
         delete next[fileName]
         return next
       })
+      setLines(prev => prev.map(line => ({ ...line, needsRelabel: false })))
     }
     const remaining = [...takealotParsedParts.current.values()].flat()
     if (!remaining.length) {
@@ -856,13 +895,12 @@ export default function Outbound() {
       const merged = mergeTakealotParsed(...[...takealotParsedParts.current.values()].flat())
       let bindHint = ''
       if (
-        can('platform:write')
-        && customerId
+        customerId
         && merged.lineItems.some(item => item.barcode && item.sku)
       ) {
         const bindResult = applyTakealotShippingNoteBindings({
           items: merged.lineItems,
-          mappings: platformMappings,
+          mappings: shipmentBindings,
           products: allProducts,
           customerId,
           sellerId: merged.sellerId || takealotSellerId.trim() || undefined,
@@ -873,20 +911,15 @@ export default function Outbound() {
           stockSource: catalogOnly ? 'catalog' : 'owned',
           now: todayDateInput(),
         })
-        const changed = bindResult.mappings.filter(m => !platformMappings.some(old => old === m))
-        const local = changed.filter(m => m.stockSource === 'owned')
-        if (local.length) setShipmentBindings(prev => [...prev.filter(m => !local.some(n => n.platformBarcode === m.platformBarcode)), ...local])
-        const permanent = bindResult.mappings.filter(m => !local.includes(m))
-        for (const old of platformMappings) if (local.some(m => m.id === old.id)) permanent.push(old)
-        if (changed.some(m => m.stockSource === 'catalog')) {
-          setPlatformSkuMappings(permanent)
-          try {
-            await apiPut('/platform-sku-mappings', permanent)
-            bindHint = `已自动绑定 ${bindResult.bound.length} 个 990→SKU`
-          } catch (error) {
-            setPlatformSkuMappings(platformMappings)
-            errors.push(userFacingError(`自动绑定 990 条码失败：${error instanceof Error ? error.message : String(error)}`))
-          }
+        const matched = bindResult.mappings.map(m => ({ ...m, status: 'active' as const }))
+        if (matched.length) {
+          setShipmentBindings(prev => [
+            ...prev.filter(m => !matched.some(n => n.platformBarcode === m.platformBarcode)),
+            ...matched,
+          ])
+        }
+        if (bindResult.bound.length) {
+          bindHint = `已自动匹配本单 ${bindResult.bound.length} 个 SKU`
         }
         if (bindResult.unmatchedSkus.length) {
           const preview = bindResult.unmatchedSkus.slice(0, 8).join('、')
@@ -910,6 +943,9 @@ export default function Outbound() {
           && !next.some(item => item.fileName === existing.fileName)),
         ...next,
       ])
+      if (uploadedTypes.has(TAKEALOT_ATTACHMENT_KINDS.skuLabel)) {
+        setLines(prev => prev.map(line => ({ ...line, needsRelabel: true })))
+      }
       setTakealotLabelResults(nextLabelResults)
       setParseErrors(errors)
     } finally {
@@ -919,73 +955,46 @@ export default function Outbound() {
 
   const quickBindEditing = useMemo(() => {
     if (!quickBindTarget) return null
-    const sellerStoreIds = new Set(
-      findTakealotStoresForSeller(effectiveTakealotSellerId, customerId ?? undefined)
-        .map(store => store.id),
-    )
-    const local = shipmentBindings.find(m => m.platformBarcode === quickBindTarget.barcode)
-    if (local) return local
-    const matches = platformMappings.filter(mapping =>
-      mapping.platform === 'Takealot'
-      && mapping.platformBarcode === quickBindTarget.barcode
-      && mappingBelongsToCustomer(mapping, customerId)
-      && (
-        !effectiveTakealotSellerId
-        || mapping.sellerId === effectiveTakealotSellerId
-        || (!mapping.sellerId && sellerStoreIds.has(mapping.storeId))
-      ))
-    return matches.length === 1 ? matches[0] : null
-  }, [quickBindTarget, platformMappings, shipmentBindings, customerId, effectiveTakealotSellerId])
+    return shipmentBindings.find(m => m.platformBarcode === quickBindTarget.barcode) ?? null
+  }, [quickBindTarget, shipmentBindings])
 
   const openQuickBind = (row: TakealotValidationRow) => {
-    if (!can('platform:write')) {
-      const query = new URLSearchParams({
-        barcode: row.barcode,
-        title: row.title || '',
-      })
-      window.open(`/codes?${query.toString()}`, '_blank', 'noopener,noreferrer')
-      return
-    }
     setQuickBindTarget({ barcode: row.barcode, title: row.title })
   }
 
-  const saveQuickBinding = async (
+  const saveQuickBinding = (
     form: BindingFormState,
     previous: PlatformSkuMapping | null,
   ) => {
     const validLines = form.lines.filter(line => line.internalSku)
     const source = bindingStockSource(validLines, allProducts, form.stockSource)
     if (!form.platformBarcode.trim() || validLines.length !== 1) {
-      pageNotice('快速绑定需要填写 990 条码并且只选择一个仓库 SKU')
+      pageNotice('请选择 1 个对应的仓库 SKU')
       return
     }
     const store = stores.find(item => item.id === form.storeId) ?? quickBindStore
     const bindingSellerId = effectiveTakealotSellerId || store?.sellerId
-    const before = platformMappings
     const now = todayDateInput()
-    const mappingBase = previous && !platformMappings.some(m => m.id === previous.id) ? [...platformMappings, previous] : platformMappings
-    const next = previous
-      ? mappingBase.map(mapping => mapping.id === previous.id ? {
-          ...mapping,
-          customerId: customerId ?? mapping.customerId,
-          sellerId: bindingSellerId || mapping.sellerId,
+    const mapping: PlatformSkuMapping = previous
+      ? {
+          ...previous,
+          customerId: customerId ?? previous.customerId,
+          sellerId: bindingSellerId || previous.sellerId,
           platform: form.platform,
           storeId: form.storeId,
-          storeName: store?.name || mapping.storeName,
+          storeName: store?.name || previous.storeName,
           platformSkuId: form.platformSkuId || previous.platformSkuId,
           platformBarcode: form.platformBarcode.trim(),
           platformTitle: form.platformTitle.trim(),
           lines: validLines,
           stockSource: source,
-          status: source !== 'catalog' && previous.hasInventory && previous.status === 'active'
-            ? 'pending_review' as const
-            : 'active' as const,
-          syncSource: 'manual' as const,
+          status: 'active',
+          syncSource: 'manual',
           version: previous.version + 1,
           updatedAt: now,
-        } : mapping)
-      : [...platformMappings, {
-          id: `pb-${crypto.randomUUID()}`,
+        }
+      : {
+          id: `pb-ship-${crypto.randomUUID()}`,
           customerId: customerId ?? undefined,
           sellerId: bindingSellerId,
           platform: form.platform,
@@ -995,39 +1004,24 @@ export default function Outbound() {
           platformBarcode: form.platformBarcode.trim(),
           platformTitle: form.platformTitle.trim(),
           lines: validLines,
-          status: 'active' as const,
+          status: 'active',
           stockSource: source,
-          syncSource: 'manual' as const,
+          syncSource: 'manual',
           version: 1,
           hasInventory: false,
           updatedAt: now,
-        }]
-    if (source === 'owned') {
-      const mapping = next.find(m => m.platformBarcode === form.platformBarcode.trim() && m.lines === validLines)
-      if (mapping) setShipmentBindings(prev => [...prev.filter(m => m.platformBarcode !== mapping.platformBarcode), { ...mapping, status: 'active' }])
-      setDismissedTakealotSkus(prev => {
-        if (!prev.size) return prev
-        const updated = new Set(prev)
-        for (const l of validLines) updated.delete(l.internalSku)
-        return updated
-      })
-      setQuickBindTarget(null)
-      return
-    }
-    setPlatformSkuMappings(next)
-    try {
-      await apiPut('/platform-sku-mappings', next)
-      setDismissedTakealotSkus(prev => {
-        if (!prev.size) return prev
-        const updated = new Set(prev)
-        for (const l of validLines) updated.delete(l.internalSku)
-        return updated
-      })
-      setQuickBindTarget(null)
-    } catch (error) {
-      setPlatformSkuMappings(before)
-      pageNotice(userFacingError(displaySkuText(`绑定保存失败：${error instanceof Error ? error.message : String(error)}`)))
-    }
+        }
+    setShipmentBindings(prev => [
+      ...prev.filter(m => m.platformBarcode !== mapping.platformBarcode),
+      mapping,
+    ])
+    setDismissedTakealotSkus(prev => {
+      if (!prev.size) return prev
+      const updated = new Set(prev)
+      for (const l of validLines) updated.delete(l.internalSku)
+      return updated
+    })
+    setQuickBindTarget(null)
   }
 
   const executeSubmission = async (order: OutboundOrder, asDraft: boolean) => {
@@ -1260,7 +1254,7 @@ export default function Outbound() {
       declaredValue: row.declaredValue,
       note: row.note,
       source: row.source ?? 'manual',
-      needsRelabel: row.needsRelabel ?? hasTakealotDocuments,
+      needsRelabel: row.needsRelabel ?? (hasTakealotDocuments && hasSkuLabelSource),
     })))
   }
 
@@ -1282,7 +1276,7 @@ export default function Outbound() {
           declaredValue: row.declaredValue ?? 0,
           note: row.note ?? '',
           source: 'manual' as const,
-          needsRelabel: hasTakealotDocuments,
+          needsRelabel: hasTakealotDocuments && hasSkuLabelSource,
         }))])
       })
     } catch (err) {
@@ -1513,7 +1507,7 @@ export default function Outbound() {
           )}
           {takealotParsedDoc && (
             <div className="mt-4 overflow-hidden rounded-xl border border-border-light bg-white">
-              <div className={`border-b px-4 py-3 ${
+              <div className={`px-4 py-3 ${showValidationDetails ? 'border-b ' : ''}${
                 takealotValidationBlockers.length
                   ? 'border-red-100 bg-red-50/70'
                   : 'border-emerald-100 bg-emerald-50/70'
@@ -1524,22 +1518,39 @@ export default function Outbound() {
                       ? <XCircle className="h-4 w-4 text-red-600" />
                       : <CheckCircle2 className="h-4 w-4 text-emerald-600" />}
                     <div>
-                      <p className="text-xs font-semibold text-text-primary">{isTfs ? 'TFS' : 'Takealot'} 提交校验</p>
+                      <p className="text-xs font-semibold text-text-primary">
+                        {isTfs ? 'TFS' : 'Takealot'} 文件校验{takealotValidationBlockers.length ? '未通过' : '已通过'}
+                      </p>
                       <p className="text-[10px] text-text-muted">
                         {takealotValidationBlockers.length
                           ? `${takealotValidationBlockers.length} 项阻塞，修复后才能提交`
-                          : '文件、条码映射已通过；SKU 标签仅核对应换标行'}
+                          : `已匹配 ${takealotValidationRows.length} 个 SKU / 共 ${expectedTotal} 件${skuLabelRequired ? ` / 标签 ${labelCrops.length} 张已齐` : ' / 当前无换标要求'}`}
                       </p>
                     </div>
                   </div>
-                  <div className="flex gap-4 font-mono text-[11px] text-text-secondary">
+                  <div className="flex items-center gap-3 font-mono text-[11px] text-text-secondary">
                     <span>清单 {expectedTotal}</span>
                     <span>标签 {observedTotal}</span>
                     <span>裁切 {labelCrops.length}</span>
+                    {!hasValidationIssues && (
+                      <button
+                        type="button"
+                        onClick={() => setValidationTableExpanded(prev => !prev)}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white/80 px-2 py-0.5 font-sans text-[11px] font-medium text-emerald-800 hover:bg-white"
+                      >
+                        {validationTableExpanded ? (
+                          <>收起明细 <ChevronUp className="h-3 w-3" /></>
+                        ) : (
+                          <>查看明细 <ChevronDown className="h-3 w-3" /></>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
 
+              {showValidationDetails && (
+              <>
               <div className="grid grid-cols-2 border-b border-border-light sm:grid-cols-4">
                 {documentItems.map(item => {
                   const uploaded = sourceAttachmentTypes.has(item.fileType)
@@ -1607,25 +1618,13 @@ export default function Outbound() {
                           ) : (
                             <div className="flex items-center gap-2">
                               <span className="text-red-700">{issues.join('、')}</span>
-                              {row.resolution.status === 'unmatched' && (
+                              {(row.resolution.status === 'unmatched' || row.resolution.status === 'ambiguous') && (
                                 <button
                                   type="button"
                                   onClick={() => openQuickBind(row)}
                                   className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary-50 px-2 py-1 font-medium text-primary-700 hover:bg-primary-100"
                                 >
-                                  <Link2 className="h-3 w-3" /> 快速绑定
-                                </button>
-                              )}
-                              {row.resolution.status === 'ambiguous' && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const query = new URLSearchParams({ barcode: row.barcode, title: row.title || '' })
-                                    window.open(`/codes?${query.toString()}`, '_blank', 'noopener,noreferrer')
-                                  }}
-                                  className="shrink-0 font-medium text-primary-700 hover:underline"
-                                >
-                                  处理冲突
+                                  <Link2 className="h-3 w-3" /> 指定商品
                                 </button>
                               )}
                             </div>
@@ -1646,6 +1645,8 @@ export default function Outbound() {
                   {takealotValidationBlockers.slice(0, 6).map(blocker => <p key={blocker}>• {blocker}</p>)}
                   {takealotValidationBlockers.length > 6 && <p>• 另有 {takealotValidationBlockers.length - 6} 项</p>}
                 </div>
+              )}
+              </>
               )}
             </div>
           )}
@@ -1834,6 +1835,42 @@ export default function Outbound() {
         >
           <ImportTemplateLegend columns={OUTBOUND_LINE_COLUMNS} />
 
+          {hasTakealotDocuments && lines.length > 0 && (() => {
+            const relabelLines = lines.filter(l => l.needsRelabel)
+            const noRelabelLines = lines.filter(l => !l.needsRelabel)
+            return (
+              <div
+                className={`mb-3 rounded-xl border px-4 py-3 text-xs ${
+                  relabelLines.length > 0
+                    ? 'border-amber-300 bg-amber-50 text-amber-950'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                }`}
+              >
+                {relabelLines.length > 0 ? (
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-amber-900">
+                      换标提示：以下 {relabelLines.length} 个 SKU 需要换贴客户标签（共 {relabelLines.reduce((s, l) => s + l.qty, 0)} 张）
+                    </p>
+                    <p className="font-mono text-xs font-semibold text-amber-950">
+                      需换标：{relabelLines.map(l => `${displaySku(l.sku, customerId)}（${l.qty}件 / 已配${labelCountBySku.get(l.sku.trim()) || 0}张）`).join('、')}
+                    </p>
+                    {noRelabelLines.length > 0 && (
+                      <p className="text-xs font-medium text-emerald-800">
+                        免换标（不打印标签）：{noRelabelLines.map(l => displaySku(l.sku, customerId)).join('、')}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-sm font-semibold text-emerald-900">
+                    {hasSkuLabelSource
+                      ? '当前全部 SKU 已设为「免换标」，海外仓复核时不会打印标签。'
+                      : '未上传 SKU 标签文件，本单所有 SKU 默认不换标（海外仓复核时仅扫码核验、不打印标签）。如需换标请先上传 SKU 标签文件。'}
+                  </p>
+                )}
+              </div>
+            )
+          })()}
+
           <Card className="overflow-hidden">
             <Table>
               <thead className="table-head">
@@ -1880,18 +1917,35 @@ export default function Outbound() {
                         {overMax ? ' · 已超出' : ''}
                       </p>
                     </td>
-                    {hasTakealotDocuments && (
-                      <td className="table-cell">
-                        <label className="inline-flex items-center gap-1.5 text-xs text-text-secondary">
+                    {hasTakealotDocuments && (() => {
+                      const matchedLabels = labelCountBySku.get(row.sku.trim()) || 0
+                      const labelShort = row.needsRelabel && (!hasSkuLabelSource || matchedLabels !== row.qty)
+                      return (
+                      <td className="table-cell align-top">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold">
                           <input
                             type="checkbox"
                             checked={row.needsRelabel}
                             onChange={e => setLines(prev => prev.map(l => l.id === row.id ? { ...l, needsRelabel: e.target.checked } : l))}
                           />
-                          需换标
+                          <span className={row.needsRelabel ? 'text-amber-700' : 'text-emerald-700'}>
+                            {row.needsRelabel ? '需换标' : '不换标'}
+                          </span>
                         </label>
+                        <p className={`mt-1 text-[11px] font-medium ${labelShort ? 'text-red-600' : row.needsRelabel ? 'text-amber-700' : 'text-text-muted'}`}>
+                          {!row.needsRelabel
+                            ? '免打标'
+                            : !hasSkuLabelSource
+                              ? '未传标签文件（禁止提交）'
+                              : matchedLabels === row.qty
+                                ? `标签齐全 ${matchedLabels}/${row.qty} 张`
+                                : matchedLabels < row.qty
+                                  ? `少传标签 ${matchedLabels}/${row.qty} 张`
+                                  : `标签多出 ${matchedLabels}/${row.qty} 张`}
+                        </p>
                       </td>
-                    )}
+                      )
+                    })()}
                     <td className="table-cell text-xs">{row.declaredName}</td>
                     <td className="table-cell text-xs">{row.declaredValue > 0 ? formatCurrency(row.declaredValue) : '—'}</td>
                     <td className="table-cell text-xs text-text-muted">{row.note || '—'}</td>

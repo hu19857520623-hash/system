@@ -6,10 +6,10 @@ import { userFacingError } from '@erp/shared/user-facing-error'
 import { getAccessToken } from '@/auth/tokenStore'
 import { readAssignment, saveAssignment, operateAssignment, withAssignmentLock, type AssignmentAttempt } from '@/utils/outboundAssignment'
 
-import { displaySku, displaySkuText, formatSku } from '@erp/shared/sku-display'
+import { displaySku, displaySkuText } from '@erp/shared/sku-display'
 import { downloadableOutboundSourceAttachments, isOutboundSourceAttachment } from '@/features/outbound/attachments'
-import { ref, computed, onMounted, onBeforeUnmount, watch, reactive } from 'vue'
-import { useRoute } from 'vue-router'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { erpConfirm } from '@/utils/messageBox'
 import {
@@ -22,23 +22,18 @@ import { useOutboundList } from '@/composables/useOutboundList.ts'
 import { useAppStore } from '@/stores/app'
 import ListPagination from '@/components/ListPagination.vue'
 import DetailSheet from '@/components/ui/DetailSheet.vue'
-import OutboundLabelPanel from '@/components/outbound/OutboundLabelPanel.vue'
 import OutboundPickDialog from '@/components/outbound/OutboundPickDialog.vue'
 import OutboundPackDialog from '@/components/outbound/OutboundPackDialog.vue'
 import { readPackAttempts, type PackAttempt } from '@/utils/outboundPacking'
 import OutboundShipDialog from '@/components/outbound/OutboundShipDialog.vue'
-import {
-  buildOutboundLabelSummary,
-  outboundLabelActionKey,
-  type OutboundLabelAction,
-  type OutboundLabelLine,
-} from '@/features/outbound/labels'
+import { buildOutboundLabelSummary } from '@/features/outbound/labels'
 import { loadTakealotDestConfig, useTakealotDestConfig } from '@/composables/useTakealotDestConfig.ts'
 
 const { outboundFilterOptions: destWarehouseOptions } = useTakealotDestConfig()
 
 const app = useAppStore()
 const route = useRoute()
+const router = useRouter()
 
 const {
   filterStatus,
@@ -117,14 +112,12 @@ watch(assignVisible, () => { assignmentGeneration++ })
 const problemVisible = ref(false)
 const exceptionVisible = ref(false)
 const packVisible = ref(false)
-const relabelVisible = ref(false)
 const podUploadVisible = ref(false)
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detailOrder = ref<any>(null)
 const pickOrder = ref<any>(null)
 const packOrder = ref<any>(null)
-const relabelOrder = ref<any>(null)
 const deliverOrder = ref<any>(null)
 const shipOrder = ref<any>(null)
 const problemOrder = ref<any>(null)
@@ -155,8 +148,6 @@ const exceptionTypeOptions = [
   { value: 'system_sync', label: '系统同步异常' },
   { value: 'other', label: '其他异常' },
 ]
-const labelActionLoading = reactive<Record<string, boolean>>({})
-const relabelLines = ref<{ id: number; sku: string; productName: string; scannedBarcode: string; newBarcode: string }[]>([])
 
 const customers = ref<{ id: number; code: string; name: string }[]>([])
 const pickerUsers = ref<{ id: number; name: string; workstation: string; label: string }[]>([])
@@ -271,8 +262,8 @@ function handleRowCommand(command: string, row: any) {
     case 'assignPicker':
       openAssignPicker(row)
       break
-    case 'relabel':
-      openRelabel(row)
+    case 'reviewScan':
+      void router.push({ name: 'OutboundReviewScan', query: { id: String(row.id) } })
       break
     case 'downloadPick':
       downloadPickList(row)
@@ -385,10 +376,6 @@ const canPack = computed(() => app.hasPerm('outbound.pack'))
 const canShip = computed(() => app.hasPerm('outbound.ship'))
 const canExport = computed(() => app.hasPerm('outbound.export'))
 const canVerifyPayment = computed(() => app.hasPerm('billing.manual'))
-const relabelLabelSummary = computed(() => buildOutboundLabelSummary(relabelOrder.value))
-const relabelUsesPlatformUnitLabels = computed(() =>
-  relabelLabelSummary.value.isTakealot && relabelLabelSummary.value.hasLabelMetadata,
-)
 
 const assignableSelected = computed(() =>
   selectedRows.value.filter((r) => r.status === 'pending_pick'),
@@ -472,7 +459,9 @@ function rowCommands(row: any): RowAction[] {
 
   if (status === 'pending_relabel') {
     cmds.push({ key: 'labels', command: 'labels', label: '下载标签' })
-    if (canRelabel.value) cmds.push({ key: 'relabel', command: 'relabel', label: '扫码换标' })
+    if (canRelabel.value || canPack.value) {
+      cmds.push({ key: 'reviewScan', command: 'reviewScan', label: '复核换标' })
+    }
   }
   if (status === 'pending_pick' && canPick.value) {
     cmds.push({ key: 'assignPicker', command: 'assignPicker', label: '分配拣货员' })
@@ -485,8 +474,14 @@ function rowCommands(row: any): RowAction[] {
   if (canPick.value && (status === 'picked' || (status === 'pending_relabel' && row.pickedAt && !row.reviewedAt))) {
     cmds.push({ key: 'returnPendingPick', command: 'returnPendingPick', label: '返回未拣货' })
   }
+  if (status === 'picked' && (canPack.value || canRelabel.value)) {
+    cmds.push({ key: 'reviewScan', command: 'reviewScan', label: '复核换标' })
+  }
+  if (status === 'reviewing' && !row.reviewedAt && (canPack.value || canRelabel.value)) {
+    cmds.push({ key: 'reviewScan', command: 'reviewScan', label: '继续复核换标' })
+  }
   if (['picked', 'reviewing'].includes(status) && canPack.value) {
-    cmds.push({ key: 'pack', command: 'pack', label: '复核打包' })
+    cmds.push({ key: 'pack', command: 'pack', label: row.reviewedAt ? '打包称重' : '直接打包称重' })
   }
   if (['shipped', 'delivered', 'partial_delivered', 'delivery_failed'].includes(status) && canShip.value) cmds.push({ key: 'syncShipment', command: 'syncShipment', label: '核对发运同步' })
   if (['shipped', 'delivered', 'partial_delivered', 'delivery_failed', 'exception'].includes(status) && canVerifyPayment.value) cmds.push({ key: 'verifyPayment', command: 'verifyPayment', label: '核对补记支付凭据' })
@@ -531,7 +526,7 @@ const detailWorkCommand = computed(() => {
   const row = detailOrder.value
   if (detailLoading.value || !row) return undefined
   return rowCommands(row).find(({ command }) =>
-    ['pick', 'relabel', 'pack', 'ship'].includes(command) ||
+    ['pick', 'reviewScan', 'pack', 'ship'].includes(command) ||
     (command === 'assignPicker' && row.status === 'pending_pick'),
   )
 })
@@ -608,150 +603,6 @@ async function downloadRowLabels(row: any) {
   } catch (err: any) {
     ElMessage.error(userFacingError(displaySkuText(err.message || '下载标签失败')))
   }
-}
-
-async function printOutboundLabels(
-  order: any,
-  action: OutboundLabelAction,
-  sku?: string,
-  unitIndex?: number,
-) {
-  if (!order?.id) {
-    ElMessage.error('出库单信息不完整，无法打印')
-    return
-  }
-
-  const summary = buildOutboundLabelSummary(order)
-  const line = sku
-    ? summary.lines.find(item => item.internalSku.toLowerCase() === sku.toLowerCase())
-    : undefined
-
-  if (!summary.isTakealot) {
-    ElMessage.info('无平台商品标签')
-    return
-  }
-  if (action === 'order' && !summary.allPrintable) {
-    ElMessage.warning('全部 SKU 的标签张数与应贴数量一致后才能打印整单')
-    return
-  }
-  if (action !== 'order' && !line?.printable) {
-    ElMessage.warning(displaySkuText(`${sku || '此 SKU'} 的标签尚未准备完整`))
-    return
-  }
-  if (action === 'unit' && (unitIndex === undefined || !line?.unitIndices.includes(unitIndex))) {
-    ElMessage.warning('该单件标签不存在，请刷新出库单后重试')
-    return
-  }
-
-  const actionKey = outboundLabelActionKey(order.id, action, sku, unitIndex)
-  if (labelActionLoading[actionKey]) return
-
-  const printWindow = window.open('', '_blank')
-  if (!printWindow) {
-    ElMessage.error('无法打开打印窗口，请允许浏览器弹窗后重试')
-    return
-  }
-
-  printWindow.document.title = '正在加载商品标签'
-  printWindow.document.body.textContent = '正在加载已裁切的商品标签 PDF…'
-  labelActionLoading[actionKey] = true
-
-  try {
-    const result = action === 'order'
-      ? await outboundApi.downloadSkuLabels(order.id)
-      : action === 'sku'
-        ? await outboundApi.downloadSkuLabelsBySku(order.id, sku!)
-        : await outboundApi.downloadSkuLabelUnit(order.id, sku!, unitIndex!)
-
-    if (!result.blob?.size) throw new Error('标签 PDF 内容为空')
-
-    const blobUrl = URL.createObjectURL(result.blob)
-    printWindow.addEventListener('load', () => {
-      try {
-        printWindow.focus()
-        printWindow.print()
-      } catch {
-        // 浏览器 PDF 查看器仍会保留手动打印入口
-      }
-    }, { once: true })
-    printWindow.location.replace(blobUrl)
-    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5 * 60 * 1000)
-    ElMessage.success('标签 PDF 已打开；若未自动弹出打印框，请使用浏览器打印')
-  } catch (err: any) {
-    if (!printWindow.closed) printWindow.close()
-    ElMessage.error(userFacingError(displaySkuText(err?.message || '打开标签 PDF 失败')))
-  } finally {
-    delete labelActionLoading[actionKey]
-  }
-}
-
-function printOrderLabels(order: any) {
-  return printOutboundLabels(order, 'order')
-}
-
-function printSkuLabels(order: any, line: OutboundLabelLine) {
-  return printOutboundLabels(order, 'sku', line.internalSku)
-}
-
-function printUnitLabel(order: any, line: OutboundLabelLine, unitIndex: number) {
-  return printOutboundLabels(order, 'unit', line.internalSku, unitIndex)
-}
-
-async function openRelabel(row: any) {
-  if (!canRelabel.value) return
-  try {
-    const detail = await outboundApi.detail(row.id)
-    if (detail.status !== 'pending_relabel') throw new Error('当前单据已离开待换标，请刷新列表')
-    relabelOrder.value = detail
-    relabelLines.value = (detail.items || [])
-      .filter((item: any) => item.needsRelabel !== false)
-      .map((item: any) => ({
-        id: item.id,
-        sku: item.sku,
-        productName: item.productName || '',
-        scannedBarcode: item.oldBarcode || '',
-        newBarcode: item.newBarcode || '',
-      }))
-    relabelVisible.value = true
-  } catch (e: any) {
-    ElMessage.error(userFacingError(displaySkuText(e?.message || '加载换标明细失败')))
-  }
-}
-
-async function submitRelabel(allowSkipScan = false) {
-  if (!relabelOrder.value || !canRelabel.value) return
-  const usesPlatformUnitLabels = relabelUsesPlatformUnitLabels.value
-  if (usesPlatformUnitLabels && !relabelLabelSummary.value.allPrintable) {
-    ElMessage.warning('全部 SKU 的标签张数与应贴数量一致后才能确认贴标')
-    return
-  }
-  const skipScan = allowSkipScan || usesPlatformUnitLabels
-  if (!skipScan) {
-    for (const line of relabelLines.value) {
-      if (!line.scannedBarcode?.trim()) {
-        ElMessage.warning(displaySkuText(`请扫描 ${displaySku(line)} 的旧条码`))
-        return
-      }
-    }
-  }
-  const order = relabelOrder.value
-  await withAction(async () => {
-    const result = await outboundApi.confirmRelabel(order.id, {
-      allowSkipScan: skipScan,
-      items: skipScan
-        ? undefined
-        : relabelLines.value.map((l) => ({
-            id: l.id,
-            scannedBarcode: l.scannedBarcode.trim(),
-            newBarcode: l.newBarcode.trim() || undefined,
-          })),
-    })
-    relabelVisible.value = false
-    const nextStatus = result.status
-    const nextLabel = STATUS_MAP[nextStatus]?.label
-    ElMessage.success(`${order.outboundNo} 换标已确认${nextLabel ? `，当前状态为${nextLabel}` : ''}`)
-    await showCurrentOutbound(order.outboundNo, nextStatus)
-  })
 }
 
 function openPick(row: any) {
@@ -1187,9 +1038,14 @@ function statusTag(status: string) {
         <div class="page-header">
           <div>
             <span class="page-title">出库单管理</span>
-            <p class="page-desc">客户在 OMS 预约出库。仓库完成拣货后，需换标的单据先换标，再复核打包和发运。</p>
+            <p class="page-desc">客户在 OMS 预约出库。仓库完成拣货后，可在「复核换标扫描」完成逐件扫码与打印客户标签，再回本页打包称重和发运。</p>
           </div>
-          <el-button size="small" text @click="reloadAll">刷新</el-button>
+          <div style="display:flex;align-items:center;gap:8px">
+            <el-button v-if="canPack || canRelabel" type="primary" size="small" @click="router.push('/outbound/review-scan')">
+              复核换标扫描台
+            </el-button>
+            <el-button size="small" text @click="reloadAll">刷新</el-button>
+          </div>
         </div>
       </template>
 
@@ -1405,9 +1261,11 @@ function statusTag(status: string) {
         <el-table-column label="箱货类型" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">{{ cargoTypeLabel(row) }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="90">
+        <el-table-column label="状态" width="120">
           <template #default="{ row }">
-            <el-tag :type="statusTag(row.status) as any" size="small">{{ statusLabel(row.status) }}</el-tag>
+            <el-tag :type="row.status === 'reviewing' && row.reviewedAt ? 'success' : statusTag(row.status) as any" size="small">
+              {{ row.status === 'reviewing' && row.reviewedAt ? '已复核·待打包' : statusLabel(row.status) }}
+            </el-tag>
             <el-tag v-if="row.isProblem && row.status !== 'exception'" size="small" type="danger" class="problem-tag">
               问题
             </el-tag>
@@ -1449,54 +1307,6 @@ function statusTag(status: string) {
 
       <ListPagination v-model:page="page" v-model:page-size="pageSize" :total="listTotal" />
     </el-card>
-
-    <!-- 换标 -->
-    <el-dialog
-      v-model="relabelVisible"
-      :title="`${relabelUsesPlatformUnitLabels ? '平台标签换标' : '扫码换标'} · ${relabelOrder?.outboundNo || ''}`"
-      width="min(980px, 94vw)"
-    >
-      <OutboundLabelPanel
-        :detail="relabelOrder"
-        :action-loading="labelActionLoading"
-        @print-order="printOrderLabels(relabelOrder)"
-        @print-sku="(line) => printSkuLabels(relabelOrder, line)"
-        @print-unit="(line, unitIndex) => printUnitLabel(relabelOrder, line, unitIndex)"
-      />
-      <div v-if="!relabelUsesPlatformUnitLabels" class="legacy-relabel">
-        <div class="pick-hint">请扫描下列需换标 SKU 的旧条码。新条码或 FNSKU 可选填。</div>
-        <el-table :data="relabelLines" size="small" border>
-          <el-table-column prop="sku" label="SKU" width="120" :formatter="formatSku" />
-          <el-table-column prop="productName" label="品名" min-width="120" show-overflow-tooltip />
-          <el-table-column label="扫描旧条码" min-width="160">
-            <template #default="{ row }">
-              <el-input v-model="row.scannedBarcode" placeholder="扫枪/键盘输入" clearable size="small" />
-            </template>
-          </el-table-column>
-          <el-table-column label="新条码(可选)" min-width="140">
-            <template #default="{ row }">
-              <el-input v-model="row.newBarcode" placeholder="新标签码" clearable size="small" />
-            </template>
-          </el-table-column>
-        </el-table>
-      </div>
-      <template #footer>
-        <el-button @click="relabelVisible = false">取消</el-button>
-        <template v-if="relabelUsesPlatformUnitLabels">
-          <el-button
-            type="primary"
-            :disabled="!relabelLabelSummary.allPrintable"
-            @click="submitRelabel(true)"
-          >
-            确认已完成贴标
-          </el-button>
-        </template>
-        <template v-else>
-          <el-button @click="submitRelabel(true)">跳过扫码确认</el-button>
-          <el-button type="primary" @click="submitRelabel(false)">确认换标</el-button>
-        </template>
-      </template>
-    </el-dialog>
 
     <OutboundPickDialog
       v-model="pickVisible"
@@ -1852,9 +1662,6 @@ function statusTag(status: string) {
   margin-bottom: 10px;
   font-size: 12px;
   color: var(--el-text-color-secondary);
-}
-.legacy-relabel {
-  margin-top: 14px;
 }
 .pack-cartons {
   width: 100%;

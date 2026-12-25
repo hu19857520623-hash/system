@@ -39,7 +39,6 @@ import { fetchOmsInboundRows, mergeInboundPaginate } from './oms-inbound-bridge.
 import { buildInboundRemark, parseOmsInboundMeta, stripOmsSystemTags } from '../../common/oms-sync-meta.util'
 import { resolveBillingDimensions } from '../../common/product-dimension.util'
 import { findInboundItemByScan as matchInboundItemByScan } from './inbound-item-scan.util'
-import { loadPlatformBarcodesByInternalSku, productScanFields } from '../../common/platform-barcode-lookup.util'
 import { InventoryMutationService } from '../../common/inventory/inventory-mutation.service'
 import { buildInternalSku, deriveCustomerCodeFromInternalSku } from '../../common/sku-code.util'
 import { buildBoxLabelsPdfBuffer, buildInboundBoxLabelData } from '../../common/labels/box-label-pdf.util'
@@ -239,7 +238,6 @@ export class InboundService {
       ? await this.prisma.product.findMany({ where: { id: { in: productIds } } })
       : []
     const prodMap = new Map(products.map((p) => [Number(p.id), p]))
-    const platformBySku = await this.loadPlatformScanIndex(rows.flatMap((r) => r.items), prodMap)
     return rows.map((order) => ({
       ...order,
       id: Number(order.id),
@@ -249,7 +247,7 @@ export class InboundService {
       readOnly: false,
       sourceKind: order.sourceWarehouseCode ? 'erp_shipment' : order.omsCustomerCode ? 'oms_customer' : 'erp_other',
       sortKey: order.createdAt.getTime(),
-      items: order.items.map((item: any) => this.enrichInboundItem(item, prodMap, platformBySku)),
+      items: order.items.map((item: any) => this.enrichInboundItem(item, prodMap)),
     }))
   }
 
@@ -284,7 +282,6 @@ export class InboundService {
       ? await this.prisma.product.findMany({ where: { id: { in: productIds } } })
       : []
     const prodMap = new Map(products.map((p) => [Number(p.id), p]))
-    const platformBySku = await this.loadPlatformScanIndex(row.items, prodMap)
 
     const backfillCartons = options?.backfillClosedCartons !== false || !TERMINAL_STATUSES.has(row.status)
     const cartons = await this.loadCartons(Number(row.id), row.inboundNo, row.items, backfillCartons)
@@ -312,7 +309,7 @@ export class InboundService {
       receivingVersion: inboundReceivingVersion({ ...row, cartons }),
       measurementVersion: inboundMeasurementVersion({ ...row, cartons }, products),
       cartonConfirmation: await inboundCartonReadiness(this.prisma, { ...row, cartons }),
-      items: row.items.map((item) => this.enrichInboundItem(item, prodMap, platformBySku)),
+      items: row.items.map((item) => this.enrichInboundItem(item, prodMap)),
       cartons,
       omsAttachments: await this.loadOmsAttachments(Number(row.id)),
     }
@@ -394,25 +391,12 @@ export class InboundService {
     }))
   }
 
-  private async loadPlatformScanIndex(
-    items: Array<{ sku?: string | null; productId?: number | bigint | null }>,
-    prodMap: Map<number, { sku?: string | null; customerSku?: string | null }>,
-  ) {
-    const skus = items.flatMap((item) => {
-      const prod = prodMap.get(Number(item.productId))
-      return [item.sku, prod?.sku, prod?.customerSku]
-    })
-    return loadPlatformBarcodesByInternalSku(this.prisma, skus.filter(Boolean) as string[])
-  }
-
   private enrichInboundItem(
     item: any,
     prodMap: Map<number, any>,
-    platformBySku: Map<string, string[]> = new Map(),
   ) {
     const prod = prodMap.get(Number(item.productId))
     const billing = resolveBillingDimensions(prod || {})
-    const scan = productScanFields(item.sku, prod, platformBySku)
     return {
       ...item,
       id: Number(item.id),
@@ -429,9 +413,9 @@ export class InboundService {
       costRmb: item.costRmb != null ? Number(item.costRmb) : null,
       domesticFeePerUnit: item.domesticFeePerUnit != null ? Number(item.domesticFeePerUnit) : null,
       dimensionsSource: billing.source === 'none' ? null : billing.source,
-      barcode: scan.barcode,
-      platformBarcode: scan.platformBarcode,
-      platformBarcodes: scan.platformBarcodes,
+      barcode: String(prod?.barcode || '').trim(),
+      platformBarcode: '',
+      platformBarcodes: [],
     }
   }
 
@@ -439,13 +423,11 @@ export class InboundService {
     order: { items: any[] },
     skuToken: string,
     prodMap: Map<number, { barcode?: string | null; sku?: string | null; customerSku?: string | null }>,
-    platformBySku: Map<string, string[]> = new Map(),
   ) {
     const barcodes = new Map<number, string[]>()
     for (const item of order.items) {
       const prod = prodMap.get(Number(item.productId))
-      const scan = productScanFields(item.sku, prod, platformBySku)
-      barcodes.set(Number(item.productId), [scan.barcode, scan.platformBarcode, ...scan.platformBarcodes])
+      barcodes.set(Number(item.productId), [String(prod?.barcode || '').trim()].filter(Boolean))
     }
     return matchInboundItemByScan(order.items, skuToken, barcodes)
   }

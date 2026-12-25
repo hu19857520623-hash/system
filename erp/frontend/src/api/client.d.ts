@@ -116,6 +116,10 @@ export function triggerBrowserDownload(
 
 export interface OutboundApi extends ApiGroup {
   detail(id: number | string): Promise<any>
+  reviewQueue(params?: Record<string, unknown>): Promise<any>
+  scanLookup(code: string): Promise<any>
+  reviewStation(id: number | string): Promise<any>
+  completeReviewRelabel(id: number | string, data?: Record<string, unknown>): Promise<any>
   downloadSkuLabels(id: number | string): Promise<FileDownload>
   downloadSkuLabelsBySku(id: number | string, sku: string): Promise<FileDownload>
   downloadSkuLabelUnit(

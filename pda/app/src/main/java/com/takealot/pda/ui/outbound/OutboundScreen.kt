@@ -835,7 +835,6 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
                     vm.lines.forEach { line ->
                         SkuCard(
                             sku = vm.displaySku(line.sku),
-                            bound990 = line.bound990,
                             progress = "${line.scannedQty}/${line.qty}",
                             done = line.done,
                             selected = line.taskKey == vm.selectedSku,
@@ -847,11 +846,11 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
                                 Text(line.locationCode.ifBlank { "未填" }, color = PdaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             }
                             if (vm.mode == "pick") Text(
-                                if (vm.pickScanMode == "carton") "先扫库位，再扫 SKU 或已绑 990；按箱一次记满 ${line.qty}" else "先扫库位，再扫 SKU 或已绑 990；逐件扫满 ${line.qty}",
+                                if (vm.pickScanMode == "carton") "先扫库位，再扫 SKU 或商品条码；按箱一次记满 ${line.qty}" else "先扫库位，再扫 SKU 或商品条码；逐件扫满 ${line.qty}",
                                 color = PdaAccent,
                                 fontSize = 12.sp,
                             )
-                            else Text("逐件扫描 SKU 或已绑 990，扫满 ${line.qty} 件", color = PdaAccent, fontSize = 12.sp)
+                            else Text("逐件扫描 SKU 或商品条码，扫满 ${line.qty} 件", color = PdaAccent, fontSize = 12.sp)
                             TextButton(onClick = { vm.reductionTaskKey = line.taskKey }, enabled = !vm.busy && vm.pendingScanCount == 0 && line.scannedQty > 0 && !reviewAwaitingStart, modifier = Modifier.fillMaxWidth()) { Text("减少已扫码数量", color = PdaWarn) }
                         }
                     }

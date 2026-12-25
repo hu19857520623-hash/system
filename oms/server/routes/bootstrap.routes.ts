@@ -36,7 +36,6 @@ export function registerBootstrapRoutes(app: express.Express, prisma: PrismaClie
       inboundOrders,
       outboundOrders,
       returnOrders,
-      platformSkuMappings,
       logistics,
       systemMessages,
       announcements,
@@ -85,10 +84,6 @@ export function registerBootstrapRoutes(app: express.Express, prisma: PrismaClie
         where: scope ? { customerId: scope.customerId } : undefined,
         orderBy: { createdAt: 'desc' },
       }),
-      prisma.platformSkuMapping.findMany({
-        where: scope ? { customerId: scope.customerId } : undefined,
-        orderBy: { id: 'asc' },
-      }),
       prisma.logisticsRecord.findMany({ orderBy: { updatedAt: 'desc' } }),
       prisma.systemMessage.findMany({
         where: scope
@@ -107,9 +102,6 @@ export function registerBootstrapRoutes(app: express.Express, prisma: PrismaClie
       prisma.paymentMethod.findMany({ orderBy: { sortOrder: 'asc' } }),
     ])
 
-    const stockedErpSkus = new Set((await prisma.$queryRawUnsafe<Array<{ sku: string }>>(
-      'SELECT DISTINCT sku FROM inventory WHERE total_qty>0 OR available_qty>0 OR locked_qty>0',
-    )).map(row => row.sku))
     const defaultFulfillmentWarehouses = [
       { id: 'jhb1', city: '约翰内斯堡' },
       { id: 'jhb3', city: '约翰内斯堡' },
@@ -200,13 +192,7 @@ export function registerBootstrapRoutes(app: express.Express, prisma: PrismaClie
         estimatedFeeTotal: o.estimatedFeeTotal == null ? undefined : Number(o.estimatedFeeTotal),
         totalVolumeCbm: o.totalVolumeCbm == null ? undefined : Number(o.totalVolumeCbm),
       })),
-      platformSkuMappings: platformSkuMappings.map(m => ({
-        ...m,
-        hasInventory: m.stockSource !== 'catalog' && parseJson<Array<{ internalSku: string }>>(m.lines, []).some(line =>
-          stockedErpSkus.has(line.internalSku) || inventory.some(i => i.sku === line.internalSku && i.customerId === m.customerId && i.stockSource !== 'catalog' &&
-            [i.available, i.locked, i.inTransit, i.pendingShelving, i.pendingOutbound, i.defective].some(qty => qty > 0))),
-        lines: parseJson(m.lines, []),
-      })),
+      platformSkuMappings: [],
       logistics,
       systemMessages,
       announcements,
@@ -311,7 +297,7 @@ export function registerBootstrapRoutes(app: express.Express, prisma: PrismaClie
       inboundOrders: customerInbound.filter(item => !isErpPalletInboundRecord(item)),
       outboundOrders: customerOutbound,
       returnOrders: all.returnOrders.filter(item => item.customerId === customerId),
-      platformSkuMappings: all.platformSkuMappings.filter(item => item.customerId === customerId),
+      platformSkuMappings: [],
       logistics: all.logistics.filter(item => outboundNos.has(item.outboundNo)),
       systemMessages: all.systemMessages.filter(
         item => item.customerId === null || item.customerId === customerId,
