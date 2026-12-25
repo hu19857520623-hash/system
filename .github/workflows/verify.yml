@@ -31,8 +31,12 @@ jobs:
       - name: Install frontend
         run: npm ci
         working-directory: erp/frontend
-      - name: Backend Prisma validate
-        run: npx prisma validate
+      - name: Backend Prisma generate & validate
+        env:
+          DATABASE_URL: mysql://ci:ci@127.0.0.1:3306/takealot_erp
+        run: |
+          npx prisma generate
+          npx prisma validate
         working-directory: erp/backend
       - name: Backend lint
         run: npm run lint
@@ -74,6 +78,8 @@ jobs:
         run: npm ci
         working-directory: oms
       - name: OMS Prisma generate & validate
+        env:
+          DATABASE_URL: mysql://ci:ci@127.0.0.1:3306/takealot_erp
         run: |
           npx prisma generate --schema prisma/schema.prisma
           npx prisma validate --schema prisma/schema.prisma
