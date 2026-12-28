@@ -44,6 +44,26 @@ export default defineConfig({
       },
     ],
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-element-plus',
+              test: /[\\/]node_modules[\\/](element-plus|@element-plus)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-vue',
+              test: /[\\/]node_modules[\\/](vue|@vue|vue-router|pinia)[\\/]/,
+              priority: 15,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     host: true,
     port: 5180,

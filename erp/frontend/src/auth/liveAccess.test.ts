@@ -140,6 +140,39 @@ describe('挂载会话当前权限与恢复路径', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(authApi.profile).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0)
   })
+  it('短时刚核对过且有权访问的页面切换直接放行，过期或无权页面仍实时回源核对', async () => {
+    let clock = 100_000
+    const app = useAppStore(); app.applyAuthUser(finance); app.authReady = true
+    vi.mocked(authApi.profile).mockResolvedValue(finance)
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/dashboard', name: 'Dashboard', component: { render: () => null } },
+      { path: '/billing', name: 'Billing', component: { render: () => null } },
+      { path: '/outbound', name: 'Outbound', component: { render: () => null } },
+      { path: '/access-denied', name: 'AccessDenied', component: { render: () => null } },
+      { path: '/login', name: 'Login', component: { render: () => null } },
+    ] })
+    const access = createLiveAccess(router, () => app, getAccessToken, { navFreshMs: 15_000, now: () => clock })
+    router.beforeEach(createErpRouteGuard(() => app, access.refreshForRoute))
+    await router.push('/dashboard')
+    await router.push('/billing')
+    expect(authApi.profile).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.name).toBe('Billing')
+
+    clock += 5_000
+    await router.push('/dashboard')
+    await router.push('/billing')
+    expect(authApi.profile).toHaveBeenCalledTimes(1)
+
+    vi.mocked(authApi.profile).mockResolvedValueOnce({ ...finance, permissions: [...finance.permissions, 'outbound.view'] })
+    await router.push('/outbound')
+    expect(authApi.profile).toHaveBeenCalledTimes(2)
+    expect(router.currentRoute.value.name).toBe('Outbound')
+
+    clock += 20_000
+    vi.mocked(authApi.profile).mockResolvedValueOnce(finance)
+    await router.push('/billing')
+    expect(authApi.profile).toHaveBeenCalledTimes(3)
+  })
 })
 
 describe('权限档案与初始化读取边界', () => {

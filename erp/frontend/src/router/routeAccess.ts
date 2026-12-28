@@ -25,7 +25,10 @@ export function isRouteAllowed(route: { name?: string | symbol | null }, app: Ro
   return (typeof screens === 'string' ? [screens] : screens).some(screen => app.canViewScreen(screen))
 }
 
-export function createErpRouteGuard(getApp: () => GuardApp, refreshAccess?: () => Promise<AccessCheckResult>): NavigationGuard {
+export function createErpRouteGuard(
+  getApp: () => GuardApp,
+  refreshAccess?: (to: { name?: string | symbol | null; fullPath: string }) => Promise<AccessCheckResult>,
+): NavigationGuard {
   return async to => {
     const releaseTarget = beginSessionRecoveryTarget(to.fullPath, getAccessToken())
     try {
@@ -38,7 +41,7 @@ export function createErpRouteGuard(getApp: () => GuardApp, refreshAccess?: () =
       if (!app.isAuthenticated && to.meta.public !== true) return { path: '/login', query: { redirect: internalRedirect(to.fullPath) } }
       if (app.isAuthenticated && to.name === 'Login') return { path: '/dashboard' }
       if (app.isAuthenticated && !['Login', 'Dashboard', 'AccessDenied', 'NotFound'].includes(String(to.name)) && refreshAccess) {
-        const result = await refreshAccess()
+        const result = await refreshAccess(to)
         if (result === 'changed') return false
         if (result === 'anonymous') return { path: '/login', query: { reason: 'session-expired', redirect: internalRedirect(to.fullPath) } }
         if (result === 'failed') return { name: 'AccessDenied', query: { redirect: internalRedirect(to.fullPath), reason: 'permission-read-failed' }, replace: true }

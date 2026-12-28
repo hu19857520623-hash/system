@@ -15,9 +15,27 @@ const primaryWarehouseItems = new Set(['inbound_arrival', 'inbound', 'returns', 
 
 onMounted(() => loadNotifications())
 
+const prefetchedRoutes = new Set<string>()
+
+function prefetchNav(id: string) {
+  const path = app.navRouteMap[id]
+  if (!path || prefetchedRoutes.has(path)) return
+  prefetchedRoutes.add(path)
+  const resolved = router.resolve(path)
+  for (const record of resolved.matched) {
+    const comp = record.components?.default
+    if (typeof comp === 'function') {
+      void Promise.resolve((comp as () => unknown)()).catch(() => {
+        prefetchedRoutes.delete(path)
+      })
+    }
+  }
+}
+
 function navTo(id: string) {
   const path = app.navRouteMap[id]
   if (path) {
+    prefetchNav(id)
     router.push(path)
     emit('close')
   }
@@ -67,6 +85,8 @@ function showChannelHeader(group: NavGroup, index: number): boolean {
           <div
             class="nav-item"
             :class="{ active: isActive(item.id), 'nav-item-primary': primaryWarehouseItems.has(item.id) }"
+            @mouseenter="prefetchNav(item.id)"
+            @focus="prefetchNav(item.id)"
             @click="navTo(item.id)"
           >
             <span class="nav-ico" v-html="getNavIcon(item.id)"></span>
@@ -82,6 +102,8 @@ function showChannelHeader(group: NavGroup, index: number): boolean {
         v-if="app.canViewScreen('async_io')"
         class="nav-item"
         :class="{ active: isActive('async_io') }"
+        @mouseenter="prefetchNav('async_io')"
+        @focus="prefetchNav('async_io')"
         @click="navTo('async_io')"
       >
         <span class="nav-ico" v-html="ICONS.async_io"></span>
@@ -91,6 +113,8 @@ function showChannelHeader(group: NavGroup, index: number): boolean {
         v-if="app.canViewScreen('permissions')"
         class="nav-item"
         :class="{ active: isActive('permissions') }"
+        @mouseenter="prefetchNav('permissions')"
+        @focus="prefetchNav('permissions')"
         @click="navTo('permissions')"
       >
         <span class="nav-ico" v-html="ICONS.permissions"></span>

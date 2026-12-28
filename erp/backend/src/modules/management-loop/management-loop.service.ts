@@ -630,13 +630,48 @@ export class ManagementLoopService {
     if (warehouseCode && !warehouseRows.length) throw new BadRequestException('所选海外仓不存在，请重新选择')
     const codes = warehouseRows.map(row => row.warehouseCode)
     const where = { warehouseCode: { in: codes } }
-    const locations = await db.warehouseLocation.findMany({
-      where, include: { zone: { select: { zoneCode: true, zoneName: true } }, inventoryItems: { where: { qty: { gt: 0 } } } },
-      orderBy: [{ warehouseCode: 'asc' }, { locationCode: 'asc' }],
-    })
-    const productIds = [...new Set(locations.flatMap((loc) => loc.inventoryItems.map((item) => item.productId)))]
-    const products = productIds.length ? await db.product.findMany({ where: { id: { in: productIds } }, select: { id: true, sku: true, lengthCm: true, widthCm: true, heightCm: true, measuredLengthCm: true, measuredWidthCm: true, measuredHeightCm: true, weightKg: true } }) : []
+    const pendingWhere: Prisma.InboundOrderWhereInput = { warehouseCode: { in: codes }, status: { in: INBOUND_PIPELINE_STATUSES } }
+    const [locations, pending] = await Promise.all([
+      db.warehouseLocation.findMany({
+        where,
+        select: {
+          id: true,
+          warehouseCode: true,
+          locationCode: true,
+          maxVolumeCbm: true,
+          maxWeightKg: true,
+          zone: { select: { zoneCode: true, zoneName: true } },
+          inventoryItems: { where: { qty: { gt: 0 } }, select: { productId: true, qty: true } },
+        },
+        orderBy: [{ warehouseCode: 'asc' }, { locationCode: 'asc' }],
+      }),
+      db.inboundOrder.findMany({
+        where: pendingWhere,
+        select: {
+          warehouseCode: true,
+          status: true,
+          items: { select: { productId: true, expectedQty: true, actualQty: true, putawayQty: true } },
+        },
+      }),
+    ])
+    const allProductIds = [
+      ...new Set([
+        ...locations.flatMap((loc) => loc.inventoryItems.map((item) => item.productId)),
+        ...pending.flatMap((order) => order.items.map((item) => item.productId)),
+      ]),
+    ]
+    const products = allProductIds.length
+      ? await db.product.findMany({
+          where: { id: { in: allProductIds } },
+          select: { id: true, sku: true, lengthCm: true, widthCm: true, heightCm: true, measuredLengthCm: true, measuredWidthCm: true, measuredHeightCm: true, weightKg: true },
+        })
+      : []
     const productMap = new Map(products.map((product) => [String(product.id), product]))
+    const itemsByWarehouse = new Map<string, Array<{
+      id: number; warehouseCode: string; zoneCode: string; zoneName: string; locationCode: string
+      maxVolumeCbm: number; usedVolumeCbm: number; maxWeightKg: number; usedWeightKg: number
+      volumeRate: number; weightRate: number; usageRate: number; unknownDimensionQty: number; alertLevel: string
+    }>>()
     const items = locations.map((loc) => {
       let usedVolumeCbm = 0
       let usedWeightKg = 0
@@ -655,29 +690,25 @@ export class ManagementLoopService {
       const volumeRate = maxVolume > 0 ? usedVolumeCbm / maxVolume : 0
       const weightRate = maxWeight > 0 ? usedWeightKg / maxWeight : 0
       const usageRate = Math.max(volumeRate, weightRate)
-      return {
-        id: Number(loc.id), warehouseCode: loc.warehouseCode, zoneCode: loc.zone.zoneCode, zoneName: loc.zone.zoneName,
+      const row = {
+        id: Number(loc.id), warehouseCode: loc.warehouseCode, zoneCode: loc.zone?.zoneCode ?? '', zoneName: loc.zone?.zoneName ?? '',
         locationCode: loc.locationCode, maxVolumeCbm: maxVolume, usedVolumeCbm: round(usedVolumeCbm, 4),
         maxWeightKg: maxWeight, usedWeightKg: round(usedWeightKg, 2), volumeRate: round(volumeRate * 100, 1),
         weightRate: round(weightRate * 100, 1), usageRate: round(usageRate * 100, 1), unknownDimensionQty,
         alertLevel: usageRate >= 0.95 ? 'critical' : usageRate >= 0.9 ? 'high' : usageRate >= 0.8 ? 'warning' : 'normal',
       }
+      const bucket = itemsByWarehouse.get(loc.warehouseCode)
+      if (bucket) bucket.push(row)
+      else itemsByWarehouse.set(loc.warehouseCode, [row])
+      return row
     })
-    const pendingWhere: Prisma.InboundOrderWhereInput = { warehouseCode: { in: codes }, status: { in: INBOUND_PIPELINE_STATUSES } }
-    const pending = await db.inboundOrder.findMany({ where: pendingWhere, include: { items: true } })
-    const pendingProductIds = [...new Set(pending.flatMap((order) => order.items.map((item) => item.productId)))]
-    const pendingProducts = pendingProductIds.length ? await db.product.findMany({
-      where: { id: { in: pendingProductIds } },
-      select: { id: true, lengthCm: true, widthCm: true, heightCm: true, measuredLengthCm: true, measuredWidthCm: true, measuredHeightCm: true },
-    }) : []
-    const pendingProductMap = new Map(pendingProducts.map((product) => [String(product.id), product]))
     const pendingByWarehouse = new Map<string, { qty: number; volumeCbm: number }>()
     for (const order of pending) {
       const bucket = pendingByWarehouse.get(order.warehouseCode) || { qty: 0, volumeCbm: 0 }
       for (const item of order.items) {
         const qty = capacityPendingQty(order.status, item)
         bucket.qty += qty
-        const product = pendingProductMap.get(String(item.productId))
+        const product = productMap.get(String(item.productId))
         const length = toNumber(product?.measuredLengthCm ?? product?.lengthCm)
         const width = toNumber(product?.measuredWidthCm ?? product?.widthCm)
         const height = toNumber(product?.measuredHeightCm ?? product?.heightCm)
@@ -686,7 +717,7 @@ export class ManagementLoopService {
       pendingByWarehouse.set(order.warehouseCode, bucket)
     }
     const warehouses = warehouseRows.map((warehouse) => {
-      const locItems = items.filter((item) => item.warehouseCode === warehouse.warehouseCode)
+      const locItems = itemsByWarehouse.get(warehouse.warehouseCode) || []
       const pendingBucket = pendingByWarehouse.get(warehouse.warehouseCode) || { qty: 0, volumeCbm: 0 }
       return {
         id: warehouse.id,

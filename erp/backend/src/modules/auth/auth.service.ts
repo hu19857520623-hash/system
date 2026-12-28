@@ -84,10 +84,25 @@ export class AuthService {
   }
 
   async profile(userId: number) {
-    const user = await this.prisma.sysUser.findUnique({ where: { id: BigInt(userId) } })
+    const user = await this.prisma.sysUser.findUnique({
+      where: { id: BigInt(userId) },
+      select: {
+        id: true,
+        username: true,
+        realName: true,
+        phone: true,
+        email: true,
+        avatarUrl: true,
+        roleCode: true,
+        workstation: true,
+        lastLoginAt: true,
+      },
+    })
     if (!user) throw new UnauthorizedException('用户不存在')
-    const role = await this.prisma.sysRole.findUnique({ where: { roleCode: user.roleCode } })
-    const permissions = await this.permissions.getUserPermissions(userId, user.roleCode)
+    const [role, permissions] = await Promise.all([
+      this.prisma.sysRole.findUnique({ where: { roleCode: user.roleCode }, select: { roleName: true } }),
+      this.permissions.getUserPermissions(userId, user.roleCode),
+    ])
     return {
       id: Number(user.id),
       username: user.username,

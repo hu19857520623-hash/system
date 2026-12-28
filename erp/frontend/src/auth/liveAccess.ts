@@ -13,10 +13,19 @@ type LiveApp = RouteAccess & {
   refreshProfile: () => Promise<boolean | void>
 }
 
-export function createLiveAccess(router: Router, getApp: () => LiveApp, getToken: () => string) {
+export function createLiveAccess(
+  router: Router,
+  getApp: () => LiveApp,
+  getToken: () => string,
+  options: { navFreshMs?: number; now?: () => number } = {},
+) {
   const checking = ref(false), error = ref(''), notice = ref('')
+  const navFreshMs = options.navFreshMs ?? 15_000
+  const now = options.now ?? Date.now
   let flight: { owner: string; promise: Promise<AccessCheckResult> } | null = null
   let recovery: { owner: string; promise: Promise<AccessCheckResult> } | null = null
+  let lastVerifiedOwner = ''
+  let lastVerifiedAt = 0
   let stopped = false
   const owner = () => `${getToken()}\0${getApp().authenticatedUser?.id || ''}\0${getApp().isAuthenticated}`
   const signature = () => {
@@ -41,6 +50,8 @@ export function createLiveAccess(router: Router, getApp: () => LiveApp, getToken
           return 'failed'
         }
         error.value = ''
+        lastVerifiedOwner = key
+        lastVerifiedAt = now()
         if (signature() !== before) notice.value = '岗位或权限已更新，菜单和可用操作已同步。'
         return 'ready'
       } catch (failure) {
@@ -53,6 +64,16 @@ export function createLiveAccess(router: Router, getApp: () => LiveApp, getToken
       }
     })()
     return current.promise
+  }
+
+  async function refreshForRoute(targetRoute?: { name?: string | symbol | null }): Promise<AccessCheckResult> {
+    const key = owner(), app = getApp()
+    if (stopped || !getToken() || !app.isAuthenticated) return 'anonymous'
+    const fresh = key === lastVerifiedOwner && now() - lastVerifiedAt < navFreshMs
+    if (fresh && targetRoute && isRouteAllowed(targetRoute, app)) {
+      return 'ready'
+    }
+    return refresh()
   }
 
   async function refreshCurrent(): Promise<AccessCheckResult> {
@@ -79,7 +100,7 @@ export function createLiveAccess(router: Router, getApp: () => LiveApp, getToken
     stopped = false
     const checkVisible = () => { if (doc.visibilityState === 'visible') void refreshCurrent() }
     const unsubscribe = subscribePermissionFailures(() => { void refreshCurrent() })
-    const stopWatch = watch(owner, () => { error.value = ''; notice.value = ''; checking.value = !!flight && flight.owner === owner() })
+    const stopWatch = watch(owner, () => { lastVerifiedOwner = ''; lastVerifiedAt = 0; error.value = ''; notice.value = ''; checking.value = !!flight && flight.owner === owner() })
     const stopProfileWatch = watch(() => getApp().profileRevision, () => { error.value = '' })
     const timer = setInterval(checkVisible, 30_000)
     win.addEventListener('focus', checkVisible); doc.addEventListener('visibilitychange', checkVisible)
@@ -89,5 +110,5 @@ export function createLiveAccess(router: Router, getApp: () => LiveApp, getToken
     }
   }
   function clearFeedback() { error.value = ''; notice.value = '' }
-  return { checking, error, notice, refresh, refreshCurrent, start, clearFeedback }
+  return { checking, error, notice, refresh, refreshForRoute, refreshCurrent, start, clearFeedback }
 }

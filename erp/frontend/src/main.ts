@@ -12,6 +12,7 @@ import 'element-plus/theme-chalk/el-notification.css'
 import 'element-plus/theme-chalk/el-loading.css'
 import 'element-plus/theme-chalk/el-popper.css'
 import router from './router'
+import { installChunkRecovery } from './router/chunkRecovery'
 import App from './App.vue'
 import { useThemeStore } from './stores/theme'
 import { failureNotice } from './utils/failureNotice'
@@ -25,5 +26,6 @@ const app = createApp(App)
 const pinia = createPinia()
 app.use(pinia)
 useThemeStore(pinia).init()
+installChunkRecovery(router)
 app.use(router)
 app.mount('#app')

@@ -13,6 +13,8 @@ import { stocktakeImportRows, readStocktakeFile } from '@/features/management/st
 import { downloadCsv } from '@/utils/csv.ts'
 import { ImportValidationError } from '@/utils/importFailureDetail'
 import { showImportFailuresDialog } from '@/utils/importResultFeedback'
+import { useTablePagination } from '@/composables/useTablePagination.ts'
+import ListPagination from '@/components/ListPagination.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -322,12 +324,40 @@ async function submitTransition() {
 }
 
 const capacity = ref<any>({ items: [], warehouses: [], summary: {} })
+const capacityKeyword = ref('')
+const capacityAlertOnly = ref(false)
+const filteredCapacityItems = computed(() => {
+  const list: any[] = Array.isArray(capacity.value?.items) ? capacity.value.items : []
+  const kw = capacityKeyword.value.trim().toLowerCase()
+  return list.filter((row: any) => {
+    if (capacityAlertOnly.value && row.alertLevel === 'normal' && !(Number(row.unknownDimensionQty) > 0)) return false
+    if (!kw) return true
+    return String(row.locationCode || '').toLowerCase().includes(kw)
+      || String(row.zoneName || '').toLowerCase().includes(kw)
+      || String(row.warehouseCode || '').toLowerCase().includes(kw)
+  })
+})
+const {
+  page: capacityPage,
+  pageSize: capacityPageSize,
+  total: capacityTotal,
+  pagedItems: pagedCapacityItems,
+  resetPage: resetCapacityPage,
+} = useTablePagination(filteredCapacityItems, { defaultPageSize: 20 })
+watch([capacityKeyword, capacityAlertOnly, warehouseCode], resetCapacityPage)
+function clampPct(value: unknown) {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 0) return 0
+  return Math.min(100, n)
+}
 const capDialog = ref(false)
 const capForm = reactive({ id: 0, warehouseCode: '', warehouseName: '', totalVolumeCbm: null as number | null })
 const canEditCapacity = computed(() => app.hasPerm('capacity.manage') || app.hasPerm('logistics_wh.manage'))
 async function loadCapacity() {
   const code = warehouseCode.value
-  await readPage('capacity', () => managementLoopApi.capacity({ warehouseCode: code || undefined }), data => { capacity.value = data })
+  await readPage('capacity', () => managementLoopApi.capacity({ warehouseCode: code || undefined }), data => {
+    capacity.value = data || { items: [], warehouses: [], summary: {} }
+  })
 }
 function openWarehouseCap(row?: any) {
   if (savingCapacity.value) return
@@ -376,8 +406,10 @@ async function loadCurrent() {
 }
 
 async function reloadCurrent() {
-  await readPage('warehouses', () => warehouseApi.list({ type: 'overseas' }), rows => { warehouses.value = (Array.isArray(rows) ? rows : rows.items || []).map(mapWarehouse) })
-  await loadCurrent()
+  await Promise.all([
+    readPage('warehouses', () => warehouseApi.list({ type: 'overseas' }), rows => { warehouses.value = (Array.isArray(rows) ? rows : rows.items || []).map(mapWarehouse) }),
+    loadCurrent(),
+  ])
 }
 onMounted(reloadCurrent)
 watch(() => route.path, loadCurrent)
@@ -517,23 +549,31 @@ watch(warehouseCode, loadCurrent)
         <el-table-column label="仓级上限 m³" width="130"><template #default="s">{{ s.row.capacitySet ? s.row.totalVolumeCbm : '未设置' }}</template></el-table-column>
         <el-table-column prop="usedVolumeCbm" label="已用 m³" width="110" />
         <el-table-column prop="pendingVolumeCbm" label="待入库 m³" width="120" />
-        <el-table-column label="仓级使用率" width="160"><template #default="s"><el-progress v-if="s.row.capacitySet" :percentage="Math.min(100, s.row.usageRate)" :status="s.row.usageRate >= 95 ? 'exception' : s.row.usageRate >= 80 ? 'warning' : 'success'" /><span v-else class="hint">未设置上限</span></template></el-table-column>
+        <el-table-column label="仓级使用率" width="160"><template #default="s"><el-progress v-if="s.row.capacitySet" :percentage="clampPct(s.row.usageRate)" :status="s.row.usageRate >= 95 ? 'exception' : s.row.usageRate >= 80 ? 'warning' : 'success'" /><span v-else class="hint">未设置上限</span></template></el-table-column>
         <el-table-column label="预计 %" width="110"><template #default="s">{{ s.row.capacitySet ? s.row.projectedRate : '未设置上限' }}</template></el-table-column>
         <el-table-column prop="locationMaxVolumeCbm" label="库位合计 m³" width="120" />
         <el-table-column prop="alertLevel" label="仓级预警" width="110"><template #default="s"><el-tag :type="!s.row.capacitySet ? 'info' : s.row.alertLevel === 'critical' ? 'danger' : s.row.alertLevel === 'normal' ? 'success' : 'warning'">{{ s.row.capacitySet ? alertLevel(s.row.alertLevel) : '未设置上限' }}</el-tag></template></el-table-column>
         <el-table-column v-if="canEditCapacity" label="操作" width="90"><template #default="s"><el-button link type="primary" :disabled="loading || !!readErrors.capacity" @click="openWarehouseCap(s.row)">设置</el-button></template></el-table-column>
       </el-table>
-      <el-table :data="capacity.items" :empty-text="readErrors.capacity ? '未能读取库位容量，请重新查询' : '暂无库位记录'" stripe height="420">
+      <div class="toolbar" style="margin-bottom: 12px">
+        <div class="toolbar-filters">
+          <el-input v-model="capacityKeyword" clearable placeholder="搜索库位 / 库区 / 仓库" style="width: 240px" />
+          <el-checkbox v-model="capacityAlertOnly">仅看预警或尺寸缺失</el-checkbox>
+        </div>
+        <span class="hint">共 {{ capacityTotal }} 个库位</span>
+      </div>
+      <el-table :data="pagedCapacityItems" :empty-text="readErrors.capacity ? '未能读取库位容量，请重新查询' : '暂无库位记录'" stripe height="420">
         <el-table-column prop="warehouseCode" label="仓库" width="130" />
         <el-table-column prop="zoneName" label="库区" width="110" />
         <el-table-column prop="locationCode" label="库位" width="150" />
         <el-table-column prop="usedVolumeCbm" label="已用体积 m³" width="120" />
         <el-table-column prop="maxVolumeCbm" label="最大体积 m³" width="120" />
-        <el-table-column prop="volumeRate" label="体积使用率" width="150"><template #default="s"><el-progress :percentage="Math.min(100, s.row.volumeRate)" :status="s.row.volumeRate >= 95 ? 'exception' : s.row.volumeRate >= 80 ? 'warning' : 'success'" /></template></el-table-column>
+        <el-table-column prop="volumeRate" label="体积使用率" width="150"><template #default="s"><el-progress :percentage="clampPct(s.row.volumeRate)" :status="s.row.volumeRate >= 95 ? 'exception' : s.row.volumeRate >= 80 ? 'warning' : 'success'" /></template></el-table-column>
         <el-table-column prop="weightRate" label="重量使用率" width="130" />
         <el-table-column prop="unknownDimensionQty" label="尺寸缺失" width="100" />
         <el-table-column prop="alertLevel" label="预警级别" width="110"><template #default="s"><el-tag :type="s.row.alertLevel === 'critical' ? 'danger' : s.row.alertLevel === 'normal' ? 'success' : 'warning'">{{ alertLevel(s.row.alertLevel) }}</el-tag></template></el-table-column>
       </el-table>
+      <ListPagination v-model:page="capacityPage" v-model:page-size="capacityPageSize" :total="capacityTotal" />
     </el-card>
 
     <el-dialog :close-on-click-modal="false" :close-on-press-escape="!stocktakeBusy" :show-close="!stocktakeBusy" v-model="stocktakeDialog" title="创建盘点计划" width="760px">

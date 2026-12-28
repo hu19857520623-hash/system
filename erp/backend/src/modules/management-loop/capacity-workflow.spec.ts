@@ -47,7 +47,7 @@ describe('容量范围及事务刷新', () => {
   })
   it('never touches another warehouse and does not downgrade capacity alarms when dimensions are missing', async () => {
     const f = fixture(); f.db.inboundOrder.findMany.mockResolvedValue([])
-    f.db.warehouseLocation.findMany.mockResolvedValue([{ id: 5n, warehouseCode: 'A', locationCode: 'A-01', maxVolumeCbm: 1, maxWeightKg: 0, zone: {}, inventoryItems: [{ productId: 7n, qty: 1 },{ productId: 9n, qty: 2 }] }])
+    f.db.warehouseLocation.findMany.mockResolvedValue([{ id: 5n, warehouseCode: 'A', locationCode: 'A-01', maxVolumeCbm: 1, maxWeightKg: 0, zone: null, inventoryItems: [{ productId: 7n, qty: 1 },{ productId: 9n, qty: 2 }] }])
     await f.service.refreshCapacityAlerts({ clientRequestId: 'capacity-only-A', warehouseCode: 'A' },31)
     expect(f.db.capacityAlert.updateMany.mock.calls[0][0].where.warehouseCode).toEqual({ in: ['A'] })
     expect(f.db.capacityAlert.createMany.mock.calls[0][0].data).toEqual(expect.arrayContaining([expect.objectContaining({ locationCode: 'A-01', alertType: 'capacity', alertLevel: 'critical' }),expect.objectContaining({ locationCode: 'A-01', alertType: 'missing_dimensions', alertLevel: 'warning' })]))

@@ -7,6 +7,6 @@ import { createErpRouteGuard } from './routeAccess'
 
 const router = createRouter({ history: createWebHistory(), routes })
 export const liveAccess = createLiveAccess(router, useAppStore, getAccessToken)
-router.beforeEach(createErpRouteGuard(useAppStore, liveAccess.refresh))
+router.beforeEach(createErpRouteGuard(useAppStore, liveAccess.refreshForRoute))
 
 export default router
