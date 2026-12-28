@@ -6,6 +6,7 @@ import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,7 +27,9 @@ class ErpClient(
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val requestGuard = InFlightRequestGuard()
     private val http = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .pingInterval(25, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
         .callTimeout(50, TimeUnit.SECONDS)
@@ -211,6 +214,10 @@ class ErpClient(
 
     suspend fun outboundDetail(id: Int): OutboundOrder = withContext(Dispatchers.IO) {
         gson.fromJson(get("/outbound/$id"), OutboundOrder::class.java)
+    }
+
+    suspend fun claimPick(id: Int): OutboundOrder = withContext(Dispatchers.IO) {
+        gson.fromJson(postJson("/outbound/$id/claim-pick", emptyMap<String, Any?>()), OutboundOrder::class.java)
     }
 
     suspend fun pickSuggestions(id: Int): PickSuggestions = withContext(Dispatchers.IO) {
@@ -414,7 +421,7 @@ class ErpClient(
 
     private fun execute(request: Request, requireAuth: Boolean, clientRequestId: String?): JsonElement {
         val journalStarted = System.nanoTime()
-        if (request.method != "GET" && requireAuth) journal?.flushBeforeRequest()
+        if (request.method != "GET" && requireAuth && clientRequestId != null) journal?.flushBeforeRequest()
         val scope = request.tag(AuthRequestScope::class.java) ?: replayScope.get()
         scope?.let(::requireCurrentScope)
         if (!isNetworkOnline()) {

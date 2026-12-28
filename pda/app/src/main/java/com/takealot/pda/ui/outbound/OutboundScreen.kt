@@ -71,6 +71,9 @@ import com.takealot.pda.ui.theme.PdaText
 import com.takealot.pda.ui.theme.PdaWarn
 import com.takealot.pda.ui.i18n.tr
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -104,7 +107,6 @@ class OutboundViewModel : ViewModel() {
     var locationSuggestions by mutableStateOf<Map<Int, List<String>>>(emptyMap())
     var selectedSku by mutableStateOf<String?>(null)
     private var scannedPickLocation: String? = null
-    var pickScanMode by mutableStateOf("carton")
     var cartons by mutableStateOf(listOf(OutboundCartonDraft()))
     var trackingNo by mutableStateOf("")
     var carrier by mutableStateOf("")
@@ -124,7 +126,7 @@ class OutboundViewModel : ViewModel() {
     init {
         viewModelScope.launch {
             for ((queued, queuedOrderId) in scanQueue) {
-                while (busy) delay(40)
+                while (busy) delay(4)
                 pendingScanCount = (pendingScanCount - 1).coerceAtLeast(0)
                 if (queuedOrderId != order?.id) {
                     feedback = Feedback(false, "单据已切换，上一单据排队的扫码未录入，请核对后重新扫描")
@@ -145,7 +147,6 @@ class OutboundViewModel : ViewModel() {
             "ship" -> "ship"
             else -> "pick"
         }
-        pickScanMode = session.pickScanMode
         feedback = null; scan = ""; order = null; lines = emptyList()
         selectedSku = null; scannedPickLocation = null
         loadList()
@@ -205,19 +206,25 @@ class OutboundViewModel : ViewModel() {
                     "review" -> listOf("picked", "reviewing")
                     else -> listOf("packed")
                 }
-                val pages = mutableListOf<com.takealot.pda.data.PageResult<OutboundOrder>>()
-                for (status in statuses) {
-                    if (!isCurrent()) return@launch
-                    pages += api.outboundList(
-                        status = status,
-                        pickerId = null,
-                        warehouseCode = warehouse,
-                        pageSize = 50,
-                        page = requestedPage,
-                    )
+                val pages = coroutineScope {
+                    statuses.map { status ->
+                        async {
+                            api.outboundList(
+                                status = status,
+                                pickerId = null,
+                                warehouseCode = warehouse,
+                                pageSize = 50,
+                                page = requestedPage,
+                            )
+                        }
+                    }.awaitAll()
                 }
+                if (!isCurrent()) return@launch
                 if (isCurrent()) {
-                    val result = mergeWorkListPages(list, pages, requestedPage, { it.id }) { !it.isProblem && it.warehouseCode == warehouse }
+                    val result = mergeWorkListPages(list, pages, requestedPage, { it.id }) {
+                        !it.isProblem && it.warehouseCode == warehouse &&
+                            (requestedMode != "pick" || it.statusKey == "pending_pick" || it.pickerId == null || it.pickerId == userId)
+                    }
                     list = result.items
                     listNextPage = result.nextPage
                     listHasMore = result.hasMore
@@ -258,12 +265,18 @@ class OutboundViewModel : ViewModel() {
     }
 
     private suspend fun runScan(code: String) {
-        busy = true; feedback = Feedback(false, "正在处理 ${displaySku(code)}…", processing = true)
+        busy = true
         val journal = PdaApp.instance.workJournal
-        val recordId = journal.beginScan("outbound", mode, code, order?.id, order?.no)
+        var recordId: String? = null
         var pickCountApplied = false
         try {
-            if (order == null) { openByCode(code); journal.acknowledge(recordId, feedback?.message); return }
+            if (order == null) {
+                feedback = Feedback(false, "正在打开 ${displaySku(code)}…", processing = true)
+                recordId = journal.beginScan("outbound", mode, code, null, null)
+                openByCode(code)
+                journal.acknowledge(recordId, feedback?.message)
+                return
+            }
             if (mode == "ship") {
                 throw ErpException("已绑定出库单，请点击确认发运")
             }
@@ -277,7 +290,8 @@ class OutboundViewModel : ViewModel() {
                     scannedPickLocation = locationTask.locationCode
                     selectedSku = locationTask.taskKey
                     feedback = Feedback(true, "库位 ${locationTask.locationCode}，请扫描本库位待拣 SKU")
-                    saveProgress(); journal.acknowledge(recordId, feedback?.message); return
+                    saveProgress()
+                    return
                 }
                 requireUniqueScanSku(lines.filter { it.matchesScan(code) }.map { it.sku })
                 val selected = lines.pickTaskAtLocation(scannedPickLocation, code)
@@ -288,9 +302,8 @@ class OutboundViewModel : ViewModel() {
                     lines = nextLines
                     selectedSku = selected.taskKey
                     pickCountApplied = true
-                    val modeHint = if (pickScanMode == "carton") "按箱" else "逐件"
-                    feedback = Feedback(true, "已计数 · ${displaySku(code)}\n$modeHint ${selected.locationCode} · ${displaySku(selected.sku)} $nextQty/${selected.qty}", pickCounted = true)
-                    journal.acknowledge(recordId, feedback?.message); return
+                    feedback = Feedback(true, "已计数 · ${displaySku(code)}\n逐件 ${selected.locationCode} · ${displaySku(selected.sku)} $nextQty/${selected.qty}", pickCounted = true)
+                    return
                 }
                 val skuTask = lines.firstOrNull { !it.done && !it.taskKey.endsWith("@SHORT") && it.matchesScan(code) }
                 if (skuTask != null) {
@@ -310,12 +323,18 @@ class OutboundViewModel : ViewModel() {
                     selectedSku = line.taskKey
                     lines = lines.map { if (it.taskKey == line.taskKey) it.copy(scannedQty = nextQty) else it }
                     feedback = Feedback(true, "${displaySku(line.sku)} $nextQty/${line.qty}")
-                    saveProgress(); journal.acknowledge(recordId, feedback?.message); return
+                    saveProgress()
+                    return
                 }
                 if (lines.any { it.matchesScan(code) }) {
                     throw ErpException("该 SKU 已复核完成，请扫描下一件")
                 }
             }
+            if (lines.any { it.scannedQty > 0 }) {
+                throw ErpException("未识别的条码，且当前单据已有扫码进度；如需换单请先提交或点「换单」")
+            }
+            feedback = Feedback(false, "正在打开 ${displaySku(code)}…", processing = true)
+            recordId = journal.beginScan("outbound", mode, code, order?.id, order?.no)
             openByCode(code)
             journal.acknowledge(recordId, feedback?.message)
         } catch (e: Exception) {
@@ -329,17 +348,25 @@ class OutboundViewModel : ViewModel() {
                 unknownScanCode = code
                 unknownScanRemark = ""
             }
-            if (journal.isRetriable(e)) journal.retainForRetry(recordId, feedback?.message)
-            else journal.fail(recordId, feedback?.message)
+            if (recordId != null) {
+                if (journal.isRetriable(e)) journal.retainForRetry(recordId, feedback?.message)
+                else journal.fail(recordId, feedback?.message)
+            }
         }
         finally { busy = false }
     }
 
     private suspend fun openByCode(code: String) {
-        val page = api.outboundList(keyword = code, warehouseCode = session.warehouseCode.ifBlank { null }, pageSize = 20)
-        val match = page.items.orEmpty().firstOrNull { it.no.equals(code, true) }
-            ?: throw ErpException("未找到出库单 $code")
-        loadOrder(match.id)
+        val cached = list.firstOrNull { it.no.equals(code, true) }
+        val targetId = if (cached != null && cached.id > 0) {
+            cached.id
+        } else {
+            val page = api.outboundList(keyword = code, warehouseCode = session.warehouseCode.ifBlank { null }, pageSize = 20)
+            val match = page.items.orEmpty().firstOrNull { it.no.equals(code, true) }
+                ?: throw ErpException("未找到出库单 $code")
+            match.id
+        }
+        loadOrder(targetId)
     }
 
     fun openOrder(id: Int) {
@@ -356,9 +383,89 @@ class OutboundViewModel : ViewModel() {
     }
 
     private suspend fun loadOrder(id: Int) {
-        val detail = api.outboundDetail(id)
+        val detail = if (mode == "pick") api.claimPick(id) else api.outboundDetail(id)
         if (detail.id != id) throw ErpException("出库单详情与所选单据不一致，请返回列表刷新后重试")
         applyOrderDetail(detail)
+    }
+
+    fun refreshRemainingLocations() {
+        val current = order ?: return
+        if (mode != "pick" || busy || pendingScanCount > 0) return
+        busy = true
+        feedback = Feedback(false, "正在刷新剩余库位建议…", processing = true)
+        viewModelScope.launch {
+            try {
+                val suggestions = api.pickSuggestions(current.id).itemList
+                val doneByItemId = lines.filter { it.done && !it.taskKey.endsWith("@SHORT") }.groupBy { it.id }
+                val rebuilt = mutableListOf<LocalPickLine>()
+                val shortages = mutableListOf<String>()
+                for (row in suggestions) {
+                    val keptDone = doneByItemId[row.id].orEmpty()
+                    val alreadyDoneQty = keptDone.sumOf { it.scannedQty }
+                    val doneByLoc = keptDone.groupBy { it.locationCode.uppercase() }.mapValues { (_, v) -> v.sumOf { it.scannedQty } }
+                    rebuilt.addAll(keptDone)
+                    var remainingNeed = (row.qty - alreadyDoneQty).coerceAtLeast(0)
+                    if (remainingNeed <= 0) continue
+                    for (allocation in row.suggestions.orEmpty()) {
+                        if (remainingNeed <= 0) break
+                        val loc = allocation.locationCode.orEmpty().trim().uppercase()
+                        if (loc.isBlank()) continue
+                        val alreadyClaimedHere = doneByLoc[loc] ?: 0
+                        val usable = (allocation.available - alreadyClaimedHere).coerceAtLeast(0)
+                        if (usable <= 0) continue
+                        val take = minOf(remainingNeed, usable)
+                        val key = if (rebuilt.any { it.taskKey == "${row.id}@$loc" }) "${row.id}@$loc#R" else "${row.id}@$loc"
+                        rebuilt.add(
+                            LocalPickLine(
+                                id = row.id,
+                                sku = row.sku.orEmpty(),
+                                productName = row.productName.orEmpty(),
+                                qty = take,
+                                locationCode = loc,
+                                scannedQty = 0,
+                                taskKey = key,
+                                barcode = row.barcode.orEmpty(),
+                                platformBarcode = row.platformBarcode.orEmpty(),
+                                customerCode = current.customerCode,
+                            ),
+                        )
+                        remainingNeed -= take
+                    }
+                    if (remainingNeed > 0) {
+                        shortages.add("${displaySku(row.sku.orEmpty(), current.customerCode)} 缺 $remainingNeed")
+                        rebuilt.add(
+                            LocalPickLine(
+                                id = row.id,
+                                sku = row.sku.orEmpty(),
+                                productName = "${row.productName.orEmpty()}（库存不足）",
+                                qty = remainingNeed,
+                                locationCode = "库存不足",
+                                scannedQty = 0,
+                                taskKey = "${row.id}@SHORT",
+                                barcode = row.barcode.orEmpty(),
+                                platformBarcode = row.platformBarcode.orEmpty(),
+                                customerCode = current.customerCode,
+                            ),
+                        )
+                    }
+                }
+                if (rebuilt.isEmpty()) throw ErpException("暂无可用库位，请确认已完成上架")
+                locationSuggestions = suggestions.associate { row -> row.id to row.suggestions.orEmpty().mapNotNull { it.locationCode?.trim()?.uppercase() } }
+                lines = rebuilt
+                scannedPickLocation = null
+                selectedSku = null
+                saveProgress(rebuilt, null)
+                feedback = if (shortages.isNotEmpty()) {
+                    Feedback(false, "已刷新剩余库位，以下 SKU 仍有缺口：${shortages.joinToString("、")}")
+                } else {
+                    Feedback(true, "已按实时库存刷新剩余库位（已完成行已保留），请先扫新库位继续拣货")
+                }
+            } catch (e: Exception) {
+                feedback = Feedback(false, e.message ?: "刷新库位失败，请重试")
+            } finally {
+                busy = false
+            }
+        }
     }
 
     private fun verifyWorkWarehouse(detail: OutboundOrder) {
@@ -377,7 +484,24 @@ class OutboundViewModel : ViewModel() {
         if (mode == "pick") {
             if (detail.statusKey !in setOf("pending_pick", "picking")) throw ErpException("当前状态「${outboundStatusLabel(detail.statusKey)}」不可拣货")
             nextOrder = detail
-            val suggestions = api.pickSuggestions(detail.id).itemList
+            val suggestions = if (detail.itemList.isNotEmpty() && detail.itemList.all { it.suggestedLocations != null }) {
+                detail.itemList.map { item ->
+                    com.takealot.pda.data.PickSuggestionLine(
+                        id = item.id,
+                        sku = item.sku,
+                        barcode = item.barcode,
+                        platformBarcode = item.platformBarcode,
+                        productName = item.productName,
+                        qty = item.qty,
+                        pickedQty = item.pickedQty,
+                        locationCode = item.locationCode,
+                        suggestions = item.suggestedLocations,
+                        uncovered = item.locationUncovered,
+                    )
+                }
+            } else {
+                api.pickSuggestions(detail.id).itemList
+            }
             val shortages = suggestions.filter { it.uncovered > 0 }
             if (shortages.isNotEmpty()) {
                 shortageNotice = "库位库存不足：${shortages.joinToString("、") { "${displaySku(it.sku.orEmpty(), detail.customerCode)} 缺 ${it.uncovered}" }}；可先拣有库存数量，再登记短拣"
@@ -423,12 +547,7 @@ class OutboundViewModel : ViewModel() {
 
     private fun nextPickQty(current: Int, target: Int): Int {
         if (target <= 0) return 0
-        return if (pickScanMode == "carton") target else minOf(target, current + 1)
-    }
-
-    fun applyPickScanMode(mode: String) {
-        pickScanMode = if (mode == "piece") "piece" else "carton"
-        session.pickScanMode = pickScanMode
+        return minOf(target, current + 1)
     }
 
     private fun saveProgress(progressLines: List<LocalPickLine> = lines, selectedTask: String? = selectedSku) {
@@ -789,31 +908,20 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
                 ) {
                     KeyValue("客户", order.customerName.orEmpty())
                     KeyValue("仓库", order.warehouseCode.orEmpty())
-                    TextButton(onClick = { vm.clearOrder() }, enabled = !vm.busy && vm.pendingScanCount == 0) { Text("换单", color = PdaAccent) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        if (vm.mode == "pick" && vm.lines.any { !it.done }) {
+                            TextButton(onClick = { vm.refreshRemainingLocations() }, enabled = !vm.busy && vm.pendingScanCount == 0) { Text("刷新剩余库位", color = PdaWarn) }
+                        }
+                        TextButton(onClick = { vm.clearOrder() }, enabled = !vm.busy && vm.pendingScanCount == 0) { Text("换单", color = PdaAccent) }
+                    }
                 }
                 if (reviewAwaitingStart) {
                     Text("该单已拣货。确认实物与单据一致后，再开始复核；开始后会记录复核人。", color = PdaWarn, fontSize = 13.sp)
                     BigButton(if (vm.reviewStartNeedsCheck) "核对复核状态" else "开始复核", onClick = { vm.startReview() }, enabled = !vm.busy, color = PdaWarn)
                 }
                 if (vm.mode == "pick") {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = { vm.applyPickScanMode("carton") },
-                            modifier = Modifier.weight(1f).background(
-                                if (vm.pickScanMode == "carton") PdaAccent.copy(alpha = 0.25f) else PdaSurface2,
-                                RoundedCornerShape(8.dp),
-                            ),
-                        ) { Text("按箱扫", color = if (vm.pickScanMode == "carton") PdaAccent else PdaMuted) }
-                        TextButton(
-                            onClick = { vm.applyPickScanMode("piece") },
-                            modifier = Modifier.weight(1f).background(
-                                if (vm.pickScanMode == "piece") PdaAccent.copy(alpha = 0.25f) else PdaSurface2,
-                                RoundedCornerShape(8.dp),
-                            ),
-                        ) { Text("逐件扫", color = if (vm.pickScanMode == "piece") PdaAccent else PdaMuted) }
-                    }
                     Text(
-                        if (vm.pickScanMode == "carton") "扫一次 SKU 记本库位剩余件数，不必逐件" else "每扫一次 SKU +1",
+                        "强制逐件拣货：先扫库位，再逐件扫描 SKU 或商品条码，每扫一次 +1",
                         color = PdaMuted,
                         fontSize = 12.sp,
                     )
@@ -834,7 +942,7 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
                                 Text(line.locationCode.ifBlank { "未填" }, color = PdaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             }
                             if (vm.mode == "pick") Text(
-                                if (vm.pickScanMode == "carton") "先扫库位，再扫 SKU 或商品条码；按箱一次记满 ${line.qty}" else "先扫库位，再扫 SKU 或商品条码；逐件扫满 ${line.qty}",
+                                "先扫库位，再逐件扫描 SKU 或商品条码（每扫一件 +1，扫满 ${line.qty} 件）",
                                 color = PdaAccent,
                                 fontSize = 12.sp,
                             )

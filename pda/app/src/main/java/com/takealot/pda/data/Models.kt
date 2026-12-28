@@ -164,6 +164,8 @@ data class OutboundItem(
     val needsRelabel: Boolean = true,
     val newBarcode: String? = null,
     val relabelScannedAt: String? = null,
+    val suggestedLocations: List<PickLocationSuggestion>? = null,
+    val locationUncovered: Int = 0,
 )
 
 data class OutboundLabelAttachment(

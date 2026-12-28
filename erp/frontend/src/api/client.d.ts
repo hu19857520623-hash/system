@@ -116,6 +116,7 @@ export function triggerBrowserDownload(
 
 export interface OutboundApi extends ApiGroup {
   detail(id: number | string): Promise<any>
+  batchPickDetails(ids: Array<number | string>): Promise<{ items: any[] }>
   reviewQueue(params?: Record<string, unknown>): Promise<any>
   scanLookup(code: string): Promise<any>
   reviewStation(id: number | string): Promise<any>

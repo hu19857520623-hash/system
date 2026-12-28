@@ -373,6 +373,98 @@ export class OutboundQueryHelper {
     return { ...item, items }
   }
 
+  /**
+   * 批量获取拣货清单明细：
+   * 1) 单次查询 + 批量 enrich，避免前端逐单串行请求；
+   * 2) 按勾选顺序对同仓同 SKU 的货架库位做虚拟顺序扣减，防止多张单重复推荐同一库位超出实物库存。
+   */
+  async batchPickDetails(rawIds: number[]) {
+    const ids = [...new Set(
+      (Array.isArray(rawIds) ? rawIds : [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isSafeInteger(id) && id > 0),
+    )]
+    if (!ids.length) throw new BadRequestException('请选择需要打印的出库单')
+    if (ids.length > 200) throw new BadRequestException('单次批量打印最多支持 200 张出库单')
+
+    const rows = await this.prisma.outboundOrder.findMany({
+      where: { id: { in: ids.map((id) => BigInt(id)) } },
+      include: {
+        items: { include: { pickAllocations: { where: { status: { not: 'cancelled' } }, orderBy: { id: 'asc' } } } },
+        attachments: { orderBy: { id: 'asc' } },
+      },
+    })
+    const rowById = new Map(rows.map((row) => [Number(row.id), row]))
+    const orderedRows = ids.map((id) => rowById.get(id)).filter(Boolean) as typeof rows
+    if (!orderedRows.length) throw new NotFoundException('未找到可打印的出库单')
+
+    const enrich = this.callbacks.enrichOrders ?? ((list, client) => this.enrichOrders(list, client))
+    const enriched = await enrich(orderedRows, this.prisma)
+
+    const warehouses = new Set<string>()
+    const skus = new Set<string>()
+    for (let idx = 0; idx < orderedRows.length; idx++) {
+      const raw = orderedRows[idx]
+      const pickStatus = raw.status === 'exception' ? raw.exceptionFromStatus : raw.status
+      if (pickStatus !== 'pending_pick' && pickStatus !== 'picking') continue
+      for (const line of enriched[idx].items || []) {
+        if (line.pickAllocations?.length || line.pickedQty > 0) continue
+        if (raw.warehouseCode) warehouses.add(raw.warehouseCode)
+        if (line.sku) skus.add(line.sku)
+      }
+    }
+
+    // 构造按 FIFO 排序的可变库位余量池，按订单顺序依次扣减
+    const poolByWhSku = new Map<string, Array<{ locationCode: string; remaining: number }>>()
+    if (warehouses.size && skus.size) {
+      const locs = await this.prisma.inventoryLocation.findMany({
+        where: {
+          warehouseCode: { in: [...warehouses] },
+          sku: { in: [...skus] },
+          qty: { gt: 0 },
+        },
+        orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }],
+      })
+      for (const loc of locs) {
+        const key = `${loc.warehouseCode}::${loc.sku}`
+        let bins = poolByWhSku.get(key)
+        if (!bins) {
+          bins = []
+          poolByWhSku.set(key, bins)
+        }
+        const existing = bins.find((b) => b.locationCode === loc.locationCode)
+        if (existing) existing.remaining += loc.qty
+        else bins.push({ locationCode: loc.locationCode, remaining: loc.qty })
+      }
+    }
+
+    const items = enriched.map((order, idx) => {
+      const raw = orderedRows[idx]
+      const pickStatus = raw.status === 'exception' ? raw.exceptionFromStatus : raw.status
+      const showSuggestions = pickStatus === 'pending_pick' || pickStatus === 'picking'
+      const lines = (order.items || []).map((line: any) => {
+        if (!showSuggestions || line.pickAllocations?.length || line.pickedQty > 0) {
+          return { ...line, suggestedLocations: [], locationUncovered: 0 }
+        }
+        const bins = poolByWhSku.get(`${raw.warehouseCode}::${line.sku}`) || []
+        const suggestions: { locationCode: string; pickQty: number; available: number }[] = []
+        let need = Number(line.qty) || 0
+        for (const bin of bins) {
+          if (need <= 0) break
+          if (bin.remaining <= 0) continue
+          const take = Math.min(need, bin.remaining)
+          suggestions.push({ locationCode: bin.locationCode, pickQty: take, available: bin.remaining })
+          bin.remaining -= take
+          need -= take
+        }
+        return { ...line, suggestedLocations: suggestions, locationUncovered: Math.max(0, need) }
+      })
+      return { ...order, items: lines }
+    })
+
+    return { items }
+  }
+
   async pickers() {
     const rows = await this.prisma.sysUser.findMany({ where: { status: 1 },
       select: { id: true, username: true, realName: true, workstation: true, roleCode: true }, orderBy: { id: 'asc' } })

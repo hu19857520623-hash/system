@@ -419,6 +419,7 @@ export const outboundApi = {
   reviewStation: (id) => api.get(`/outbound/${id}/review-station`),
   completeReviewRelabel: (id, data) => api.post(`/outbound/${id}/complete-review-relabel`, data || {}),
   startReview: (id) => api.post(`/outbound/${id}/start-review`, {}),
+  batchPickDetails: (ids) => api.post('/outbound/batch-pick-details', { ids }),
   downloadPickList: (id) => openHtmlPrint(`/outbound/${id}/pick-list`),
   pack: (id, data) => api.post(`/outbound/${id}/pack`, data || {}),
   packRequest: (id, requestId) => api.get(`/outbound/${id}/pack-requests/${encodeURIComponent(requestId)}`),

@@ -130,6 +130,12 @@ export class OutboundController {
     return this.service.scanLookupForReview(code)
   }
 
+  @RequireAnyPerm('outbound.pick', 'outbound.export', 'outbound.view')
+  @Post('batch-pick-details')
+  batchPickDetails(@Body() body: { ids?: number[] }) {
+    return this.service.batchPickDetails(body?.ids || [])
+  }
+
   @RequirePerms('outbound.pick')
   @Post('assign-picker')
   assignPicker(@Body() body: AssignPickerDto, @CurrentUser('userId') userId: number) {
@@ -272,6 +278,12 @@ export class OutboundController {
   @Post(':id/pick-requests/:requestId/cancel')
   cancelPickRequest(@Param('id', ParseIntPipe) id: number, @Param('requestId') requestId: string, @CurrentUser('userId') userId: number) {
     return this.service.cancelPickRequest(id, requestId, userId)
+  }
+
+  @RequirePerms('outbound.pick')
+  @Post(':id/claim-pick')
+  claimPick(@Param('id', ParseIntPipe) id: number, @CurrentUser('userId') userId: number) {
+    return this.service.claimPick(id, userId)
   }
 
   @RequirePerms('outbound.pick')

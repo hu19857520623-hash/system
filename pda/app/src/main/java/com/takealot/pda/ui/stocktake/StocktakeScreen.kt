@@ -81,7 +81,7 @@ class StocktakeViewModel : ViewModel() {
     init {
         viewModelScope.launch {
             for ((queued, queuedOrderId) in scanQueue) {
-                while (busy) delay(40)
+                while (busy) delay(4)
                 pendingScanCount = (pendingScanCount - 1).coerceAtLeast(0)
                 if (queuedOrderId != plan?.id) {
                     feedback = Feedback(false, "单据已切换，上一单据排队的扫码未录入，请核对后重新扫描")

@@ -7,7 +7,7 @@ function fixture() {
     $queryRaw:jest.fn().mockResolvedValue([]),
     sysUser:{findUnique:jest.fn(async()=>({realName:'测试拣货员',username:'test_picker'}))},
     operationLog:{findFirst:jest.fn(async()=>receipt),create:jest.fn(async({data}:any)=>{receipt=data;return data})},
-    outboundOrder:{findUnique:jest.fn(async()=>structuredClone(order)),updateMany:jest.fn(async({data}:any)=>{Object.assign(order,data);return {count:1}})},
+    outboundOrder:{findUnique:jest.fn(async()=>structuredClone(order)),update:jest.fn(async({data}:any)=>{Object.assign(order,data);return structuredClone(order)}),updateMany:jest.fn(async({data}:any)=>{Object.assign(order,data);return {count:1}})},
     warehouseLocation:{findFirst:jest.fn(async()=>({id:1n}))},outboundPickAllocation:{create:jest.fn()},outboundOrderItem:{update:jest.fn()},
   }
   const db:any={...tx,$transaction:(fn:any)=>{const result=tail.then(()=>fn(tx));tail=result.catch(()=>{});return result}}
@@ -97,5 +97,17 @@ describe('pick original receipt binding and serialized replay',()=>{
     await expect(f.service.pick(61,f.payload,77)).resolves.toMatchObject({status:'picked'})
     expect(f.order.pickerId).toBe(77n)
     expect(f.mutation.deductLocationQtyFifo).toHaveBeenCalledTimes(1)
+  })
+  it('claimPick atomically binds pending_pick to scanner, allows same-picker re-scan, and blocks another picker',async()=>{
+    const f=fixture();f.order.status='pending_pick';f.order.pickerId=null
+    await expect(f.service.claimPick(61,77)).resolves.toMatchObject({id:61,status:'picking'})
+    expect(f.order.status).toBe('picking')
+    expect(f.order.pickerId).toBe(77n)
+    expect(f.tx.outboundOrder.update).toHaveBeenCalledTimes(1)
+    // Same picker re-scan is idempotent
+    await expect(f.service.claimPick(61,77)).resolves.toMatchObject({id:61,status:'picking'})
+    expect(f.tx.outboundOrder.update).toHaveBeenCalledTimes(1)
+    // Different picker is blocked with conflict message
+    await expect(f.service.claimPick(61,88)).rejects.toThrow('已被')
   })
 })

@@ -158,7 +158,7 @@ class InboundViewModel : ViewModel() {
     init {
         viewModelScope.launch {
             for (queued in scanQueue) {
-                while (busy) delay(40)
+                while (busy) delay(4)
                 pendingScanCount = (pendingScanCount - 1).coerceAtLeast(0)
                 if (queued.mode != mode || queued.generation != workGeneration) {
                     feedback = Feedback(false, "作业已切换，上一作业排队的扫码未提交，请核对后重新扫描")

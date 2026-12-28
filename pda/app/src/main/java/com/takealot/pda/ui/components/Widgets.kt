@@ -59,6 +59,80 @@ import com.takealot.pda.ui.theme.PdaSurface2
 import com.takealot.pda.ui.theme.PdaText
 import com.takealot.pda.ui.theme.PdaWarn
 import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+
+private val TKL_PREFIX_REGEX = Regex("(?<![a-zA-Z0-9_-])TKL\\d+-(?=[a-zA-Z0-9_-])", RegexOption.IGNORE_CASE)
+
+/**
+ * 复用单个 ToneGenerator 与后台音频线程，避免每次扫码在主线程反复创建/销毁 AudioTrack 造成 50~150ms 卡顿。
+ */
+private object PdaAudioFeedback {
+    private val executor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "pda-audio-feedback").apply { isDaemon = true }
+    }
+    private val seq = AtomicLong(0)
+    private var toneGenerator: ToneGenerator? = null
+    private var cachedVibrator: Vibrator? = null
+
+    private fun ensureTone(): ToneGenerator? {
+        toneGenerator?.let { return it }
+        return runCatching {
+            ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80).also { toneGenerator = it }
+        }.getOrNull()
+    }
+
+    private fun ensureVibrator(context: android.content.Context): Vibrator? {
+        cachedVibrator?.let { return it }
+        val appCtx = context.applicationContext
+        val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            appCtx.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            appCtx.getSystemService(Vibrator::class.java)
+        }
+        if (v != null) cachedVibrator = v
+        return v
+    }
+
+    fun play(context: android.content.Context, ok: Boolean, pickCounted: Boolean) {
+        val token = seq.incrementAndGet()
+        val appCtx = context.applicationContext
+        executor.execute {
+            if (seq.get() != token) return@execute
+            runCatching {
+                val vibrator = ensureVibrator(appCtx)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val effect = if (ok) VibrationEffect.createOneShot(35, VibrationEffect.DEFAULT_AMPLITUDE)
+                    else VibrationEffect.createWaveform(longArrayOf(0, 70, 45, 110), -1)
+                    vibrator?.vibrate(effect)
+                } else {
+                    @Suppress("DEPRECATION")
+                    if (ok) vibrator?.vibrate(35L)
+                    else vibrator?.vibrate(longArrayOf(0, 70, 45, 110), -1)
+                }
+            }
+            runCatching {
+                val tone = ensureTone() ?: return@execute
+                tone.stopTone()
+                if (ok) {
+                    tone.startTone(ToneGenerator.TONE_PROP_ACK, if (pickCounted) 55 else 65)
+                    if (pickCounted) {
+                        Thread.sleep(95)
+                        if (seq.get() == token) {
+                            tone.startTone(ToneGenerator.TONE_PROP_ACK, 55)
+                        }
+                    }
+                } else {
+                    tone.startTone(ToneGenerator.TONE_PROP_NACK, 140)
+                }
+            }.onFailure {
+                runCatching { toneGenerator?.release() }
+                toneGenerator = null
+            }
+        }
+    }
+}
 
 data class Feedback(
     val ok: Boolean,
@@ -83,7 +157,7 @@ fun ScanField(
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(autoFocus, enabled, focusNonce) {
         if (autoFocus && enabled) {
-            delay(40)
+            delay(10)
             runCatching { focus.requestFocus() }
             keyboard?.hide()
         }
@@ -158,30 +232,8 @@ fun FeedbackBar(feedback: Feedback?) {
     if (feedback == null) return
     val context = LocalContext.current
     LaunchedEffect(feedback.eventId) {
-        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) (context.getSystemService(VibratorManager::class.java))?.defaultVibrator
-        else context.getSystemService(Vibrator::class.java)
         if (feedback.processing) return@LaunchedEffect
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val effect = if (feedback.ok) VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE)
-            else VibrationEffect.createWaveform(longArrayOf(0, 80, 55, 130), -1)
-            vibrator?.vibrate(effect)
-        } else {
-            @Suppress("DEPRECATION")
-            if (feedback.ok) vibrator?.vibrate(45L)
-            else vibrator?.vibrate(longArrayOf(0, 80, 55, 130), -1)
-        }
-        val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80)
-        try {
-            tone.startTone(if (feedback.ok) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_NACK, if (feedback.ok) 90 else 180)
-            delay(if (feedback.ok) 100 else 190)
-            if (feedback.pickCounted) {
-                delay(80)
-                tone.startTone(ToneGenerator.TONE_PROP_ACK, 90)
-                delay(100)
-            }
-        } finally {
-            tone.release()
-        }
+        PdaAudioFeedback.play(context, feedback.ok, feedback.pickCounted)
     }
     Box(
         Modifier.fillMaxWidth()
@@ -196,7 +248,7 @@ fun FeedbackBar(feedback: Feedback?) {
             .padding(12.dp),
     ) {
         Text(
-            feedback.message.replace(Regex("(?<![a-zA-Z0-9_-])TKL\\d+-(?=[a-zA-Z0-9_-])", RegexOption.IGNORE_CASE), ""),
+            feedback.message.replace(TKL_PREFIX_REGEX, ""),
             color = when {
                 feedback.processing -> PdaWarn
                 feedback.ok -> PdaOk

@@ -868,36 +868,60 @@ async function doExport(params = buildQueryParams()) {
   } finally { if (active()) exportBusy.value = false }
 }
 
+const printPickBusy = ref(false)
+
 async function printPickList() {
+  if (printPickBusy.value) return
   const rows = printablePickOrders.value
   if (!rows.length) {
-    ElMessage.warning('没有可打印的待拣货或拣货中出库单')
+    ElMessage.warning(
+      selectedRows.value.length
+        ? '已勾选的出库单均非待拣货或拣货中状态，无法打印拣货单'
+        : '没有可打印的待拣货或拣货中出库单',
+    )
     return
+  }
+  const skippedCount = selectedRows.value.length > 0 ? selectedRows.value.length - rows.length : 0
+  if (skippedCount > 0) {
+    ElMessage.warning(`已勾选的 ${selectedRows.value.length} 单中有 ${skippedCount} 单非待拣货/拣货中状态，已自动跳过，本次打印 ${rows.length} 单`)
   }
   const win = window.open('', '_blank')
   if (!win) {
     ElMessage.error('无法打开打印窗口，请允许弹窗')
     return
   }
-  win.document.body.textContent = '正在准备拣货明细…'
+  win.document.body.textContent = `正在准备 ${rows.length} 张拣货明细…`
+  printPickBusy.value = true
   try {
-    const details = []
-    for (const row of rows) details.push(await outboundApi.detail(row.id))
+    const res = await outboundApi.batchPickDetails(rows.map((row) => row.id))
+    const details = Array.isArray(res?.items) ? res.items : []
+    if (!details.length) throw new Error('未获取到可打印的拣货明细')
     const html = renderPickListHtml(details)
     if (win.closed) return
     win.document.open()
     win.document.write(html)
     win.document.close()
+    window.setTimeout(() => {
+      if (win.closed) return
+      try {
+        win.focus()
+        win.print()
+      } catch {
+        // 页面顶部仍保留「打印清单」按钮兜底
+      }
+    }, 150)
   } catch (err: any) {
-    win.close()
+    if (!win.closed) win.close()
     ElMessage.error(userFacingError(err?.message || '获取拣货明细失败，请重试'))
+  } finally {
+    printPickBusy.value = false
   }
 }
 
 async function returnToPendingPick(row: any) {
   if (!canPick.value) return
   await withAction(async () => {
-    await erpConfirm('返回后将回补原拣货库位库存、清空拣货信息，需要重新分配并拣货。请确认货物已放回原库位。', '返回未拣货')
+    await erpConfirm('返回后将回补原拣货库位库存、清空拣货信息，需要重新拣货。请确认货物已放回原库位。', '返回未拣货')
     await outboundApi.returnToPendingPick(row.id)
     await reloadAll()
   }, `${row.outboundNo} 已返回待拣货`)
@@ -1119,10 +1143,11 @@ function statusTag(status: string) {
           <el-button
             v-if="canPick"
             size="small"
-            :disabled="!printablePickOrders.length"
+            :loading="printPickBusy"
+            :disabled="printPickBusy || !printablePickOrders.length"
             @click="printPickList"
           >
-            打印拣货单
+            {{ selectedRows.length ? `打印拣货单（已选 ${printablePickOrders.length} 单）` : `打印本页拣货单（${printablePickOrders.length} 单）` }}
           </el-button>
         </div>
       </div>

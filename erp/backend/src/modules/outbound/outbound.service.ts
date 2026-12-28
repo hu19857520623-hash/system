@@ -35,9 +35,11 @@ import { computeOutboundCartonMeasures, sumOutboundCartonTotals, type OutboundCa
 import { OutboundOmsHelper } from './outbound-oms.helper'
 import {
   ORDER_EXCEPTION_LABELS,
+  OUTBOUND_STATUS_LABELS,
   PICKING_PROBLEM_LABELS,
   barcodeMatchesProduct,
   canApplyDeliveryOutcome,
+  formatPickerStationLabel,
   isPostShipStatus,
   normalizeScanCode,
   outboundPickBlockedReason,
@@ -182,6 +184,10 @@ export class OutboundService {
 
   buildPickListHtml(id: number) {
     return this.queryHelper.buildPickListHtml(id)
+  }
+
+  batchPickDetails(ids: number[]) {
+    return this.queryHelper.batchPickDetails(ids)
   }
 
   getPickSuggestions(id: number) {
@@ -738,6 +744,64 @@ export class OutboundService {
       ...result.item, ...(result.duplicate ? { duplicate: true } : {}),
       ...(syncPending ? { syncPending: true, message: '标记已保存，OMS 状态待同步；请核对原单，重试原请求不会重复修改标记' } : {})
     }
+  }
+
+  /**
+   * PDA 扫码认领拣货单：首扫 pending_pick 原子转为 picking 并绑定当前拣货员，
+   * 本人重扫幂等放行，他人重复扫码拦截防撞单。
+   */
+  async claimPick(id: number, operatorId: number) {
+    if (!Number.isSafeInteger(operatorId) || operatorId <= 0) {
+      throw new BadRequestException('无法识别当前拣货员身份，请重新登录')
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM outbound_order WHERE id = ${BigInt(id)} FOR UPDATE`
+      const order = await tx.outboundOrder.findUnique({ where: { id: BigInt(id) } })
+      if (!order) throw new NotFoundException('出库单不存在')
+      if (order.status === 'exception') {
+        throw new BadRequestException('异常单已暂停流程，请先解除异常')
+      }
+      if (!['pending_pick', 'picking'].includes(order.status)) {
+        throw new BadRequestException(`当前状态「${OUTBOUND_STATUS_LABELS[order.status] || order.status}」不可认领拣货`)
+      }
+      if (order.status === 'picking' && order.pickerId && Number(order.pickerId) !== operatorId) {
+        const holder = await tx.sysUser.findUnique({
+          where: { id: order.pickerId },
+          select: { realName: true, username: true, workstation: true },
+        })
+        const who = holder
+          ? formatPickerStationLabel(holder.realName || holder.username, holder.workstation)
+          : '其他拣货员'
+        throw new ConflictException(`该出库单已被 ${who} 扫码认领正在拣货，请勿重复拣货`)
+      }
+      if (order.status === 'pending_pick' || !order.pickerId) {
+        const now = new Date()
+        await tx.outboundOrder.update({
+          where: { id: order.id },
+          data: {
+            status: 'picking',
+            pickerId: BigInt(operatorId),
+            pickingStartedAt: order.pickingStartedAt || now,
+          },
+        })
+        const actor = await tx.sysUser.findUnique({
+          where: { id: BigInt(operatorId) },
+          select: { realName: true, username: true },
+        })
+        await tx.operationLog.create({
+          data: {
+            operatorId: BigInt(operatorId),
+            operatorName: actor?.realName || actor?.username,
+            module: 'outbound',
+            action: 'claim_pick',
+            targetType: 'outbound_order',
+            targetId: order.outboundNo,
+            detail: { pickerId: operatorId, previousStatus: order.status },
+          },
+        })
+      }
+    })
+    return this.detail(id)
   }
 
   async pick(

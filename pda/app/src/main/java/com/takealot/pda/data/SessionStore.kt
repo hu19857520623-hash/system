@@ -59,9 +59,6 @@ class SessionStore internal constructor(private val prefs: SharedPreferences) {
     var deviceWorkstation: String
         get() = prefs.getString(KEY_DEVICE_STATION, "") ?: ""
         set(value) { prefs.edit().putString(KEY_DEVICE_STATION, value.trim()).apply() }
-    var pickScanMode: String
-        get() = prefs.getString(KEY_PICK_SCAN, "carton") ?: "carton"
-        set(value) { prefs.edit().putString(KEY_PICK_SCAN, if (value == "piece") "piece" else "carton").apply() }
 
     val workstation: String get() = userWorkstation.ifBlank { deviceWorkstation }
     val isLoggedIn: Boolean get() = token.isNotBlank() && !isJwtExpired(token)
@@ -169,6 +166,5 @@ class SessionStore internal constructor(private val prefs: SharedPreferences) {
         private const val KEY_WH_NAME = "warehouse_name"
         private const val KEY_USER_STATION = "user_workstation"
         private const val KEY_DEVICE_STATION = "device_workstation"
-        private const val KEY_PICK_SCAN = "pick_scan_mode"
     }
 }
