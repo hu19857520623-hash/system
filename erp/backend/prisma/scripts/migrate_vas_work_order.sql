@@ -241,3 +241,40 @@ SET @sql_grant_wo_write := IF(
 PREPARE stmt_grant_wo_write FROM @sql_grant_wo_write;
 EXECUTE stmt_grant_wo_write;
 DEALLOCATE PREPARE stmt_grant_wo_write;
+
+-- 10. 同步 ERP 工单处理与工单收费模板权限到 sys_permission / sys_role_permission
+INSERT INTO `sys_permission` (`perm_code`, `perm_name`, `module`) VALUES
+  ('work_order.view', '工单处理 · 查看', 'work_order'),
+  ('work_order.assign', '工单处理 · 领取/指派', 'work_order'),
+  ('work_order.process', '工单处理 · 处理/驳回/完成', 'work_order'),
+  ('work_order_fee_template.view', '工单收费模板 · 查看', 'work_order_fee_template'),
+  ('work_order_fee_template.manage', '工单收费模板 · 维护', 'work_order_fee_template')
+ON DUPLICATE KEY UPDATE `perm_name` = VALUES(`perm_name`), `module` = VALUES(`module`);
+
+INSERT IGNORE INTO `sys_role_permission` (`role_code`, `perm_code`) VALUES
+  ('admin', 'work_order.view'),
+  ('admin', 'work_order.assign'),
+  ('admin', 'work_order.process'),
+  ('admin', 'work_order_fee_template.view'),
+  ('admin', 'work_order_fee_template.manage'),
+  ('finance', 'work_order.view'),
+  ('finance', 'work_order_fee_template.view'),
+  ('finance', 'work_order_fee_template.manage'),
+  ('warehouse', 'work_order.view'),
+  ('warehouse', 'work_order.assign'),
+  ('warehouse', 'work_order.process'),
+  ('warehouse_manager', 'work_order.view'),
+  ('warehouse_manager', 'work_order.assign'),
+  ('warehouse_manager', 'work_order.process'),
+  ('inbound_clerk', 'work_order.view'),
+  ('inbound_clerk', 'work_order.assign'),
+  ('inbound_clerk', 'work_order.process'),
+  ('outbound_clerk', 'work_order.view'),
+  ('outbound_clerk', 'work_order.assign'),
+  ('outbound_clerk', 'work_order.process'),
+  ('returns_clerk', 'work_order.view'),
+  ('returns_clerk', 'work_order.assign'),
+  ('returns_clerk', 'work_order.process'),
+  ('warehouse_reviewer', 'work_order.view'),
+  ('warehouse_reviewer', 'work_order.assign'),
+  ('warehouse_reviewer', 'work_order.process');

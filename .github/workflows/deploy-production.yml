@@ -347,6 +347,11 @@ jobs:
           test -f "$perf_idx_sql" || { echo "Missing $perf_idx_sql"; exit 1; }
           cat "$perf_idx_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
 
+          echo '=== Apply VAS work order schema and permissions ==='
+          vas_work_order_sql="${PWD}/backend/prisma/scripts/migrate_vas_work_order.sql"
+          test -f "$vas_work_order_sql" || { echo "Missing $vas_work_order_sql"; exit 1; }
+          cat "$vas_work_order_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
+
           echo '=== Restart OMS and ERP ==='
           cd /opt/system/oms
           if ! docker compose up -d --no-deps oms-api oms-web </dev/null; then
