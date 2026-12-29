@@ -85,6 +85,7 @@ export const MIGRATION_ORDER = [
   'migrate_daily_business_code.sql',
   'migrate_customer_recharge_application.sql',
   'migrate_perf_indexes_and_idempotency.sql',
+  'migrate_vas_work_order.sql',
 ] as const
 
 /**

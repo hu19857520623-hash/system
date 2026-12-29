@@ -4,7 +4,7 @@ import { userFacingError } from '@erp/shared/user-facing-error'
 import { ref, computed, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { erpConfirm } from '@/utils/messageBox'
-import { usersApi, permissionsApi } from '@/api/client.js'
+import { usersApi, permissionsApi, warehouseApi } from '@/api/client.js'
 import { mapUser } from '@/api/mappers.ts'
 import { withAction } from '@/composables/useListLoader.ts'
 import { useAppStore } from '@/stores/app'
@@ -56,6 +56,7 @@ const pageSize = ref(20)
 const listTotal = ref(0)
 const loading = ref(false)
 const rows = ref<ReturnType<typeof mapUser>[]>([])
+const warehouses = ref<{ warehouseCode: string; warehouseName: string }[]>([])
 const backendRoles = ref<BackendRole[]>([])
 const FALLBACK_ROLES: BackendRole[] = ROLE_DEFINITIONS.map((r) => ({
   roleCode: r.roleCode,
@@ -116,8 +117,11 @@ function resolveRoleName(roleCode: string) {
   return backendRoles.value.find((r) => r.roleCode === roleCode)?.roleName || roleCode
 }
 
-function onJobChange(roleCode: string, form: { workstation: string }) {
-  if (!isWarehouseJob(roleCode)) form.workstation = ''
+function onJobChange(roleCode: string, form: { workstation: string; warehouseCode?: string }) {
+  if (!isWarehouseJob(roleCode)) {
+    form.workstation = ''
+    form.warehouseCode = ''
+  }
 }
 
 function onCreateJobChange(roleCode: string) {
@@ -184,6 +188,7 @@ const createForm = ref({
   phone: '',
   email: '',
   workstation: '',
+  warehouseCode: '',
   status: 1,
 })
 
@@ -202,6 +207,7 @@ function openCreate() {
     phone: '',
     email: '',
     workstation: '',
+    warehouseCode: '',
     status: 1,
   }
   createVisible.value = true
@@ -222,6 +228,7 @@ async function submitCreate() {
       phone: f.phone || undefined,
       email: f.email || undefined,
       workstation: f.workstation.trim() || null,
+      warehouseCode: f.warehouseCode.trim() || null,
       status: f.status,
     })
     const roleName = resolveRoleName(f.roleCode)
@@ -242,6 +249,7 @@ const editForm = ref({
   phone: '',
   email: '',
   workstation: '',
+  warehouseCode: '',
   status: 1,
   password: '',
 })
@@ -257,6 +265,7 @@ async function openEdit(row: any) {
     phone: row.phone || '',
     email: row.email || '',
     workstation: row.workstation || row._raw?.workstation || '',
+    warehouseCode: row.warehouseCode || row._raw?.warehouseCode || '',
     status: row.statusCode ?? (row.status === 'ok' ? 1 : 0),
     password: '',
   }
@@ -357,6 +366,7 @@ async function submitEdit() {
       phone: editForm.value.phone || undefined,
       email: editForm.value.email || undefined,
       workstation: editForm.value.workstation.trim() || null,
+      warehouseCode: editForm.value.warehouseCode.trim() || null,
       status: editForm.value.status,
     }
     if (editForm.value.password) payload.password = editForm.value.password
@@ -436,9 +446,20 @@ watch([statusFilter, roleFilter, page, pageSize], () => load())
 watch(statusFilter, () => { page.value = 1 })
 watch(roleFilter, () => { page.value = 1 })
 
+async function loadWarehouses() {
+  try {
+    const res = await warehouseApi.list()
+    warehouses.value = (Array.isArray(res) ? res : res?.items || []).map((w: any) => ({
+      warehouseCode: w.warehouseCode,
+      warehouseName: w.warehouseName,
+    }))
+  } catch {
+    warehouses.value = []
+  }
+}
+
 onMounted(async () => {
-  await loadCatalog()
-  await loadRoles()
+  await Promise.all([loadCatalog(), loadRoles(), loadWarehouses()])
   await reloadAll()
 })
 </script>
@@ -498,8 +519,16 @@ onMounted(async () => {
         </template>
       </el-table-column>
       <el-table-column prop="name" label="用户名" width="100" />
-        <el-table-column label="工位" width="110">
-          <template #default="{ row }">{{ row.roleSide === 'warehouse' ? (row.workstation || '—') : '—' }}</template>
+        <el-table-column label="工位 / 仓库" width="150">
+          <template #default="{ row }">
+            <template v-if="row.roleSide === 'warehouse'">
+              <div class="cell-stack">
+                <span>{{ row.workstation || '—' }}</span>
+                <span v-if="row.warehouseCode" class="sub mono">{{ row.warehouseCode }}</span>
+              </div>
+            </template>
+            <template v-else>—</template>
+          </template>
         </el-table-column>
       <el-table-column prop="phone" label="手机" width="120">
         <template #default="{ row }">{{ row.phone || '—' }}</template>
@@ -559,6 +588,11 @@ onMounted(async () => {
         <el-form-item v-if="isWarehouseJob(createForm.roleCode)" label="工位">
           <el-input v-model="createForm.workstation" maxlength="30" placeholder="如 工位A，出库分配拣货员时展示" />
         </el-form-item>
+        <el-form-item v-if="isWarehouseJob(createForm.roleCode)" label="所属仓库">
+          <el-select v-model="createForm.warehouseCode" clearable filterable placeholder="留空表示不限仓库" style="width:100%">
+            <el-option v-for="w in warehouses" :key="w.warehouseCode" :value="w.warehouseCode" :label="`${w.warehouseCode} · ${w.warehouseName}`" />
+          </el-select>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
@@ -615,6 +649,13 @@ onMounted(async () => {
             <el-col v-if="isWarehouseJob(editForm.roleCode)" :span="12">
               <el-form-item label="工位">
                 <el-input v-model="editForm.workstation" maxlength="30" placeholder="如 工位A" />
+              </el-form-item>
+            </el-col>
+            <el-col v-if="isWarehouseJob(editForm.roleCode)" :span="12">
+              <el-form-item label="所属仓库">
+                <el-select v-model="editForm.warehouseCode" clearable filterable placeholder="留空表示不限仓库" style="width:100%">
+                  <el-option v-for="w in warehouses" :key="w.warehouseCode" :value="w.warehouseCode" :label="`${w.warehouseCode} · ${w.warehouseName}`" />
+                </el-select>
               </el-form-item>
             </el-col>
             <el-col :span="24">

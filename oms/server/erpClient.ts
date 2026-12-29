@@ -892,3 +892,119 @@ export function fetchErpNegativePurchases(customerCode: string) {
 export function cancelErpNegativePurchase(id: number, customerCode: string) {
   return erpRequest(`/pricing/oms/negative-purchases/${id}/cancel`, { method: 'POST', body: JSON.stringify({ customerCode }) })
 }
+
+/** ─── 增值服务工单（OMS -> ERP 桥接） ─── */
+
+export function fetchErpWorkOrderOptions(customerCode?: string) {
+  const qs = customerCode ? `?customerCode=${encodeURIComponent(customerCode)}` : ''
+  return erpRequest<unknown>(`/work-orders/oms/options${qs}`)
+}
+
+export function estimateErpWorkOrder(body: {
+  customerCode: string
+  warehouseCode: string
+  serviceType: string
+  applyQty?: number
+  skuCount?: number
+  durationMinutes?: number
+}) {
+  return erpRequest<unknown>('/work-orders/oms/estimate', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function createErpWorkOrder(body: Record<string, unknown>) {
+  return erpRequest<unknown>('/work-orders/oms', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function fetchErpWorkOrders(queryString: string) {
+  const qs = queryString ? `?${queryString}` : ''
+  return erpRequest<unknown>(`/work-orders/oms/list${qs}`)
+}
+
+export function fetchErpWorkOrderDetail(workOrderNo: string, customerCode?: string) {
+  const qs = customerCode ? `?customerCode=${encodeURIComponent(customerCode)}` : ''
+  return erpRequest<unknown>(`/work-orders/oms/by-no/${encodeURIComponent(workOrderNo)}${qs}`)
+}
+
+export function cancelErpWorkOrder(
+  workOrderNo: string,
+  body: { customerCode?: string; operatorName?: string; remark?: string },
+) {
+  return erpRequest<unknown>(`/work-orders/oms/by-no/${encodeURIComponent(workOrderNo)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export async function uploadErpWorkOrderAttachmentStream(
+  workOrderNo: string,
+  params: { customerCode?: string; scene?: string; operatorName?: string },
+  contentType: string,
+  bodyStream: unknown,
+) {
+  const sp = new URLSearchParams()
+  if (params.customerCode) sp.set('customerCode', params.customerCode)
+  if (params.scene) sp.set('scene', params.scene)
+  if (params.operatorName) sp.set('operatorName', params.operatorName)
+  const url = `${ERP_API_BASE}/work-orders/oms/by-no/${encodeURIComponent(workOrderNo)}/attachments?${sp.toString()}`
+  let res: Response
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': contentType,
+        Accept: 'application/json',
+        ...internalHeaders(),
+      },
+      body: bodyStream,
+      duplex: 'half',
+      signal: AbortSignal.timeout(120_000),
+    } as RequestInit)
+  } catch (err) {
+    throw new ErpApiError(502, `无法连接 ERP 上传附件：${err instanceof Error ? err.message : String(err)}`)
+  }
+  const text = await res.text().catch(() => '')
+  let json: unknown = null
+  if (text) {
+    try { json = JSON.parse(text) } catch { json = text }
+  }
+  if (!res.ok) {
+    const msg = typeof json === 'object' && json && 'message' in json
+      ? String((json as { message: unknown }).message)
+      : text || res.statusText
+    throw new ErpApiError(res.status, msg || '上传附件失败', json)
+  }
+  if (json && typeof json === 'object' && 'code' in json && 'data' in json) {
+    const envelope = json as ErpEnvelope<unknown>
+    if (envelope.code !== 0) throw new ErpApiError(400, envelope.message || '上传附件失败', json)
+    return envelope.data
+  }
+  return json
+}
+
+export async function fetchErpWorkOrderAttachmentResponse(
+  workOrderNo: string,
+  attachmentId: number,
+  params: { customerCode?: string; download?: boolean; range?: string },
+) {
+  const sp = new URLSearchParams()
+  if (params.customerCode) sp.set('customerCode', params.customerCode)
+  if (params.download) sp.set('download', '1')
+  const url = `${ERP_API_BASE}/work-orders/oms/by-no/${encodeURIComponent(workOrderNo)}/attachments/${attachmentId}?${sp.toString()}`
+  const headers: Record<string, string> = { Accept: '*/*', ...internalHeaders() }
+  if (params.range) headers.Range = params.range
+  const res = await fetch(url, {
+    headers,
+    signal: AbortSignal.timeout(120_000),
+  })
+  if (!res.ok && res.status !== 206) {
+    const text = await res.text().catch(() => '')
+    throw new ErpApiError(res.status, text || res.statusText)
+  }
+  return res
+}

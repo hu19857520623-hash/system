@@ -19,6 +19,7 @@ export const SYS_ADMIN_PERMISSIONS = [
   'inventory:read',
   'logistics:read',
   'returns:read', 'returns:write',
+  'work_order:read', 'work_order:write',
   'billing:read', 'billing:recharge',
   'store:manage',
   'account:manage', 'account:disable', 'account:assign',
@@ -201,6 +202,7 @@ export function requiredWritePermission(method: string, apiPath: string): string
   // The POST carries an immutable request body for lookup; it performs no write.
   // Read permission is enforced independently by readResourceForPath.
   if (method.toUpperCase() === 'POST' && /^\/erp\/inbound\/[^/]+\/original\/check$/.test(p)) return null
+  if (method.toUpperCase() === 'POST' && p === '/work-orders/estimate') return null
   if (p === '/health' || p.startsWith('/erp/webhooks')) return null
   if (p === '/system-messages/read') return 'dashboard:read'
   if (/^\/erp\/customers\/[^/]+\/recharge\/?$/.test(p)) return 'billing:recharge'
@@ -215,6 +217,7 @@ export function requiredWritePermission(method: string, apiPath: string): string
   if (p.startsWith('/erp/inbound') || p.startsWith('/inbound')) return 'inbound:write'
   if (p.startsWith('/erp/outbound') || p.startsWith('/outbound')) return 'outbound:write'
   if (p.startsWith('/erp/returns') || p.startsWith('/return')) return 'returns:write'
+  if (p.startsWith('/work-orders')) return 'work_order:write'
   if (p.startsWith('/orders')) return 'order:write'
   if (p.startsWith('/platform-sku')) return 'platform:write'
   if (p.startsWith('/inventory')) return 'inventory:read'

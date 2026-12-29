@@ -569,6 +569,7 @@ export function mapUser(row: any) {
     phone: row.phone || '',
     email: row.email || '',
     workstation: row.workstation || '',
+    warehouseCode: row.warehouseCode || '',
     status: row.status === 1 ? 'ok' : 'disabled',
     statusCode: row.status ?? 1,
     lastLogin: fmtTime(row.lastLoginAt) || '—',

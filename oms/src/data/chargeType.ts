@@ -26,6 +26,14 @@ export const FEE_TYPE_LABELS: Record<string, string> = {
   return_restock: '退件上架费',
   return_relabel: '退件换标费',
   return_extra: '退件附加费',
+  vas_other: '工单-其它服务',
+  vas_relabel: '工单-更换标签',
+  vas_stocktake: '工单-盘点',
+  vas_inspect_sku: '工单-检查SKU',
+  vas_photo: '工单-拍照',
+  vas_video: '工单-拍视频',
+  vas_repack: '工单-换产品外包装',
+  vas_verify_sku: '工单-核对sku',
 }
 
 export function mapErpChargeType(chargeType: string): string {

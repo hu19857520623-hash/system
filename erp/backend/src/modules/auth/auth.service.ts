@@ -58,6 +58,7 @@ export class AuthService {
     realName: string
     roleCode: string
     workstation?: string | null
+    warehouseCode?: string | null
     avatarUrl: string | null
   }) {
     const permissions = await this.permissions.getUserPermissions(Number(user.id), user.roleCode)
@@ -77,6 +78,7 @@ export class AuthService {
         roleName: catalogRoleName(user.roleCode),
         roleSide: roleSide(user.roleCode),
         workstation: user.workstation || null,
+        warehouseCode: user.warehouseCode || null,
         avatarUrl: user.avatarUrl,
         permissions,
       },
@@ -95,6 +97,7 @@ export class AuthService {
         avatarUrl: true,
         roleCode: true,
         workstation: true,
+        warehouseCode: true,
         lastLoginAt: true,
       },
     })
@@ -114,6 +117,7 @@ export class AuthService {
       roleName: catalogRoleName(user.roleCode, role?.roleName),
       roleSide: roleSide(user.roleCode),
       workstation: user.workstation || null,
+      warehouseCode: user.warehouseCode || null,
       lastLoginAt: user.lastLoginAt,
       permissions,
     }

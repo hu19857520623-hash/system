@@ -17,6 +17,7 @@ export class CreateUserDto {
   @IsOptional() @IsString() phone?: string
   @IsOptional() @IsString() email?: string
   @IsOptional() @IsString() @MaxLength(30) workstation?: string
+  @IsOptional() @IsString() @MaxLength(30) warehouseCode?: string
   @IsOptional() @IsInt() status?: number
 }
 
@@ -26,6 +27,7 @@ export class UpdateUserDto {
   @IsOptional() @IsString() phone?: string
   @IsOptional() @IsString() email?: string
   @IsOptional() @IsString() @MaxLength(30) workstation?: string
+  @IsOptional() @IsString() @MaxLength(30) warehouseCode?: string
   @IsOptional() @IsInt() status?: number
   @IsOptional() @IsString() @MinLength(6) password?: string
 }

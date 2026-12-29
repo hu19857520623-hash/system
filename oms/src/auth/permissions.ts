@@ -16,6 +16,7 @@ export type Permission =
   | 'inventory:read'
   | 'logistics:read'
   | 'returns:read' | 'returns:write'
+  | 'work_order:read' | 'work_order:write'
   | 'billing:read' | 'billing:recharge'
   | 'store:manage'
   | 'account:manage' | 'account:disable' | 'account:assign'
@@ -89,6 +90,7 @@ export const PERMISSION_GROUPS: { label: string; permissions: Permission[] }[] =
   { label: '库存', permissions: ['inventory:read'] },
   { label: '物流', permissions: ['logistics:read'] },
   { label: '退件', permissions: ['returns:read', 'returns:write'] },
+  { label: '工单', permissions: ['work_order:read', 'work_order:write'] },
   { label: '费用', permissions: ['billing:read', 'billing:recharge'] },
 ]
 
@@ -110,6 +112,7 @@ const ECOMMERCE_PERMISSIONS: Permission[] = [
   'inventory:read',
   'logistics:read',
   'returns:read', 'returns:write',
+  'work_order:read', 'work_order:write',
   'billing:read', 'billing:recharge',
 ]
 
@@ -123,6 +126,7 @@ const CATALOG_PERMISSIONS: Permission[] = [
   'outbound:read', 'outbound:write',
   'inventory:read',
   'logistics:read',
+  'work_order:read', 'work_order:write',
   'billing:read', 'billing:recharge',
 ]
 
@@ -166,6 +170,8 @@ export const ROUTE_PERMISSIONS: Record<string, Permission> = {
   '/returns': 'returns:read',
   '/returns/apply': 'returns:write',
   '/returns/processing': 'returns:read',
+  '/work-orders': 'work_order:read',
+  '/work-orders/new': 'work_order:write',
   '/billing': 'billing:read',
   '/billing/recharge': 'billing:recharge',
   '/system/price-template': 'account:manage',

@@ -11,6 +11,8 @@ export const OPERATION_MODULE_LABELS: Record<string, string> = {
   warehouse_location: '库位管理',
   stocktake: '库存盘点',
   capacity: '容量预警',
+  work_order: '增值服务工单',
+  work_order_fee_template: '工单收费模板',
 }
 
 export const OPERATION_ACTION_LABELS: Record<string, string> = {
@@ -90,6 +92,17 @@ export const OPERATION_ACTION_LABELS: Record<string, string> = {
   return_customer_decide: '客户决策',
   return_dispose: '确认销毁',
   process: '完成处理',
+  work_order_create: '创建工单',
+  work_order_cancel: '取消工单',
+  work_order_claim: '领取工单',
+  work_order_assign: '指派工单',
+  work_order_start: '开始处理工单',
+  work_order_progress: '更新工单进度',
+  work_order_complete: '完成工单并计费',
+  work_order_reject: '驳回工单',
+  work_order_fee_template_create: '创建工单收费模板',
+  work_order_fee_template_update: '编辑工单收费模板',
+  work_order_fee_template_status: '切换工单收费模板状态',
 }
 
 export function operationModuleLabel(module: string): string {

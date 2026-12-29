@@ -13,6 +13,7 @@ import { registerBootstrapRoutes } from './routes/bootstrap.routes.js'
 import { registerErpCatalogCustomerRoutes } from './routes/erp-catalog-customer.routes.js'
 import { registerErpFulfillmentRoutes } from './routes/erp-fulfillment.routes.js'
 import { registerOrdersBillingRoutes } from './routes/orders-billing.routes.js'
+import { registerWorkOrdersRoutes } from './routes/work-orders.routes.js'
 import { sanitizeErrorPayload } from './routes/shared.js'
 import { registerWebhookRoutes } from './routes/webhooks.routes.js'
 
@@ -59,6 +60,8 @@ registerErpFulfillmentRoutes(app, prisma)
 registerAccountsInventoryRoutes(app, prisma)
 // 7. Outbound/inbound/return/order snapshots, billing, fee templates, SKU mappings, payment methods
 registerOrdersBillingRoutes(app, prisma)
+// 8. Value-added service work orders (OMS -> ERP bridge)
+registerWorkOrdersRoutes(app, prisma)
 
 app.use('/api', (_req, res) => { res.status(404).json({ error: '未找到所需接口，请刷新后重试' }) })
 app.use((error: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {

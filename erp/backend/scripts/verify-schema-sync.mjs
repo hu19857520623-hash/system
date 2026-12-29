@@ -69,6 +69,14 @@ const checks = [
   { table: 'wcs_device_config', columns: ['enabled', 'device_key', 'chute_message', 'require_member_id'] },
   { table: 'supplier_freight_bill', columns: ['container_no', 'sku_details'] },
   { table: 'daily_business_code', columns: ['prefix', 'business_date', 'current_serial'] },
+  { table: 'sys_user', columns: ['warehouse_code'] },
+  { table: 'vas_fee_template', columns: ['template_name', 'warehouse_code', 'currency', 'effective_at', 'status', 'version'] },
+  { table: 'vas_fee_template_item', columns: ['template_id', 'service_type', 'enabled', 'billing_mode', 'unit_price'] },
+  { table: 'vas_work_order', columns: ['work_order_no', 'customer_id', 'oms_customer_code', 'warehouse_code', 'service_type', 'status'] },
+  { table: 'vas_work_order_item', columns: ['work_order_id', 'sku', 'location_code', 'box_no', 'apply_qty', 'actual_qty'] },
+  { table: 'vas_work_order_attachment', columns: ['work_order_id', 'scene', 'file_name', 'file_path', 'mime_type'] },
+  { table: 'vas_work_order_fee', columns: ['work_order_id', 'work_order_no', 'template_version', 'billing_mode', 'amount', 'billing_charge_id'] },
+  { table: 'vas_work_order_log', columns: ['work_order_id', 'work_order_no', 'action', 'from_status', 'to_status'] },
 ]
 
 const prisma = new PrismaClient()

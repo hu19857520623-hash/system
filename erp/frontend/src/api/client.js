@@ -665,4 +665,62 @@ export const anhengApi = {
   clearEvents: () => api.delete('/anheng/events'),
 }
 
+async function uploadMultipartRequest(url, formData) {
+  const token = getAccessToken()
+  let response
+  try {
+    response = await fetch(`${BASE_URL}${url}`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    })
+  } catch (err) {
+    throw describeNetworkError(err)
+  }
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ message: response.statusText }))
+    throw responseFailure(url, response.status, error, token)
+  }
+  let json
+  try { json = await response.json() } catch (err) { throw new Error(userFacingError(err)) }
+  if (json && typeof json === 'object' && 'code' in json) {
+    if (json.code !== 0) {
+      const err = new Error(userFacingError(json.message || '上传失败'))
+      err.code = json.code
+      throw err
+    }
+    return json.data
+  }
+  return json
+}
+
+export const workOrderApi = {
+  options: () => api.get('/work-orders/options'),
+  list: (params) => api.get('/work-orders', params),
+  detail: (id) => api.get(`/work-orders/${id}`),
+  claim: (id, data = {}) => api.post(`/work-orders/${id}/claim`, data),
+  assign: (id, data) => api.post(`/work-orders/${id}/assign`, data),
+  start: (id) => api.post(`/work-orders/${id}/start`, {}),
+  updateProgress: (id, data) => api.patch(`/work-orders/${id}/progress`, data),
+  complete: (id, data) => api.post(`/work-orders/${id}/complete`, data),
+  reject: (id, data) => api.post(`/work-orders/${id}/reject`, data),
+  uploadAttachment: (id, scene, file) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return uploadMultipartRequest(`/work-orders/${id}/attachments?scene=${encodeURIComponent(scene)}`, fd)
+  },
+  deleteAttachment: (id, attachmentId) => api.delete(`/work-orders/${id}/attachments/${attachmentId}`),
+  downloadAttachment: (id, attachmentId) => downloadRequest(`/work-orders/${id}/attachments/${attachmentId}?download=1`),
+  fetchAttachmentBlob: (id, attachmentId) => downloadRequest(`/work-orders/${id}/attachments/${attachmentId}`),
+}
+
+export const workOrderFeeTemplateApi = {
+  options: () => api.get('/work-order-fee-templates/options'),
+  list: (params) => api.get('/work-order-fee-templates', params),
+  detail: (id) => api.get(`/work-order-fee-templates/${id}`),
+  create: (data) => api.post('/work-order-fee-templates', data),
+  update: (id, data) => api.put(`/work-order-fee-templates/${id}`, data),
+  updateStatus: (id, status) => api.patch(`/work-order-fee-templates/${id}/status`, { status }),
+}
+
 export default api

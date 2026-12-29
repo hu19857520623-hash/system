@@ -21,9 +21,10 @@ model SysUser {
   phone        String?   @db.VarChar(20)
   email        String?   @db.VarChar(100)
   avatarUrl    String?   @map("avatar_url") @db.VarChar(500)
-  roleCode     String    @default("viewer") @map("role_code") @db.VarChar(30)
-  workstation  String?   @db.VarChar(30)
-  status       Int       @default(1) @db.TinyInt
+  roleCode      String    @default("viewer") @map("role_code") @db.VarChar(30)
+  workstation   String?   @db.VarChar(30)
+  warehouseCode String?   @map("warehouse_code") @db.VarChar(30)
+  status        Int       @default(1) @db.TinyInt
   lastLoginAt  DateTime? @map("last_login_at")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
@@ -1588,4 +1589,182 @@ model WcsDeviceConfig {
   updatedAt       DateTime @updatedAt @map("updated_at")
 
   @@map("wcs_device_config")
+}
+
+// ───────────── 增值服务工单与收费模板 ─────────────
+
+model VasFeeTemplate {
+  id            BigInt               @id @default(autoincrement())
+  templateName  String               @map("template_name") @db.VarChar(120)
+  customerId    BigInt?              @map("customer_id")
+  warehouseCode String               @map("warehouse_code") @db.VarChar(30)
+  currency      String               @default("CNY") @db.VarChar(10)
+  effectiveAt   DateTime             @map("effective_at") @db.DateTime(3)
+  status        String               @default("active") @db.VarChar(20)
+  version       Int                  @default(1)
+  remark        String?              @db.VarChar(500)
+  createdBy     BigInt?              @map("created_by")
+  updatedBy     BigInt?              @map("updated_by")
+  createdAt     DateTime             @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt     DateTime             @updatedAt @map("updated_at") @db.DateTime(3)
+  items         VasFeeTemplateItem[]
+
+  @@index([customerId, warehouseCode, status], map: "idx_vas_tpl_scope")
+  @@index([warehouseCode, status], map: "idx_vas_tpl_wh_status")
+  @@map("vas_fee_template")
+}
+
+model VasFeeTemplateItem {
+  id          BigInt         @id @default(autoincrement())
+  templateId  BigInt         @map("template_id")
+  serviceType String         @map("service_type") @db.VarChar(30)
+  enabled     Boolean        @default(true)
+  billingMode String         @map("billing_mode") @db.VarChar(30)
+  unitPrice   Decimal?       @map("unit_price") @db.Decimal(12, 2)
+  remark      String?        @db.VarChar(300)
+  createdAt   DateTime       @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt   DateTime       @updatedAt @map("updated_at") @db.DateTime(3)
+  template    VasFeeTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@unique([templateId, serviceType], map: "uk_vas_tpl_item_service")
+  @@index([templateId], map: "idx_vas_tpl_item_tpl")
+  @@map("vas_fee_template_item")
+}
+
+model VasWorkOrder {
+  id                       BigInt                   @id @default(autoincrement())
+  workOrderNo              String                   @unique(map: "uk_vas_wo_no") @map("work_order_no") @db.VarChar(30)
+  customerId               BigInt                   @map("customer_id")
+  omsCustomerCode          String                   @map("oms_customer_code") @db.VarChar(30)
+  warehouseCode            String                   @map("warehouse_code") @db.VarChar(30)
+  serviceType              String                   @map("service_type") @db.VarChar(30)
+  status                   String                   @default("pending") @db.VarChar(20)
+  refType                  String?                  @map("ref_type") @db.VarChar(20)
+  refNo                    String?                  @map("ref_no") @db.VarChar(80)
+  primarySku               String?                  @map("primary_sku") @db.VarChar(60)
+  boxNo                    String?                  @map("box_no") @db.VarChar(80)
+  applyQty                 Int                      @default(1) @map("apply_qty")
+  actualQty                Int?                     @map("actual_qty")
+  servicePayload           Json?                    @map("service_payload")
+  customerRemark           String?                  @map("customer_remark") @db.Text
+  assigneeId               BigInt?                  @map("assignee_id")
+  assigneeName             String?                  @map("assignee_name") @db.VarChar(50)
+  claimedAt                DateTime?                @map("claimed_at") @db.DateTime(3)
+  resultSummary            String?                  @map("result_summary") @db.Text
+  checkResult              String?                  @map("check_result") @db.VarChar(200)
+  diffRemark               String?                  @map("diff_remark") @db.Text
+  rejectReason             String?                  @map("reject_reason") @db.Text
+  estimatedCurrency        String                   @default("CNY") @map("estimated_currency") @db.VarChar(10)
+  estimatedAmount          Decimal?                 @map("estimated_amount") @db.Decimal(14, 2)
+  estimatedIsManualQuote   Boolean                  @default(false) @map("estimated_is_manual_quote")
+  estimatedPricingSnapshot Json?                    @map("estimated_pricing_snapshot")
+  finalCurrency            String?                  @map("final_currency") @db.VarChar(10)
+  finalAmount              Decimal?                 @map("final_amount") @db.Decimal(14, 2)
+  templateId               BigInt?                  @map("template_id")
+  templateName             String?                  @map("template_name") @db.VarChar(120)
+  templateVersion          Int?                     @map("template_version")
+  completedAt              DateTime?                @map("completed_at") @db.DateTime(3)
+  completedBy              BigInt?                  @map("completed_by")
+  cancelledAt              DateTime?                @map("cancelled_at") @db.DateTime(3)
+  createdByOmsUser         String?                  @map("created_by_oms_user") @db.VarChar(80)
+  createdAt                DateTime                 @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt                DateTime                 @updatedAt @map("updated_at") @db.DateTime(3)
+  items                    VasWorkOrderItem[]
+  attachments              VasWorkOrderAttachment[]
+  fees                     VasWorkOrderFee[]
+  logs                     VasWorkOrderLog[]
+
+  @@index([customerId, createdAt], map: "idx_vas_wo_customer_time")
+  @@index([omsCustomerCode, createdAt], map: "idx_vas_wo_oms_code_time")
+  @@index([warehouseCode, status, createdAt], map: "idx_vas_wo_wh_status")
+  @@index([serviceType, status], map: "idx_vas_wo_service_status")
+  @@index([refNo], map: "idx_vas_wo_ref_no")
+  @@index([primarySku], map: "idx_vas_wo_sku")
+  @@map("vas_work_order")
+}
+
+model VasWorkOrderItem {
+  id           BigInt       @id @default(autoincrement())
+  workOrderId  BigInt       @map("work_order_id")
+  sku          String?      @db.VarChar(60)
+  productName  String?      @map("product_name") @db.VarChar(300)
+  locationCode String?      @map("location_code") @db.VarChar(50)
+  boxNo        String?      @map("box_no") @db.VarChar(80)
+  applyQty     Int          @default(1) @map("apply_qty")
+  actualQty    Int?         @map("actual_qty")
+  remark       String?      @db.VarChar(500)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.DateTime(3)
+  workOrder    VasWorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+
+  @@index([workOrderId], map: "idx_vas_wo_item_wo")
+  @@index([sku], map: "idx_vas_wo_item_sku")
+  @@map("vas_work_order_item")
+}
+
+model VasWorkOrderAttachment {
+  id             BigInt       @id @default(autoincrement())
+  workOrderId    BigInt       @map("work_order_id")
+  scene          String       @db.VarChar(30)
+  fileName       String       @map("file_name") @db.VarChar(200)
+  filePath       String       @map("file_path") @db.VarChar(500)
+  mimeType       String       @map("mime_type") @db.VarChar(100)
+  fileSize       Int          @default(0) @map("file_size")
+  uploadedBySide String       @map("uploaded_by_side") @db.VarChar(10)
+  uploadedById   BigInt?      @map("uploaded_by_id")
+  uploadedByName String?      @map("uploaded_by_name") @db.VarChar(80)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.DateTime(3)
+  workOrder      VasWorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+
+  @@index([workOrderId, scene], map: "idx_vas_wo_att_wo_scene")
+  @@map("vas_work_order_attachment")
+}
+
+model VasWorkOrderFee {
+  id              BigInt       @id @default(autoincrement())
+  workOrderId     BigInt       @map("work_order_id")
+  workOrderNo     String       @map("work_order_no") @db.VarChar(30)
+  customerId      BigInt       @map("customer_id")
+  warehouseCode   String       @map("warehouse_code") @db.VarChar(30)
+  serviceType     String       @map("service_type") @db.VarChar(30)
+  templateId      BigInt?      @map("template_id")
+  templateName    String?      @map("template_name") @db.VarChar(120)
+  templateVersion Int?         @map("template_version")
+  billingMode     String       @map("billing_mode") @db.VarChar(30)
+  currency        String       @default("CNY") @db.VarChar(10)
+  unitPrice       Decimal?     @map("unit_price") @db.Decimal(12, 2)
+  billableQty     Decimal      @default(1) @map("billable_qty") @db.Decimal(12, 2)
+  qtySource       String       @map("qty_source") @db.VarChar(30)
+  amount          Decimal      @db.Decimal(14, 2)
+  isManualQuote   Boolean      @default(false) @map("is_manual_quote")
+  billingChargeId BigInt?      @map("billing_charge_id")
+  chargeNo        String?      @map("charge_no") @db.VarChar(40)
+  remark          String?      @db.VarChar(500)
+  createdBy       BigInt?      @map("created_by")
+  createdAt       DateTime     @default(now()) @map("created_at") @db.DateTime(3)
+  workOrder       VasWorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+
+  @@index([workOrderId], map: "idx_vas_wo_fee_wo")
+  @@index([workOrderNo], map: "idx_vas_wo_fee_no")
+  @@index([customerId, createdAt], map: "idx_vas_wo_fee_customer")
+  @@map("vas_work_order_fee")
+}
+
+model VasWorkOrderLog {
+  id           BigInt       @id @default(autoincrement())
+  workOrderId  BigInt       @map("work_order_id")
+  workOrderNo  String       @map("work_order_no") @db.VarChar(30)
+  operatorSide String       @map("operator_side") @db.VarChar(10)
+  operatorId   BigInt?      @map("operator_id")
+  operatorName String       @map("operator_name") @db.VarChar(80)
+  action       String       @db.VarChar(30)
+  fromStatus   String?      @map("from_status") @db.VarChar(20)
+  toStatus     String?      @map("to_status") @db.VarChar(20)
+  remark       String?      @db.Text
+  detail       Json?
+  createdAt    DateTime     @default(now()) @map("created_at") @db.DateTime(3)
+  workOrder    VasWorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+
+  @@index([workOrderId, createdAt], map: "idx_vas_wo_log_wo_time")
+  @@index([workOrderNo], map: "idx_vas_wo_log_no")
+  @@map("vas_work_order_log")
 }

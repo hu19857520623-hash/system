@@ -4,6 +4,7 @@ export function readResourceForPath(method: string, value: string): DataResource
   const normalized = String(value || '').split('?')[0].replace(/\/+$/, '').toLowerCase() || '/'
   if (method.toUpperCase() === 'POST' && /^\/inbound-orders\/saves\/[^/]+\/[^/]+\/check$/.test(normalized)) return 'inboundOrders'
   if (method.toUpperCase() === 'POST' && /^\/erp\/inbound\/[^/]+\/original\/check$/.test(normalized)) return 'inboundOrders'
+  if (method.toUpperCase() === 'POST' && normalized === '/work-orders/estimate') return 'workOrders'
   if (!['GET', 'HEAD'].includes(method.toUpperCase())) return null
   const path = normalized
   if (/^\/inbound-orders\/by-no\/[^/]+$/.test(path)) return 'inboundOrders'
@@ -14,6 +15,7 @@ export function readResourceForPath(method: string, value: string): DataResource
   if (/^\/erp\/inbound(?:\/|$)/.test(path)) return 'inboundOrders'
   if (/^\/erp\/outbound(?:\/|$)/.test(path)) return 'outboundOrders'
   if (/^\/erp\/returns(?:\/|$)/.test(path)) return 'returnOrders'
+  if (/^\/work-orders(?:\/|$)/.test(path)) return 'workOrders'
   if (/^\/erp\/logistics(?:\/|$)/.test(path)) return 'logistics'
   if (/^\/erp\/catalog(?:\/|$)/.test(path)) return 'catalog'
   if (path === '/system-messages' || path === '/erp/announcements') return 'messages'

@@ -18,6 +18,13 @@ export class WarehouseController {
     'mingrui.view',
     'capacity.view',
     'capacity.manage',
+    'permissions.view',
+    'permissions.manage',
+    'work_order.view',
+    'work_order.assign',
+    'work_order.process',
+    'work_order_fee_template.view',
+    'work_order_fee_template.manage',
   )
   @Get()
   list(@Query('type') type?: string) {

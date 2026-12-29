@@ -5,7 +5,7 @@ import {
   RotateCcw, Receipt, CreditCard, Bell, LogOut,
   Boxes, ArrowDownToLine, ArrowUpFromLine, Layers, Search, Users,
   ChevronDown, ChevronUp, ClipboardList, FileCheck, Truck, Wallet,
-  MonitorCog,
+  MonitorCog, Wrench, PlusCircle,
 } from 'lucide-react'
 import { formatCurrency, countOrdersByTab, warehouseLabel } from '../../data/mockData'
 import { useCustomerProfile, useOrders } from '../../data/entityStore'
@@ -70,6 +70,15 @@ const accordionNav: NavAccordion[] = [
     ],
   },
   {
+    id: 'work-orders',
+    label: '工单',
+    icon: Wrench,
+    items: [
+      { to: '/work-orders', label: '工单列表', icon: ClipboardList, end: true },
+      { to: '/work-orders/new', label: '新建工单', icon: PlusCircle, end: true },
+    ],
+  },
+  {
     id: 'inventory',
     label: '库存',
     icon: Package,
@@ -124,6 +133,7 @@ function findPageTitle(pathname: string): string {
   }
   if (pathname.endsWith('/edit')) return '修改产品'
   if (/^\/products\/[^/]+$/.test(pathname)) return '产品详情'
+  if (/^\/work-orders\/[^/]+$/.test(pathname) && pathname !== '/work-orders/new') return '工单详情'
   return '首页看板'
 }
 

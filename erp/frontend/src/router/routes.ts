@@ -34,6 +34,7 @@ export const routes: RouteRecordRaw[] = [
       { path: 'inbound/arrival-scan', name: 'InboundArrivalScan', component: () => import('@/pages/InboundArrivalScanView.vue'), meta: { title: '到仓扫描', section: '海外仓 · 仓储作业' } },
       { path: 'inbound/receipt', name: 'InboundReceipt', component: () => import('@/pages/InboundReceiptView.vue'), meta: { title: '入库单管理', section: '海外仓 · 仓储作业' } },
       { path: 'returns', name: 'ReturnManagement', component: () => import('@/pages/ReturnManagementView.vue'), meta: { title: '退件管理', section: '海外仓 · 仓储作业' } },
+      { path: 'work-orders', name: 'WorkOrderManage', component: () => import('@/pages/WorkOrderManageView.vue'), meta: { title: '工单处理', section: '海外仓 · 仓储作业' } },
       { path: 'inbound/putaway', redirect: to => ({ path: '/inbound/arrival-scan', query: { ...to.query, step: 'putaway' }, hash: to.hash }) },
       { path: 'outbound', name: 'Outbound', component: () => import('@/pages/OutboundView.vue'), meta: { title: '出库单管理', section: '海外仓 · 仓储作业' } },
       { path: 'outbound/review-scan', name: 'OutboundReviewScan', component: () => import('@/pages/OutboundReviewScanView.vue'), meta: { title: '复核换标扫描', section: '海外仓 · 仓储作业' } },
@@ -52,6 +53,7 @@ export const routes: RouteRecordRaw[] = [
       { path: 'operation-logs', name: 'OperationLog', component: () => import('@/pages/OperationLogView.vue'), meta: { title: '操作日志', section: '同步' } },
       // 财务
       { path: 'billing', name: 'Billing', component: () => import('@/pages/BillingView.vue'), meta: { title: '仓库作业费用明细', section: '财务' } },
+      { path: 'work-order-fee-templates', name: 'WorkOrderFeeTemplates', component: () => import('@/pages/WorkOrderFeeTemplateView.vue'), meta: { title: '工单收费模板', section: '财务' } },
       { path: 'customers', name: 'Customers', component: () => import('@/pages/CustomerListView.vue'), meta: { title: '客户列表', section: '财务' } },
       { path: 'manual-recharge', name: 'ManualRecharge', component: () => import('@/pages/ManualRechargeView.vue'), meta: { title: '客户充值', section: '财务' } },
       { path: 'recharge-review', name: 'RechargeReview', component: () => import('@/pages/RechargeReviewView.vue'), meta: { title: '收款审核', section: '财务' } },

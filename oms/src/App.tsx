@@ -14,6 +14,9 @@ const BillingTemplates = lazy(() => import('./pages/BillingTemplates'))
 const RegionTemplates = lazy(() => import('./pages/RegionTemplates'))
 const ReturnApply = lazy(() => import('./pages/ReturnApply'))
 const ReturnProcessing = lazy(() => import('./pages/ReturnProcessing'))
+const WorkOrders = lazy(() => import('./pages/WorkOrders'))
+const WorkOrderCreate = lazy(() => import('./pages/WorkOrderCreate'))
+const WorkOrderDetail = lazy(() => import('./pages/WorkOrderDetail'))
 const Catalog = lazy(() => import('./pages/Catalog'))
 const Products = lazy(() => import('./pages/Products'))
 const ProductCreate = lazy(() => import('./pages/ProductCreate'))
@@ -89,6 +92,9 @@ export default function App() {
         <Route path="returns" element={<Navigate to="/returns/processing" replace />} />
         <Route path="returns/apply" element={<ReturnApply />} />
         <Route path="returns/processing" element={<ReturnProcessing />} />
+        <Route path="work-orders" element={<WorkOrders />} />
+        <Route path="work-orders/new" element={<WorkOrderCreate />} />
+        <Route path="work-orders/:workOrderNo" element={<WorkOrderDetail />} />
         <Route path="messages" element={<Messages />} />
         <Route path="billing" element={<BillingPage />} />
         <Route path="billing/recharge" element={<BillingPage rechargeOnly />} />

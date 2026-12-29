@@ -46,6 +46,7 @@ export interface AuthUser {
   email?: string | null
   permissions?: string[]
   workstation?: string | null
+  warehouseCode?: string | null
 }
 
 export interface Account {
@@ -129,6 +130,7 @@ const NAV: NavGroup[] = [
       { id: 'inbound_arrival', name: '到仓扫描', badgeKey: 'inbound_in_transit' },
       { id: 'inbound', name: '入库单管理', badgeKey: 'inbound_receipt' },
       { id: 'returns', name: '退件管理' },
+      { id: 'work_orders', name: '工单处理' },
       { id: 'outbound', name: '出库单管理', badgeKey: 'outbound' },
       { id: 'outbound_review', name: '复核换标扫描' },
       { id: 'inventory_query', name: '库存查询' },
@@ -157,6 +159,7 @@ const NAV: NavGroup[] = [
     items: [
       { id: 'customers', name: '客户列表' },
       { id: 'billing', name: '仓库作业费用明细', badgeKey: 'billing' },
+      { id: 'work_order_fee_templates', name: '工单收费模板' },
       { id: 'manual_recharge', name: '客户充值' },
       { id: 'recharge_review', name: '收款审核' },
       { id: 'finance_books', name: '账本分析' },
@@ -191,6 +194,8 @@ const NAV_ROUTE_MAP: Record<string, string> = {
   create_inbound: '/inbound/create',
   inbound: '/inbound/receipt',
   returns: '/returns',
+  work_orders: '/work-orders',
+  work_order_fee_templates: '/work-order-fee-templates',
   inbound_putaway: '/inbound/arrival-scan?step=putaway',
   outbound: '/outbound',
   outbound_review: '/outbound/review-scan',
@@ -316,6 +321,7 @@ export const useAppStore = defineStore('app', {
       email?: string | null
       permissions?: string[]
       workstation?: string | null
+      warehouseCode?: string | null
     }) {
       this.applyAuthUser({
         id: profile.id,
@@ -328,6 +334,7 @@ export const useAppStore = defineStore('app', {
         email: profile.email,
         permissions: profile.permissions,
         workstation: profile.workstation,
+        warehouseCode: profile.warehouseCode,
       })
     },
     async initAuth() {
@@ -427,6 +434,8 @@ export const useAppStore = defineStore('app', {
         create_inbound: 'create_inbound.view',
         inbound: 'inbound.view',
         returns: 'return.view',
+        work_orders: ['work_order.view', 'work_order.assign', 'work_order.process'],
+        work_order_fee_templates: ['work_order_fee_template.view', 'work_order_fee_template.manage'],
         inbound_putaway: 'inbound.view',
         outbound: 'outbound.view',
         outbound_review: ['outbound.pack', 'outbound.relabel'],

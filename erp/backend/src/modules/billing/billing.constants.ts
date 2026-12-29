@@ -26,5 +26,13 @@ export const BILLING_CHARGE_TYPE_LABELS: Record<string, string> = {
   inbound_measure: '入库测量费',
   inbound_label: '入库贴标费',
   inbound_putaway: '入库上架费',
+  vas_other: '工单-其它服务',
+  vas_relabel: '工单-更换标签',
+  vas_stocktake: '工单-盘点',
+  vas_inspect_sku: '工单-检查SKU',
+  vas_photo: '工单-拍照',
+  vas_video: '工单-拍视频',
+  vas_repack: '工单-换产品外包装',
+  vas_verify_sku: '工单-核对sku',
   other: '其他工费',
 }

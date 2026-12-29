@@ -24,7 +24,7 @@ export type UserActor = {
 
 const SELECT = {
   id: true, username: true, realName: true, phone: true, email: true,
-  avatarUrl: true, roleCode: true, workstation: true, status: true, lastLoginAt: true, createdAt: true,
+  avatarUrl: true, roleCode: true, workstation: true, warehouseCode: true, status: true, lastLoginAt: true, createdAt: true,
 }
 
 @Injectable()
@@ -112,6 +112,7 @@ export class UsersService {
           username: dto.username, passwordHash, realName: dto.realName,
           roleCode: dto.roleCode, phone: dto.phone, email: dto.email,
           workstation: isWarehouseStaffRole(dto.roleCode) ? normalizeWorkstation(dto.workstation) : null,
+          warehouseCode: isWarehouseStaffRole(dto.roleCode) ? (String(dto.warehouseCode || '').trim() || null) : null,
           status: dto.status ?? 1,
         },
         select: SELECT,
@@ -154,8 +155,14 @@ export class UsersService {
     const nextRole = dto.roleCode || current.roleCode
     if (!isWarehouseStaffRole(nextRole)) {
       data.workstation = null
-    } else if (dto.workstation !== undefined) {
-      data.workstation = normalizeWorkstation(dto.workstation)
+      data.warehouseCode = null
+    } else {
+      if (dto.workstation !== undefined) {
+        data.workstation = normalizeWorkstation(dto.workstation)
+      }
+      if (dto.warehouseCode !== undefined) {
+        data.warehouseCode = String(dto.warehouseCode || '').trim() || null
+      }
     }
     return this.prisma.sysUser.update({ where: { id: BigInt(id) }, data, select: SELECT })
   }
