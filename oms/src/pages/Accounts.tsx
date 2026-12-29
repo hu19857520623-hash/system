@@ -1,11 +1,12 @@
 
 import { userFacingError } from '../utils/userFacingError'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Ban, Check, KeyRound, LogIn, Pencil, Plus, Receipt } from 'lucide-react'
 import {
   Button, Card, PageHeader, Badge, Table, TableFooter, MonoCode,
 } from '../components/ui'
+import { RowActionsMenu } from '../components/ui/RowActionsMenu'
 import {
   PERMISSION_GROUPS, ACCOUNT_TYPE_LABELS, permissionsForAccountType,
   type Permission, type CustomerAccountType,
@@ -23,6 +24,7 @@ import type { CustomerAccount } from '../data/mockData'
 import { apiPatch, apiPost, authSessionScope } from '../api/client'
 import { bootstrapFromApi } from '../data/DataBootstrap'
 import { pageConfirm } from '../utils/pageConfirm'
+import { useListPagination } from '../utils/listPagination'
 
 type CreateAccountDraft = {
   customerCode: string
@@ -165,7 +167,7 @@ export default function Accounts() {
   const keyword = search.trim().toLowerCase()
   const phoneQuery = /^[\d+()\s-]+$/.test(keyword) ? normalizePortalLoginPhone(keyword) : ''
   const hasFilters = Boolean(keyword) || typeFilter !== 'all' || statusFilter !== 'all'
-  const filteredAccounts = accounts.filter(account => {
+  const filteredAccounts = useMemo(() => accounts.filter(account => {
     if (typeFilter !== 'all' && account.type !== typeFilter) return false
     if (statusFilter !== 'all' && account.status !== statusFilter) return false
     if (!keyword) return true
@@ -176,7 +178,10 @@ export default function Accounts() {
     ]
     if (fields.some(field => field?.toLowerCase().includes(keyword))) return true
     return Boolean(phoneQuery) && normalizePortalLoginPhone(account.contactPhone ?? '').includes(phoneQuery)
-  })
+  }), [accounts, typeFilter, statusFilter, keyword, phoneQuery])
+  const {
+    page, pageSize, paged: pagedAccounts, setPage, setPageSize,
+  } = useListPagination(filteredAccounts, [search, typeFilter, statusFilter])
 
   const resetFilters = () => {
     setSearch('')
@@ -533,7 +538,7 @@ export default function Accounts() {
                 </td>
               </tr>
             )}
-            {filteredAccounts.map(acc => (
+            {pagedAccounts.map(acc => (
               <tr key={acc.id} className={`table-row ${acc.status === 'disabled' ? 'opacity-60' : ''}`}>
                 <td className="table-cell">
                   <MonoCode>{acc.code}</MonoCode>
@@ -584,50 +589,50 @@ export default function Accounts() {
                     : acc.lastLoginAt}
                 </td>
                 <td className="table-cell">
-                  <div className="flex flex-wrap gap-2">
-                    {role === 'sys_admin' && can('account:manage') && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={impersonatingId === acc.id || acc.status !== 'active' || !acc.portalUser}
-                        onClick={() => void loginAsAccount(acc)}
-                      >
-                        <LogIn className="h-3 w-3" />
-                        {impersonatingId === acc.id ? '登录中…' : '登录 OMS'}
-                      </Button>
-                    )}
-                    {can('account:manage') && (
-                      <Button variant="ghost" size="sm" onClick={() => openProfile(acc)}>
-                        <Pencil className="h-3 w-3" /> 编辑资料
-                      </Button>
-                    )}
-                    {can('account:assign') && (
-                      <Button variant="ghost" size="sm" onClick={() => openEdit(acc)}>
-                        <Pencil className="h-3 w-3" /> 权限
-                      </Button>
-                    )}
-                    {can('account:disable') && (
-                      <Button
-                        variant={acc.status === 'active' ? 'danger-outline' : 'secondary'}
-                        size="sm"
-                        disabled={statusSavingId === acc.id}
-                        onClick={() => void changeAccountStatus(acc)}
-                      >
-                        {acc.status === 'active' ? <><Ban className="h-3 w-3" /> 禁用</> : <><Check className="h-3 w-3" /> 启用</>}
-                      </Button>
-                    )}
-                    {can('account:manage') && (
-                      <Button variant="ghost" size="sm" onClick={() => openPasswordReset(acc)}>
-                        <KeyRound className="h-3 w-3" /> 重置密码
-                      </Button>
-                    )}
-                  </div>
+                  <RowActionsMenu
+                    items={[
+                      ...(role === 'sys_admin' && can('account:manage') ? [{
+                        label: impersonatingId === acc.id ? '登录中…' : '登录 OMS',
+                        icon: <LogIn className="h-3 w-3" />,
+                        disabled: impersonatingId === acc.id || acc.status !== 'active' || !acc.portalUser,
+                        onClick: () => void loginAsAccount(acc),
+                      }] : []),
+                      ...(can('account:manage') ? [{
+                        label: '编辑资料',
+                        icon: <Pencil className="h-3 w-3" />,
+                        onClick: () => openProfile(acc),
+                      }] : []),
+                      ...(can('account:assign') ? [{
+                        label: '权限',
+                        icon: <Pencil className="h-3 w-3" />,
+                        onClick: () => openEdit(acc),
+                      }] : []),
+                      ...(can('account:disable') ? [{
+                        label: acc.status === 'active' ? '禁用' : '启用',
+                        icon: acc.status === 'active' ? <Ban className="h-3 w-3" /> : <Check className="h-3 w-3" />,
+                        danger: acc.status === 'active',
+                        disabled: statusSavingId === acc.id,
+                        onClick: () => void changeAccountStatus(acc),
+                      }] : []),
+                      ...(can('account:manage') ? [{
+                        label: '重置密码',
+                        icon: <KeyRound className="h-3 w-3" />,
+                        onClick: () => openPasswordReset(acc),
+                      }] : []),
+                    ]}
+                  />
                 </td>
               </tr>
             ))}
           </tbody>
         </Table>
-        <TableFooter total={filteredAccounts.length} />
+        <TableFooter
+          total={filteredAccounts.length}
+          page={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+        />
       </Card>
 
       {creating && (
