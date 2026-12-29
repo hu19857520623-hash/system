@@ -13,8 +13,8 @@ export function FormSection({ num, title, children, action }: {
   num: number; title: string; children: React.ReactNode; action?: React.ReactNode
 }) {
   return (
-    <section className="overflow-hidden rounded-xl border border-border-light bg-white">
-      <div className="flex items-center justify-between border-b border-primary-100 bg-primary-50/60 px-5 py-3">
+    <section className="rounded-xl border border-border-light bg-white">
+      <div className="flex items-center justify-between rounded-t-xl border-b border-primary-100 bg-primary-50/60 px-5 py-3">
         <h3 className="text-sm font-semibold text-primary-800">{num}、{title}</h3>
         {action}
       </div>
