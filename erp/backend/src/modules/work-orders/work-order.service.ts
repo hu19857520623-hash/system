@@ -6,11 +6,13 @@ import {
   NotFoundException,
 } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
+import { createHmac, timingSafeEqual } from 'crypto'
 import * as path from 'path'
 import {
   WORK_ORDER_CHARGE_TYPE_BY_SERVICE,
   WORK_ORDER_IMAGE_MAX_BYTES,
   WORK_ORDER_GENERAL_FILE_MAX_BYTES,
+  WORK_ORDER_LEDGER_CURRENCY,
   WORK_ORDER_SERVICE_TYPES,
   WORK_ORDER_STATUSES,
   WORK_ORDER_VIDEO_MAX_BYTES,
@@ -26,6 +28,7 @@ import { FileStoreService } from '../../common/file-store.service'
 import { nextDailyBusinessCode } from '../../common/daily-business-code.util'
 import { getPagination } from '../../common/dto/pagination.dto'
 import { readableDisplayText } from '../../common/display-text.util'
+import { notifyOms } from '../../common/oms-notify.util'
 import { BillingService } from '../billing/billing.service'
 import { OperationLogService } from '../operation-log/operation-log.service'
 import { WorkOrderFeeTemplateService } from './work-order-fee-template.service'
@@ -74,6 +77,76 @@ const GENERAL_ALLOWED_EXTS = new Set([
 ])
 
 const UNRESTRICTED_WAREHOUSE_ROLES = new Set(['admin', 'warehouse_manager', 'finance'])
+
+const STAGED_ATTACHMENT_TTL_MS = 30 * 60 * 1000
+
+type StagedAttachmentPayload = {
+  customerCode: string
+  scene: 'customer_label' | 'customer_attachment'
+  relativePath: string
+  displayName: string
+  mimeType: string
+  fileSize: number
+  exp: number
+}
+
+/** 还原 Multer/Busboy 默认以 latin1 解析的 UTF-8 中文文件名，避免乱码且防止二次解码。 */
+export function decodeMultipartFilename(rawName?: string | null): string {
+  const raw = String(rawName || 'file').trim()
+  if (!raw) return 'file'
+  const hasLatin1HighByte = /[\u0080-\u00ff]/.test(raw)
+  const hasUnicodeAboveLatin1 = /[\u0100-\uffff]/.test(raw)
+  if (hasLatin1HighByte && !hasUnicodeAboveLatin1) {
+    const decoded = Buffer.from(raw, 'latin1').toString('utf8')
+    if (decoded && !decoded.includes('\uFFFD')) {
+      return decoded
+    }
+  }
+  return raw
+}
+
+function stagedAttachmentSecret(): string {
+  return String(process.env.OMS_INTERNAL_TOKEN || process.env.JWT_SECRET || 'vas-staged-attachment-secret').trim()
+}
+
+function signStagedAttachmentPayload(payload: StagedAttachmentPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+  const sig = createHmac('sha256', stagedAttachmentSecret()).update(encoded).digest('base64url')
+  return `${encoded}.${sig}`
+}
+
+function verifyStagedAttachmentToken(token: string, expectedCustomerCode: string): StagedAttachmentPayload {
+  const raw = String(token || '').trim()
+  const dot = raw.lastIndexOf('.')
+  if (dot <= 0) throw new BadRequestException('预上传附件凭证无效，请重新上传附件')
+  const encoded = raw.slice(0, dot)
+  const sig = raw.slice(dot + 1)
+  const expectedSig = createHmac('sha256', stagedAttachmentSecret()).update(encoded).digest('base64url')
+  const sigBuf = Buffer.from(sig, 'utf8')
+  const expBuf = Buffer.from(expectedSig, 'utf8')
+  if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) {
+    throw new BadRequestException('预上传附件凭证校验失败，请重新上传附件')
+  }
+  let parsed: StagedAttachmentPayload
+  try {
+    parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as StagedAttachmentPayload
+  } catch {
+    throw new BadRequestException('预上传附件凭证格式无效，请重新上传附件')
+  }
+  if (!parsed || typeof parsed !== 'object' || !parsed.relativePath || !parsed.displayName) {
+    throw new BadRequestException('预上传附件信息不完整，请重新上传附件')
+  }
+  if (parsed.exp < Date.now()) {
+    throw new BadRequestException(`附件「${parsed.displayName}」预上传已过期，请重新上传`)
+  }
+  if (String(parsed.customerCode || '').toUpperCase() !== expectedCustomerCode.toUpperCase()) {
+    throw new ForbiddenException('无权引用其他客户的预上传附件')
+  }
+  if (parsed.scene !== 'customer_label' && parsed.scene !== 'customer_attachment') {
+    throw new BadRequestException('不支持的预上传附件类型')
+  }
+  return parsed
+}
 
 const LOG_ACTION_LABELS: Record<string, string> = {
   create: '客户提交工单',
@@ -145,6 +218,41 @@ export class WorkOrderService {
     )
   }
 
+  async uploadStagedAttachmentFromOms(
+    customerCode: string | null,
+    scene: string,
+    file: UploadedFileLike,
+  ) {
+    const customer = await this.requireCustomerByCode(customerCode || '')
+    const allowedScenes = new Set(['customer_label', 'customer_attachment'])
+    const resolvedScene = (allowedScenes.has(scene) ? scene : 'customer_attachment') as
+      | 'customer_label'
+      | 'customer_attachment'
+    this.validateUploadedFile(resolvedScene, file)
+
+    const displayName = path.basename(decodeMultipartFilename(file.originalname)).slice(0, 180) || 'attachment'
+    const ext = path.extname(displayName).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12)
+    const diskName = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}-${resolvedScene}${ext}`
+    const { relativePath } = this.fileStore.write(`work-orders/_staged/${customer.customerCode}`, diskName, file.buffer)
+    const mimeType = file.mimetype || 'application/octet-stream'
+    const payload: StagedAttachmentPayload = {
+      customerCode: customer.customerCode,
+      scene: resolvedScene,
+      relativePath,
+      displayName,
+      mimeType,
+      fileSize: file.size,
+      exp: Date.now() + STAGED_ATTACHMENT_TTL_MS,
+    }
+    return {
+      token: signStagedAttachmentPayload(payload),
+      scene: resolvedScene,
+      fileName: displayName,
+      mimeType,
+      fileSize: file.size,
+    }
+  }
+
   async createFromOms(dto: CreateOmsWorkOrderDto) {
     const customer = await this.requireCustomerByCode(dto.customerCode)
     const warehouseCode = String(dto.warehouseCode || '').trim()
@@ -153,6 +261,16 @@ export class WorkOrderService {
     if (!warehouse || warehouse.status !== 1) throw new BadRequestException('所选仓库不可用')
     if (!isWorkOrderServiceType(dto.serviceType)) {
       throw new BadRequestException('请选择有效的工单服务类型')
+    }
+
+    const clientRequestId = String(dto.clientRequestId || '').trim() || null
+    const verifiedStaged: StagedAttachmentPayload[] = []
+    for (const item of dto.stagedAttachments || []) {
+      const staged = verifyStagedAttachmentToken(item.token, customer.customerCode)
+      if (!this.fileStore.exists(staged.relativePath)) {
+        throw new BadRequestException(`附件「${staged.displayName}」已失效，请重新上传后再提交`)
+      }
+      verifiedStaged.push(staged)
     }
 
     const payload = dto.servicePayload && typeof dto.servicePayload === 'object' ? { ...dto.servicePayload } : {}
@@ -166,109 +284,174 @@ export class WorkOrderService {
       boxNo,
       applyQty,
       servicePayload: payload,
-      hasLabelAttachment: Boolean(dto.hasPendingLabelUpload),
+      hasLabelAttachment: verifiedStaged.some((att) => att.scene === 'customer_label'),
     })
 
     const skuCount = this.inferSkuCount(dto.serviceType, sku, payload, dto.items)
     const durationMinutes = Number(payload.durationMinutes || 0) || null
+    const writtenFinalPaths: string[] = []
+    let existingOrderNo: string | null = null
 
-    const created = await this.prisma.$transaction(async (tx) => {
-      const template = await this.feeTemplates.resolveEffectiveTemplate(Number(customer.id), warehouseCode, tx)
-      const estimate = calculateWorkOrderFee(
-        template,
-        {
-          serviceType: dto.serviceType as WorkOrderServiceType,
-          applyQty,
-          skuCount,
-          durationMinutes,
-        },
-        'estimate',
-      )
+    let createdWorkOrderNo: string
+    try {
+      const created = await this.prisma.$transaction(async (tx) => {
+        if (clientRequestId) {
+          await tx.$queryRaw`SELECT id FROM customer WHERE id = ${customer.id} FOR UPDATE`
+          const existing = await tx.vasWorkOrder.findFirst({
+            where: { customerId: customer.id, clientRequestId },
+            select: { workOrderNo: true },
+          })
+          if (existing) {
+            existingOrderNo = existing.workOrderNo
+            return existing
+          }
+        }
 
-      const workOrderNo = await nextDailyBusinessCode(tx, 'TKL')
-      const normalizedItems = this.buildOrderItems(dto.serviceType as WorkOrderServiceType, sku, boxNo, applyQty, payload, dto.items)
-      const operatorName = String(dto.createdByOmsUser || customer.customerCode).trim()
+        const template = await this.feeTemplates.resolveEffectiveTemplate(Number(customer.id), warehouseCode, tx)
+        const estimate = calculateWorkOrderFee(
+          template,
+          {
+            serviceType: dto.serviceType as WorkOrderServiceType,
+            applyQty,
+            skuCount,
+            durationMinutes,
+          },
+          'estimate',
+        )
 
-      const order = await tx.vasWorkOrder.create({
-        data: {
-          workOrderNo,
-          customerId: customer.id,
-          omsCustomerCode: customer.customerCode,
-          warehouseCode,
-          serviceType: dto.serviceType,
-          status: 'pending',
-          refType: dto.refType?.trim() || null,
-          refNo: dto.refNo?.trim() || null,
-          primarySku: sku || normalizedItems[0]?.sku || null,
-          boxNo: boxNo || normalizedItems[0]?.boxNo || null,
-          applyQty,
-          servicePayload: payload as Prisma.InputJsonValue,
-          customerRemark: dto.customerRemark?.trim() || null,
-          estimatedCurrency: estimate.currency,
-          estimatedAmount: estimate.amount != null ? new Prisma.Decimal(estimate.amount) : null,
-          estimatedIsManualQuote: estimate.isManualQuote,
-          estimatedPricingSnapshot: estimate as unknown as Prisma.InputJsonValue,
-          templateId: BigInt(estimate.templateId),
-          templateName: estimate.templateName,
-          templateVersion: estimate.templateVersion,
-          createdByOmsUser: operatorName,
-          items: normalizedItems.length
-            ? {
-                create: normalizedItems.map((item) => ({
-                  sku: item.sku || null,
-                  productName: item.productName || null,
-                  locationCode: item.locationCode || null,
-                  boxNo: item.boxNo || null,
-                  applyQty: item.applyQty,
-                  remark: item.remark || null,
-                })),
-              }
-            : undefined,
-        },
-      })
+        const workOrderNo = await nextDailyBusinessCode(tx, 'TKL')
+        const normalizedItems = this.buildOrderItems(dto.serviceType as WorkOrderServiceType, sku, boxNo, applyQty, payload, dto.items)
+        const operatorName = String(dto.createdByOmsUser || customer.customerCode).trim()
 
-      await this.appendLog(tx, {
-        workOrderId: order.id,
-        workOrderNo,
-        operatorSide: 'oms',
-        operatorName,
-        action: 'create',
-        fromStatus: null,
-        toStatus: 'pending',
-        remark: `提交「${workOrderServiceLabel(dto.serviceType)}」工单，预估费用：${estimate.formulaText}`,
-        detail: {
-          warehouseCode,
-          serviceType: dto.serviceType,
-          applyQty,
-          estimate,
-        },
-      })
-
-      await this.opLog.log(
-        {
-          operatorName,
-          module: 'work_order',
-          action: 'work_order_create',
-          targetType: 'vas_work_order',
-          targetId: workOrderNo,
-          detail: {
-            customerCode: customer.customerCode,
+        const order = await tx.vasWorkOrder.create({
+          data: {
+            workOrderNo,
+            clientRequestId,
+            customerId: customer.id,
+            omsCustomerCode: customer.customerCode,
             warehouseCode,
             serviceType: dto.serviceType,
-            fromStatus: null,
-            toStatus: 'pending',
+            status: 'pending',
+            refType: dto.refType?.trim() || null,
+            refNo: dto.refNo?.trim() || null,
+            primarySku: sku || normalizedItems[0]?.sku || null,
+            boxNo: boxNo || normalizedItems[0]?.boxNo || null,
             applyQty,
-            estimatedAmount: estimate.amount,
+            servicePayload: payload as Prisma.InputJsonValue,
+            customerRemark: dto.customerRemark?.trim() || null,
+            estimatedCurrency: estimate.currency,
+            estimatedAmount: estimate.amount != null ? new Prisma.Decimal(estimate.amount) : null,
+            estimatedIsManualQuote: estimate.isManualQuote,
+            estimatedPricingSnapshot: estimate as unknown as Prisma.InputJsonValue,
+            templateId: BigInt(estimate.templateId),
+            templateName: estimate.templateName,
             templateVersion: estimate.templateVersion,
+            createdByOmsUser: operatorName,
+            items: normalizedItems.length
+              ? {
+                  create: normalizedItems.map((item) => ({
+                    sku: item.sku || null,
+                    productName: item.productName || null,
+                    locationCode: item.locationCode || null,
+                    boxNo: item.boxNo || null,
+                    applyQty: item.applyQty,
+                    remark: item.remark || null,
+                  })),
+                }
+              : undefined,
           },
-        },
-        tx,
-      )
+        })
 
-      return order
-    })
+        for (const staged of verifiedStaged) {
+          const content = this.fileStore.read(staged.relativePath)
+          const ext = path.extname(staged.displayName).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12)
+          const diskName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${staged.scene}${ext}`
+          const stored = this.fileStore.write(`work-orders/${workOrderNo}`, diskName, content)
+          writtenFinalPaths.push(stored.relativePath)
+          await tx.vasWorkOrderAttachment.create({
+            data: {
+              workOrderId: order.id,
+              scene: staged.scene,
+              fileName: staged.displayName,
+              filePath: stored.relativePath,
+              mimeType: staged.mimeType,
+              fileSize: staged.fileSize,
+              uploadedBySide: 'oms',
+              uploadedByName: operatorName,
+            },
+          })
+        }
 
-    return this.detailByNoForOms(created.workOrderNo, customer.customerCode)
+        await this.appendLog(tx, {
+          workOrderId: order.id,
+          workOrderNo,
+          operatorSide: 'oms',
+          operatorName,
+          action: 'create',
+          fromStatus: null,
+          toStatus: 'pending',
+          remark: `提交「${workOrderServiceLabel(dto.serviceType)}」工单，预估费用：${estimate.formulaText}${verifiedStaged.length ? `，附带 ${verifiedStaged.length} 个附件` : ''}`,
+          detail: {
+            warehouseCode,
+            serviceType: dto.serviceType,
+            applyQty,
+            estimate,
+            attachmentCount: verifiedStaged.length,
+          },
+        })
+
+        await this.opLog.log(
+          {
+            operatorName,
+            module: 'work_order',
+            action: 'work_order_create',
+            targetType: 'vas_work_order',
+            targetId: workOrderNo,
+            detail: {
+              customerCode: customer.customerCode,
+              warehouseCode,
+              serviceType: dto.serviceType,
+              fromStatus: null,
+              toStatus: 'pending',
+              applyQty,
+              estimatedAmount: estimate.amount,
+              templateVersion: estimate.templateVersion,
+              clientRequestId,
+            },
+          },
+          tx,
+        )
+
+        return order
+      })
+      createdWorkOrderNo = created.workOrderNo
+    } catch (err) {
+      for (const filePath of writtenFinalPaths) {
+        try { this.fileStore.remove(filePath) } catch { /* ignore cleanup */ }
+      }
+      if (
+        clientRequestId
+        && err instanceof Prisma.PrismaClientKnownRequestError
+        && err.code === 'P2002'
+      ) {
+        const existing = await this.prisma.vasWorkOrder.findFirst({
+          where: { customerId: customer.id, clientRequestId },
+          select: { workOrderNo: true },
+        })
+        if (existing) {
+          return this.detailByNoForOms(existing.workOrderNo, customer.customerCode)
+        }
+      }
+      throw err
+    }
+
+    if (!existingOrderNo) {
+      for (const staged of verifiedStaged) {
+        try { this.fileStore.remove(staged.relativePath) } catch { /* ignore temp cleanup */ }
+      }
+    }
+
+    return this.detailByNoForOms(createdWorkOrderNo, customer.customerCode)
   }
 
   async listForOms(customerCode: string | null, q: WorkOrderQueryDto) {
@@ -353,45 +536,64 @@ export class WorkOrderService {
     const resolvedScene = allowedScenes.has(scene) ? scene : 'customer_attachment'
     this.validateUploadedFile(resolvedScene, file)
 
-    const order = await this.prisma.vasWorkOrder.findUnique({
-      where: { workOrderNo: String(workOrderNo || '').trim() },
+    const no = String(workOrderNo || '').trim()
+    const precheck = await this.prisma.vasWorkOrder.findUnique({
+      where: { workOrderNo: no },
+      select: { id: true, workOrderNo: true, omsCustomerCode: true, status: true },
     })
-    if (!order) throw new NotFoundException('工单不存在')
-    if (customerCode?.trim() && order.omsCustomerCode.toUpperCase() !== customerCode.trim().toUpperCase()) {
+    if (!precheck) throw new NotFoundException('工单不存在')
+    if (customerCode?.trim() && precheck.omsCustomerCode.toUpperCase() !== customerCode.trim().toUpperCase()) {
       throw new ForbiddenException('无权操作其他客户的工单')
     }
-    if (order.status !== 'pending') {
+    if (precheck.status !== 'pending') {
       throw new ConflictException('仅待处理工单允许补充上传客户附件')
     }
 
-    const stored = this.storeAttachmentFile(order.workOrderNo, resolvedScene, file)
-    const actor = String(operatorName || order.omsCustomerCode).trim()
-    const created = await this.prisma.$transaction(async (tx) => {
-      const att = await tx.vasWorkOrderAttachment.create({
-        data: {
+    const stored = this.storeAttachmentFile(precheck.workOrderNo, resolvedScene, file)
+    try {
+      const created = await this.prisma.$transaction(async (tx) => {
+        const rows = await tx.$queryRaw<{ id: bigint }[]>`
+          SELECT id FROM vas_work_order WHERE work_order_no = ${no} FOR UPDATE
+        `
+        if (!rows.length) throw new NotFoundException('工单不存在')
+        const order = await tx.vasWorkOrder.findUnique({ where: { id: rows[0].id } })
+        if (!order) throw new NotFoundException('工单不存在')
+        if (customerCode?.trim() && order.omsCustomerCode.toUpperCase() !== customerCode.trim().toUpperCase()) {
+          throw new ForbiddenException('无权操作其他客户的工单')
+        }
+        if (order.status !== 'pending') {
+          throw new ConflictException('仅待处理工单允许补充上传客户附件')
+        }
+        const actor = String(operatorName || order.omsCustomerCode).trim()
+        const att = await tx.vasWorkOrderAttachment.create({
+          data: {
+            workOrderId: order.id,
+            scene: resolvedScene,
+            fileName: stored.displayName,
+            filePath: stored.relativePath,
+            mimeType: file.mimetype || 'application/octet-stream',
+            fileSize: file.size,
+            uploadedBySide: 'oms',
+            uploadedByName: actor,
+          },
+        })
+        await this.appendLog(tx, {
           workOrderId: order.id,
-          scene: resolvedScene,
-          fileName: stored.displayName,
-          filePath: stored.relativePath,
-          mimeType: file.mimetype || 'application/octet-stream',
-          fileSize: file.size,
-          uploadedBySide: 'oms',
-          uploadedByName: actor,
-        },
+          workOrderNo: order.workOrderNo,
+          operatorSide: 'oms',
+          operatorName: actor,
+          action: 'upload_attachment',
+          fromStatus: order.status,
+          toStatus: order.status,
+          remark: `上传${resolvedScene === 'customer_label' ? '新标签' : '客户附件'}：${stored.displayName}`,
+        })
+        return att
       })
-      await this.appendLog(tx, {
-        workOrderId: order.id,
-        workOrderNo: order.workOrderNo,
-        operatorSide: 'oms',
-        operatorName: actor,
-        action: 'upload_attachment',
-        fromStatus: order.status,
-        toStatus: order.status,
-        remark: `上传${resolvedScene === 'customer_label' ? '新标签' : '客户附件'}：${stored.displayName}`,
-      })
-      return att
-    })
-    return this.presentAttachment(created)
+      return this.presentAttachment(created)
+    } catch (err) {
+      try { this.fileStore.remove(stored.relativePath) } catch { /* ignore cleanup */ }
+      throw err
+    }
   }
 
   async readAttachmentForOms(workOrderNo: string, attachmentId: number, customerCode?: string | null) {
@@ -427,8 +629,9 @@ export class WorkOrderService {
     return { ...result, boundWarehouseCode: boundWarehouse }
   }
 
-  async erpOptions(actor: ErpActor) {
+  async erpOptions(actor: ErpActor, customerKeyword?: string) {
     const boundWarehouse = await this.resolveBoundWarehouseCode(actor)
+    const kw = String(customerKeyword || '').trim()
     const [warehouses, customers, assignees] = await Promise.all([
       this.prisma.warehouse.findMany({
         where: {
@@ -439,9 +642,19 @@ export class WorkOrderService {
         select: { warehouseCode: true, warehouseName: true, warehouseType: true },
       }),
       this.prisma.customer.findMany({
-        where: { status: 1 },
+        where: {
+          status: 1,
+          ...(kw
+            ? {
+                OR: [
+                  { customerCode: { contains: kw } },
+                  { customerName: { contains: kw } },
+                ],
+              }
+            : {}),
+        },
         orderBy: { id: 'desc' },
-        take: 500,
+        take: kw ? 100 : 500,
         select: { id: true, customerCode: true, customerName: true },
       }),
       this.listAssignees(boundWarehouse),
@@ -668,6 +881,18 @@ export class WorkOrderService {
           ...(dto.durationMinutes !== undefined ? { servicePayload: nextPayload as Prisma.InputJsonValue } : {}),
         },
       })
+      if (dto.actualQty !== undefined) {
+        const orderItems = await tx.vasWorkOrderItem.findMany({
+          where: { workOrderId: order.id },
+          select: { id: true },
+        })
+        if (orderItems.length === 1) {
+          await tx.vasWorkOrderItem.update({
+            where: { id: orderItems[0].id },
+            data: { actualQty: dto.actualQty },
+          })
+        }
+      }
       await this.appendLog(tx, {
         workOrderId: order.id,
         workOrderNo: order.workOrderNo,
@@ -706,60 +931,69 @@ export class WorkOrderService {
     }
     this.validateUploadedFile(scene, file)
     const actorInfo = await this.loadActorUser(actor.userId)
-    const order = await this.prisma.vasWorkOrder.findUnique({ where: { id: BigInt(id) } })
-    if (!order) throw new NotFoundException('工单不存在')
-    await this.assertErpWarehouseAccess(order.warehouseCode, actor, actorInfo.warehouseCode)
-    if (order.status !== 'processing') {
+    const precheck = await this.prisma.vasWorkOrder.findUnique({ where: { id: BigInt(id) } })
+    if (!precheck) throw new NotFoundException('工单不存在')
+    await this.assertErpWarehouseAccess(precheck.warehouseCode, actor, actorInfo.warehouseCode)
+    if (precheck.status !== 'processing') {
       throw new ConflictException('仅「处理中」状态的工单可上传回传结果附件')
     }
 
-    const stored = this.storeAttachmentFile(order.workOrderNo, scene, file)
-    const created = await this.prisma.$transaction(async (tx) => {
-      const att = await tx.vasWorkOrderAttachment.create({
-        data: {
+    const stored = this.storeAttachmentFile(precheck.workOrderNo, scene, file)
+    try {
+      const created = await this.prisma.$transaction(async (tx) => {
+        const order = await this.lockOrderById(tx, id)
+        await this.assertErpWarehouseAccess(order.warehouseCode, actor, actorInfo.warehouseCode)
+        if (order.status !== 'processing') {
+          throw new ConflictException('仅「处理中」状态的工单可上传回传结果附件')
+        }
+        const att = await tx.vasWorkOrderAttachment.create({
+          data: {
+            workOrderId: order.id,
+            scene,
+            fileName: stored.displayName,
+            filePath: stored.relativePath,
+            mimeType: file.mimetype || 'application/octet-stream',
+            fileSize: file.size,
+            uploadedBySide: 'erp',
+            uploadedById: BigInt(actor.userId),
+            uploadedByName: actorInfo.displayName,
+          },
+        })
+        await this.appendLog(tx, {
           workOrderId: order.id,
-          scene,
-          fileName: stored.displayName,
-          filePath: stored.relativePath,
-          mimeType: file.mimetype || 'application/octet-stream',
-          fileSize: file.size,
-          uploadedBySide: 'erp',
-          uploadedById: BigInt(actor.userId),
-          uploadedByName: actorInfo.displayName,
-        },
+          workOrderNo: order.workOrderNo,
+          operatorSide: 'erp',
+          operatorId: actor.userId,
+          operatorName: actorInfo.displayName,
+          action: 'upload_attachment',
+          fromStatus: 'processing',
+          toStatus: 'processing',
+          remark: `上传回传${scene === 'result_photo' ? '照片' : scene === 'result_video' ? '视频' : '附件'}：${stored.displayName}`,
+        })
+        return att
       })
-      await this.appendLog(tx, {
-        workOrderId: order.id,
-        workOrderNo: order.workOrderNo,
-        operatorSide: 'erp',
-        operatorId: actor.userId,
-        operatorName: actorInfo.displayName,
-        action: 'upload_attachment',
-        fromStatus: 'processing',
-        toStatus: 'processing',
-        remark: `上传回传${scene === 'result_photo' ? '照片' : scene === 'result_video' ? '视频' : '附件'}：${stored.displayName}`,
-      })
-      return att
-    })
-    return this.presentAttachment(created)
+      return this.presentAttachment(created)
+    } catch (err) {
+      try { this.fileStore.remove(stored.relativePath) } catch { /* ignore cleanup */ }
+      throw err
+    }
   }
 
   async deleteAttachmentFromErp(id: number, attachmentId: number, actor: ErpActor) {
     const actorInfo = await this.loadActorUser(actor.userId)
-    const order = await this.prisma.vasWorkOrder.findUnique({ where: { id: BigInt(id) } })
-    if (!order) throw new NotFoundException('工单不存在')
-    await this.assertErpWarehouseAccess(order.warehouseCode, actor, actorInfo.warehouseCode)
-    if (order.status !== 'processing') {
-      throw new ConflictException('仅「处理中」状态的工单可删除回传附件')
-    }
-    const att = await this.prisma.vasWorkOrderAttachment.findFirst({
-      where: { id: BigInt(attachmentId), workOrderId: order.id },
-    })
-    if (!att) throw new NotFoundException('附件不存在')
-    if (att.uploadedBySide !== 'erp') {
-      throw new ForbiddenException('不能删除客户提交的原始附件')
-    }
-    await this.prisma.$transaction(async (tx) => {
+    const removedFilePath = await this.prisma.$transaction(async (tx) => {
+      const order = await this.lockOrderById(tx, id)
+      await this.assertErpWarehouseAccess(order.warehouseCode, actor, actorInfo.warehouseCode)
+      if (order.status !== 'processing') {
+        throw new ConflictException('仅「处理中」状态的工单可删除回传附件')
+      }
+      const att = await tx.vasWorkOrderAttachment.findFirst({
+        where: { id: BigInt(attachmentId), workOrderId: order.id },
+      })
+      if (!att) throw new NotFoundException('附件不存在')
+      if (att.uploadedBySide !== 'erp') {
+        throw new ForbiddenException('不能删除客户提交的原始附件')
+      }
       await tx.vasWorkOrderAttachment.delete({ where: { id: att.id } })
       await this.appendLog(tx, {
         workOrderId: order.id,
@@ -772,9 +1006,10 @@ export class WorkOrderService {
         toStatus: 'processing',
         remark: `删除回传附件：${att.fileName}`,
       })
+      return att.filePath
     })
     try {
-      this.fileStore.remove(att.filePath)
+      this.fileStore.remove(removedFilePath)
     } catch {
       // ignore missing disk file
     }
@@ -793,9 +1028,8 @@ export class WorkOrderService {
 
   async complete(id: number, dto: CompleteWorkOrderDto, actor: ErpActor) {
     const actorInfo = await this.loadActorUser(actor.userId)
-    let customerIdForSync: number | null = null
 
-    await this.prisma.$transaction(async (tx) => {
+    const completedMeta = await this.prisma.$transaction(async (tx) => {
       const order = await this.lockOrderById(tx, id)
       await this.assertErpWarehouseAccess(order.warehouseCode, actor, actorInfo.warehouseCode)
       if (order.status !== 'processing') {
@@ -852,6 +1086,12 @@ export class WorkOrderService {
         },
         'complete',
       )
+
+      if (String(priceResult.currency || '').trim().toUpperCase() !== WORK_ORDER_LEDGER_CURRENCY) {
+        throw new BadRequestException(
+          `当前客户账本仅支持 ${WORK_ORDER_LEDGER_CURRENCY}（人民币）结算，模板「${priceResult.templateName}」币种为 ${priceResult.currency}，请先将生效收费模板调整为 ${WORK_ORDER_LEDGER_CURRENCY} 后再完成计费`,
+        )
+      }
 
       const finalAmount = Number(priceResult.amount ?? 0)
       if (!(finalAmount > 0)) {
@@ -942,6 +1182,13 @@ export class WorkOrderService {
         },
       })
 
+      if (items.length === 1 && finalActualQty != null) {
+        await tx.vasWorkOrderItem.update({
+          where: { id: items[0].id },
+          data: { actualQty: finalActualQty },
+        })
+      }
+
       await this.appendLog(tx, {
         workOrderId: order.id,
         workOrderNo: order.workOrderNo,
@@ -981,14 +1228,38 @@ export class WorkOrderService {
         tx,
       )
 
-      customerIdForSync = Number(order.customerId)
+      return {
+        customerId: Number(order.customerId),
+        customerCode: order.omsCustomerCode,
+        workOrderNo: order.workOrderNo,
+        serviceType: order.serviceType,
+        serviceLabel: priceResult.serviceLabel,
+        finalAmount,
+        finalCurrency: priceResult.currency,
+        chargeNo: charge.chargeNo || null,
+      }
     })
 
-    if (customerIdForSync != null) {
-      void this.billing.pushCustomerBillingToOms(customerIdForSync)
-    }
+    const billingSynced = await this.billing.pushCustomerBillingToOms(completedMeta.customerId)
 
-    return this.detailForErp(id, actor)
+    void notifyOms('work_order.status', completedMeta.customerCode, {
+      workOrderNo: completedMeta.workOrderNo,
+      status: 'completed',
+      serviceType: completedMeta.serviceType,
+      serviceLabel: completedMeta.serviceLabel,
+      finalAmount: completedMeta.finalAmount,
+      finalCurrency: completedMeta.finalCurrency,
+      chargeNo: completedMeta.chargeNo,
+    })
+
+    const detail = await this.detailForErp(id, actor)
+    return {
+      ...detail,
+      syncPending: !billingSynced,
+      warning: billingSynced
+        ? undefined
+        : '工单已完成并入账，但 OMS 账务同步暂未完成（已进入重试队列），请稍后在同步日志核对',
+    }
   }
 
   async reject(id: number, dto: RejectWorkOrderDto, actor: ErpActor) {
@@ -996,7 +1267,7 @@ export class WorkOrderService {
     if (!reason) throw new BadRequestException('驳回工单必须填写驳回原因')
     const actorInfo = await this.loadActorUser(actor.userId)
 
-    await this.prisma.$transaction(async (tx) => {
+    const rejectedMeta = await this.prisma.$transaction(async (tx) => {
       const order = await this.lockOrderById(tx, id)
       await this.assertErpWarehouseAccess(order.warehouseCode, actor, actorInfo.warehouseCode)
       if (!['pending', 'processing'].includes(order.status)) {
@@ -1035,6 +1306,20 @@ export class WorkOrderService {
         },
         tx,
       )
+      return {
+        customerCode: order.omsCustomerCode,
+        workOrderNo: order.workOrderNo,
+        serviceType: order.serviceType,
+        serviceLabel: workOrderServiceLabel(order.serviceType),
+      }
+    })
+
+    void notifyOms('work_order.status', rejectedMeta.customerCode, {
+      workOrderNo: rejectedMeta.workOrderNo,
+      status: 'rejected',
+      serviceType: rejectedMeta.serviceType,
+      serviceLabel: rejectedMeta.serviceLabel,
+      rejectReason: reason,
     })
 
     return this.detailForErp(id, actor)
@@ -1121,6 +1406,7 @@ export class WorkOrderService {
         { primarySku: { contains: kw } },
         { boxNo: { contains: kw } },
         { omsCustomerCode: { contains: kw } },
+        { items: { some: { OR: [{ sku: { contains: kw } }, { boxNo: { contains: kw } }, { locationCode: { contains: kw } }] } } },
       ]
       if (where.OR) {
         where.AND = [{ OR: where.OR }, { OR: kwOr }]
@@ -1130,9 +1416,22 @@ export class WorkOrderService {
       }
     }
     if (q.dateFrom || q.dateTo) {
+      const isoDateRe = /^\d{4}-\d{2}-\d{2}$/
       where.createdAt = {}
-      if (q.dateFrom) where.createdAt.gte = new Date(`${q.dateFrom}T00:00:00.000Z`)
-      if (q.dateTo) where.createdAt.lte = new Date(`${q.dateTo}T23:59:59.999Z`)
+      if (q.dateFrom) {
+        const from = String(q.dateFrom).trim()
+        if (!isoDateRe.test(from)) throw new BadRequestException('请填写有效的开始日期')
+        const parsed = new Date(`${from}T00:00:00.000+08:00`)
+        if (Number.isNaN(parsed.getTime())) throw new BadRequestException('请填写有效的开始日期')
+        where.createdAt.gte = parsed
+      }
+      if (q.dateTo) {
+        const to = String(q.dateTo).trim()
+        if (!isoDateRe.test(to)) throw new BadRequestException('请填写有效的结束日期')
+        const parsed = new Date(`${to}T23:59:59.999+08:00`)
+        if (Number.isNaN(parsed.getTime())) throw new BadRequestException('请填写有效的结束日期')
+        where.createdAt.lte = parsed
+      }
     }
     return where
   }
@@ -1424,11 +1723,7 @@ export class WorkOrderService {
   }
 
   private storeAttachmentFile(workOrderNo: string, scene: string, file: UploadedFileLike) {
-    const rawName = String(file.originalname || 'file').trim()
-    // Fix possible latin1 encoded UTF-8 filenames from multipart headers
-    const decodedName = /[^\x00-\x7f]/.test(rawName)
-      ? rawName
-      : rawName
+    const decodedName = decodeMultipartFilename(file.originalname)
     const displayName = path.basename(decodedName).slice(0, 180) || 'attachment'
     const ext = path.extname(displayName).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12)
     const diskName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${scene}${ext}`
@@ -1467,7 +1762,7 @@ export class WorkOrderService {
         if (token.trim()) skuSet.add(token.trim().toUpperCase())
       }
     }
-    return Math.max(1, skuSet.size)
+    return skuSet.size
   }
 
   private buildOrderItems(

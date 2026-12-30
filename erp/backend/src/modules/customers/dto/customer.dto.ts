@@ -7,6 +7,7 @@ import {
   IsIn,
   IsInt,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
@@ -306,4 +307,17 @@ export class RechargeCustomerDto {
   @IsString({ message: '充值备注须为文字' })
   @MaxLength(500, { message: '充值备注最多500个字符' })
   remark?: string
+}
+
+export class UpdateCustomerPriceTemplatesDto {
+  @IsObject({ message: '请提供各地区价格模板映射对象' })
+  priceTemplateByRegion: Record<string, string | null>
+}
+
+export class ConsumeOmsImpersonateTicketDto {
+  @Transform(trim)
+  @IsString()
+  @MinLength(16)
+  @MaxLength(2000)
+  ticket: string
 }

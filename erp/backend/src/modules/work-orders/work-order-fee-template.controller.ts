@@ -24,8 +24,8 @@ export class WorkOrderFeeTemplateController {
 
   @RequireAnyPerm('work_order_fee_template.view', 'work_order_fee_template.manage')
   @Get('options')
-  options() {
-    return this.service.options()
+  options(@Query('customerKeyword') customerKeyword?: string) {
+    return this.service.options(customerKeyword)
   }
 
   @RequireAnyPerm('work_order_fee_template.view', 'work_order_fee_template.manage')

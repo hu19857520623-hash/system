@@ -40,6 +40,8 @@ export interface CustomerPortalAccountWire {
   portalStatus: 'active' | 'disabled' | null
   mustChangePassword: boolean | null
   lastLoginAt?: string | null
+  priceTemplateId?: string | null
+  priceTemplateByRegion?: Record<string, string | null> | null
   creditBalance?: number | null
   monthlySpent?: number | null
   pendingBill?: number | null
@@ -94,6 +96,7 @@ export interface CustomerWire {
   lastRechargeAt?: string | null
   dataSource?: 'erp' | 'oms' | 'both'
   readOnly?: boolean
+  priceTemplateByRegion?: Record<string, string | null>
   oms?: CustomerPortalAccountWire | null
 }
 
@@ -136,6 +139,16 @@ export interface CustomerApi {
   detail(id: number): Promise<CustomerWire>
   create(data: CustomerCreateRequest): Promise<CustomerWire>
   update(id: number, data: CustomerUpdateRequest): Promise<CustomerWire>
+  updatePriceTemplates(
+    id: number,
+    priceTemplateByRegion: Record<string, string | null>,
+  ): Promise<{ customerId: number; customerCode: string; priceTemplateByRegion: Record<string, string | null> }>
+  createOmsImpersonateTicket(id: number): Promise<{
+    ticket: string
+    expiresInSeconds: number
+    customerCode: string
+    customerName: string
+  }>
   resetPortalTemporaryPassword(
     id: number,
     data: PortalTemporaryPasswordRequest,
@@ -174,6 +187,7 @@ export const costApi: ApiGroup
 export const syncApi: ApiGroup
 export const operationLogApi: ApiGroup
 export const customerApi: CustomerApi
+export const outboundPricingApi: ApiGroup
 export const rechargeApplicationApi: ApiGroup
 export const billingApi: ApiGroup
 export const freightBillApi: ApiGroup

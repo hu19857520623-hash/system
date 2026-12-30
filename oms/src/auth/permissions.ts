@@ -208,6 +208,9 @@ export function canAccessRoute(role: OmsRole, pathname: string, customPermission
   if (basePath === '/billing/recharge') {
     return can(role, 'billing:recharge', customPermissions) || can(role, 'billing:read', customPermissions)
   }
+  if (basePath === '/work-orders' || (/^\/work-orders\/[^/]+$/.test(basePath) && basePath !== '/work-orders/new')) {
+    return can(role, 'work_order:read', customPermissions) || can(role, 'work_order:write', customPermissions)
+  }
   const permission = resolveRoutePermission(pathname)
   if (!permission) return true
   return can(role, permission, customPermissions)
@@ -224,6 +227,9 @@ export function canAccessNavRoute(role: OmsRole, to: string, customPermissions?:
   }
   if (to === '/billing/recharge') {
     return can(role, 'billing:recharge', customPermissions) || can(role, 'billing:read', customPermissions)
+  }
+  if (to === '/work-orders') {
+    return can(role, 'work_order:read', customPermissions) || can(role, 'work_order:write', customPermissions)
   }
   return can(role, navPermissionForRoute(to), customPermissions)
 }

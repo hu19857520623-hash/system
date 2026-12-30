@@ -1,6 +1,8 @@
 import {
   calculateWorkOrderFee,
   pickEffectiveTemplate,
+  roundMoney,
+  toMoneyCents,
   validateCompletionByService,
   validateCreatePayloadByService,
   validateTemplateItems,
@@ -73,8 +75,29 @@ describe('work-order-pricing.util', () => {
   it('supports per_photo, per_duration, per_sku, per_order, and manual_quote for other_service', () => {
     const tpl = makeTemplate()
     expect(calculateWorkOrderFee(tpl, { serviceType: 'take_photo', applyQty: 2, photoCount: 4 }, 'complete').amount).toBe(20)
-    expect(calculateWorkOrderFee(tpl, { serviceType: 'take_video', applyQty: 1, durationMinutes: 2.3 }, 'complete').amount).toBe(60)
+    // per_duration: must use durationMinutes and NEVER be overridden by actualQty (video count)
+    const videoRes = calculateWorkOrderFee(
+      tpl,
+      { serviceType: 'take_video', applyQty: 1, actualQty: 1, durationMinutes: 2.3 },
+      'complete',
+    )
+    expect(videoRes.amount).toBe(60)
+    expect(videoRes.billableQty).toBe(3)
+    expect(videoRes.qtySource).toBe('duration')
+    expect(() =>
+      calculateWorkOrderFee(tpl, { serviceType: 'take_video', applyQty: 1, actualQty: 1 }, 'complete'),
+    ).toThrow('视频时长')
+
+    // per_sku: uses skuCount when actualQty is absent, prioritizes actualQty when provided (e.g. whole-warehouse stocktake)
     expect(calculateWorkOrderFee(tpl, { serviceType: 'stocktake', applyQty: 1, skuCount: 3 }, 'complete').amount).toBe(30)
+    const stocktakeActual = calculateWorkOrderFee(
+      tpl,
+      { serviceType: 'stocktake', applyQty: 1, skuCount: 0, actualQty: 50 },
+      'complete',
+    )
+    expect(stocktakeActual.amount).toBe(500)
+    expect(stocktakeActual.qtySource).toBe('actual')
+
     expect(calculateWorkOrderFee(tpl, { serviceType: 'repack_outer', applyQty: 99 }, 'complete').amount).toBe(30)
 
     const estOther = calculateWorkOrderFee(tpl, { serviceType: 'other_service', applyQty: 1 }, 'estimate')
@@ -85,6 +108,11 @@ describe('work-order-pricing.util', () => {
     const doneOther = calculateWorkOrderFee(tpl, { serviceType: 'other_service', applyQty: 1, manualQuoteAmount: 188.5 }, 'complete')
     expect(doneOther.amount).toBe(188.5)
     expect(doneOther.isManualQuote).toBe(true)
+
+    // Integer-cent rounding precision (avoid binary float 10.005 -> 10.00 error)
+    expect(toMoneyCents(10.005)).toBe(1001)
+    expect(roundMoney(10.005)).toBe(10.01)
+    expect(roundMoney(19.99 * 3)).toBe(59.97)
   })
 
   it('separates old completed snapshot from new template version pricing', () => {

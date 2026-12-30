@@ -21,7 +21,7 @@ import {
   withImpersonationOverrides,
 } from '../auth.js'
 import { ensureConfiguredPortalAdmin, resolvePortalUserForLogin } from '../bootstrap-admin.js'
-import { resetOmsPortalPassword } from '../erpClient.js'
+import { consumeErpImpersonateTicket, resetOmsPortalPassword } from '../erpClient.js'
 import { LoginRateLimiter } from '../login-rate-limit.js'
 import { assertApiReadAccess } from '../read-access.util.js'
 import { parseJson, sendErpError } from './shared.js'
@@ -49,6 +49,7 @@ export function registerAuthRoutes(app: express.Express, prisma: PrismaClient) {
         name: identity.customerAccount?.name || identity.username,
         type: identity.customerAccount?.type || null,
         warehouse: identity.customerAccount?.warehouse || '',
+        impersonatedBy: claims.impersonatedBy ?? null,
       },
     }
   }
@@ -173,6 +174,43 @@ export function registerAuthRoutes(app: express.Express, prisma: PrismaClient) {
     } catch (e) {
       console.error(e)
       res.status(500).json({ error: '登录服务暂不可用' })
+    }
+  })
+
+  /** ERP 管理员通过短期一次性签名票据免密进入 OMS 客户视角 */
+  app.post('/api/auth/impersonate-exchange', async (req, res) => {
+    try {
+      const ticket = String(req.body?.ticket || '').trim()
+      if (!ticket) {
+        return res.status(400).json({ error: '缺少免密登录票据' })
+      }
+      const verified = await consumeErpImpersonateTicket(ticket)
+      const account = await prisma.customerAccount.findUnique({
+        where: { code: verified.customerCode },
+      })
+      if (!account) {
+        return res.status(404).json({ error: `未找到 OMS 客户账号 ${verified.customerCode}` })
+      }
+      const portalUser = await prisma.portalUser.findFirst({
+        where: { customerId: account.id },
+        include: { customerAccount: true },
+      })
+      if (!portalUser || portalUser.role === 'sys_admin' || !activeIdentity(portalUser)) {
+        return res.status(400).json({ error: '该客户 OMS 门户账号未开通或已停用，无法进入客户视角' })
+      }
+
+      const erpTag = `erp:${verified.erpAdminUsername || verified.erpAdminUserId}`
+      const claims: AuthClaims = {
+        ...claimsForIdentity(portalUser),
+        mustChangePassword: false,
+        impersonatedBy: erpTag,
+      }
+      res.json({
+        ...publicSession(issueAccessToken(claims, false), claims, portalUser),
+        impersonatedByLabel: verified.erpAdminRealName || verified.erpAdminUsername,
+      })
+    } catch (error) {
+      sendErpError(res, error)
     }
   })
 

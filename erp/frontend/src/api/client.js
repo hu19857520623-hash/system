@@ -550,10 +550,24 @@ export const customerApi = {
   detail: (id) => api.get(`/customers/${id}`),
   create: (data) => api.post('/customers', data),
   update: (id, data) => api.put(`/customers/${id}`, data),
+  updatePriceTemplates: (id, priceTemplateByRegion) => api.put(`/customers/${id}/price-templates`, { priceTemplateByRegion }),
+  createOmsImpersonateTicket: (id) => api.post(`/customers/${id}/oms-impersonate-ticket`, {}),
   resetPortalTemporaryPassword: (id, data) => api.post(`/customers/${id}/portal-password`, data),
   recharge: (id, data) => api.post(`/customers/${id}/recharge`, data),
   rechargeHistory: (id) => api.get(`/customers/${id}/recharges`),
   skuInventory: (id) => api.get(`/customers/${id}/sku-inventory`),
+}
+
+export const outboundPricingApi = {
+  getBundle: () => api.get('/outbound-price-templates/bundle'),
+  saveBundle: (data) => api.put('/outbound-price-templates/bundle', data),
+  createPriceTemplate: (data) => api.post('/outbound-price-templates/price', data),
+  updatePriceTemplate: (id, data) => api.put(`/outbound-price-templates/price/${encodeURIComponent(id)}`, data),
+  deletePriceTemplate: (id) => api.delete(`/outbound-price-templates/price/${encodeURIComponent(id)}`),
+  saveStorageTemplate: (data) => api.put('/outbound-price-templates/storage', data),
+  saveRegionRules: (regionDispatchRules) => api.put('/outbound-price-templates/regions', { regionDispatchRules }),
+  deleteRegionRule: (id) => api.delete(`/outbound-price-templates/regions/${encodeURIComponent(id)}`),
+  simulate: (data) => api.post('/outbound-price-templates/simulate', data),
 }
 
 // ── 结算 ──
@@ -695,7 +709,7 @@ async function uploadMultipartRequest(url, formData) {
 }
 
 export const workOrderApi = {
-  options: () => api.get('/work-orders/options'),
+  options: (params) => api.get('/work-orders/options', params),
   list: (params) => api.get('/work-orders', params),
   detail: (id) => api.get(`/work-orders/${id}`),
   claim: (id, data = {}) => api.post(`/work-orders/${id}/claim`, data),
@@ -715,7 +729,7 @@ export const workOrderApi = {
 }
 
 export const workOrderFeeTemplateApi = {
-  options: () => api.get('/work-order-fee-templates/options'),
+  options: (params) => api.get('/work-order-fee-templates/options', params),
   list: (params) => api.get('/work-order-fee-templates', params),
   detail: (id) => api.get(`/work-order-fee-templates/${id}`),
   create: (data) => api.post('/work-order-fee-templates', data),

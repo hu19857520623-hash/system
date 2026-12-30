@@ -941,6 +941,50 @@ export function cancelErpWorkOrder(
   })
 }
 
+export async function uploadErpWorkOrderTempAttachmentStream(
+  params: { customerCode?: string; scene?: string },
+  contentType: string,
+  bodyStream: unknown,
+) {
+  const sp = new URLSearchParams()
+  if (params.customerCode) sp.set('customerCode', params.customerCode)
+  if (params.scene) sp.set('scene', params.scene)
+  const url = `${ERP_API_BASE}/work-orders/oms/temp-attachments?${sp.toString()}`
+  let res: Response
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': contentType,
+        Accept: 'application/json',
+        ...internalHeaders(),
+      },
+      body: bodyStream,
+      duplex: 'half',
+      signal: AbortSignal.timeout(120_000),
+    } as RequestInit)
+  } catch (err) {
+    throw new ErpApiError(502, `无法连接 ERP 上传附件：${err instanceof Error ? err.message : String(err)}`)
+  }
+  const text = await res.text().catch(() => '')
+  let json: unknown = null
+  if (text) {
+    try { json = JSON.parse(text) } catch { json = text }
+  }
+  if (!res.ok) {
+    const msg = typeof json === 'object' && json && 'message' in json
+      ? String((json as { message: unknown }).message)
+      : text || res.statusText
+    throw new ErpApiError(res.status, msg || '上传附件失败', json)
+  }
+  if (json && typeof json === 'object' && 'code' in json && 'data' in json) {
+    const envelope = json as ErpEnvelope<unknown>
+    if (envelope.code !== 0) throw new ErpApiError(400, envelope.message || '上传附件失败', json)
+    return envelope.data
+  }
+  return json
+}
+
 export async function uploadErpWorkOrderAttachmentStream(
   workOrderNo: string,
   params: { customerCode?: string; scene?: string; operatorName?: string },
@@ -1007,4 +1051,72 @@ export async function fetchErpWorkOrderAttachmentResponse(
     throw new ErpApiError(res.status, text || res.statusText)
   }
   return res
+}
+
+/** ─── 价格模板 / 地区模板 / 统一客户账户（ERP 权威源与管理员免密切换） ─── */
+
+export function useErpPricingSource(): boolean {
+  return String(process.env.OMS_PRICING_SOURCE || 'erp').trim().toLowerCase() !== 'legacy'
+}
+
+export type ErpOutboundPricingBundleResponse = {
+  priceTemplates: Array<{
+    id: string
+    name: string
+    regionCode: string
+    warehouseId: string
+    status: 'active' | 'draft'
+    handling: { perOrderBase: number; perUnit: number; perSkuLine: number }
+    shippingByRegion: Record<string, unknown>
+    pickupByRegion: Record<string, unknown>
+    updatedAt: string
+  }>
+  storageTemplate: {
+    id: string
+    name: string
+    warehouseId: string
+    status: 'active' | 'draft'
+    billingUnit: 'volume' | 'piece'
+    pricePerCbmPerDay: number
+    pricePerPiecePerDay: number
+    minChargePerDay: number
+    freeStorageDays: number
+    updatedAt: string
+  }
+  regionDispatchRules: Array<{
+    id: string
+    code: string
+    label: string
+    shippingMethod: '卡派' | '快递'
+    enabled: boolean
+    remark?: string
+  }>
+  customerBindings?: Record<string, string | null>
+  customerPriceTemplateId?: string | null
+  customerBindingsByCode?: Record<string, Record<string, string | null>>
+}
+
+export function fetchErpOutboundPricingBundle(customerCode?: string) {
+  const qs = customerCode ? `?customerCode=${encodeURIComponent(customerCode)}` : ''
+  return erpRequest<ErpOutboundPricingBundleResponse>(`/outbound-price-templates/oms/bundle${qs}`)
+}
+
+export function fetchErpCustomerPriceBindings(customerCode: string) {
+  return erpRequest<{
+    customerCode: string
+    priceTemplateId: string | null
+    priceTemplateByRegion: Record<string, string | null>
+  }>(`/outbound-price-templates/oms/customer-bindings/${encodeURIComponent(customerCode)}`)
+}
+
+export function consumeErpImpersonateTicket(ticket: string) {
+  return erpRequest<{
+    customerCode: string
+    erpAdminUserId: number
+    erpAdminUsername: string
+    erpAdminRealName: string
+  }>('/customers/oms/consume-impersonate-ticket', {
+    method: 'POST',
+    body: JSON.stringify({ ticket }),
+  })
 }

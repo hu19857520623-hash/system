@@ -9,10 +9,16 @@ import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { erpConfirm } from '@/utils/messageBox'
 import type { FormInstance, FormRules } from 'element-plus'
-import { customerApi, warehouseApi } from '@/api/client.js'
+import { customerApi, outboundPricingApi, warehouseApi } from '@/api/client.js'
 import { mapCustomer } from '@/api/mappers.ts'
 import { useAppStore } from '@/stores/app'
 import ListPagination from '@/components/ListPagination.vue'
+import {
+  DEFAULT_SHIPPING_REGION_CODES,
+  regionLabel,
+  type PriceTemplate,
+  type RegionDispatchRule,
+} from '@erp/shared/outbound-pricing'
 import {
   OMS_PERMISSION_TEMPLATES,
   OMS_PORTAL_PERMISSION_GROUPS,
@@ -45,6 +51,97 @@ const statusCounts = ref({ all: 0, active: 0, disabled: 0 })
 const canCreate = computed(() => app.hasPerm('budget_credit.create'))
 const canEdit = computed(() => app.hasPerm('budget_credit.create'))
 const canResetPortalPassword = computed(() => app.authenticatedUser?.roleCode === 'admin')
+const canImpersonateOms = computed(() => app.authenticatedUser?.roleCode === 'admin')
+
+const pricingTemplates = ref<PriceTemplate[]>([])
+const pricingRegionRules = ref<RegionDispatchRule[]>([])
+const priceBindVisible = ref(false)
+const priceBindCustomer = ref<ReturnType<typeof mapCustomer> | null>(null)
+const priceBindForm = ref<Record<string, string | null>>({ jhb: null, cpt: null, dbn: null })
+const priceBindSaving = ref(false)
+const impersonatingId = ref<number | null>(null)
+
+function resolveOmsPortalBaseUrl(): string {
+  const configured = String((import.meta as any).env?.VITE_OMS_URL || '').trim().replace(/\/$/, '')
+  if (configured) return configured
+  const { protocol, hostname } = window.location
+  if (hostname.includes('erp.')) {
+    return `${protocol}//${hostname.replace('erp.', 'oms.')}`
+  }
+  if (hostname === 'localhost' || hostname === '127.0.0.1') {
+    return `http://${hostname}:5173`
+  }
+  return 'https://www.oms.sztekeluo.com'
+}
+
+async function loadOutboundPricingOptions() {
+  try {
+    const data = await outboundPricingApi.getBundle()
+    pricingTemplates.value = Array.isArray(data?.priceTemplates) ? data.priceTemplates : []
+    pricingRegionRules.value = Array.isArray(data?.regionDispatchRules) ? data.regionDispatchRules : []
+  } catch {
+    // 客户列表加载不因模板列表异常而阻断
+  }
+}
+
+function priceTemplatesForRegionCode(regionCode: string) {
+  return pricingTemplates.value.filter((t) => t.regionCode.toLowerCase() === regionCode.toLowerCase())
+}
+
+function priceTemplateNameById(id: string | null | undefined): string {
+  if (!id) return '默认生效模板'
+  return pricingTemplates.value.find((t) => t.id === id)?.name || id
+}
+
+function openPriceBind(row: any) {
+  priceBindCustomer.value = row
+  const current = row.priceTemplateByRegion || {}
+  priceBindForm.value = {
+    jhb: current.jhb || null,
+    cpt: current.cpt || null,
+    dbn: current.dbn || null,
+  }
+  priceBindVisible.value = true
+}
+
+async function submitPriceBind() {
+  const row = priceBindCustomer.value
+  if (!row) return
+  priceBindSaving.value = true
+  try {
+    await customerApi.updatePriceTemplates(row.id, {
+      jhb: priceBindForm.value.jhb || null,
+      cpt: priceBindForm.value.cpt || null,
+      dbn: priceBindForm.value.dbn || null,
+    })
+    ElMessage.success(`已更新客户「${row.company}」的地区价格模板绑定`)
+    priceBindVisible.value = false
+    await reloadAll()
+  } catch (e: any) {
+    ElMessage.error(userFacingError(e, undefined, '保存价格模板绑定失败'))
+  } finally {
+    priceBindSaving.value = false
+  }
+}
+
+async function enterOmsCustomerView(row: any) {
+  if (!canImpersonateOms.value || impersonatingId.value !== null) return
+  impersonatingId.value = row.id
+  try {
+    const res = await customerApi.createOmsImpersonateTicket(row.id)
+    const targetUrl = `${resolveOmsPortalBaseUrl()}/auth/impersonate-callback?ticket=${encodeURIComponent(res.ticket)}`
+    const win = window.open(targetUrl, '_blank', 'noopener')
+    if (!win) {
+      ElMessage.warning('浏览器拦截了新标签页，请允许弹窗后重试')
+    } else {
+      ElMessage.success(`已打开客户 ${res.customerCode} 的 OMS 客户视角`)
+    }
+  } catch (e: any) {
+    ElMessage.error(userFacingError(e, undefined, '进入 OMS 客户视角失败'))
+  } finally {
+    impersonatingId.value = null
+  }
+}
 
 const filterTabs = computed(() => [
   { value: 'all' as const, label: '全部', count: statusCounts.value.all },
@@ -512,6 +609,7 @@ onMounted(() => {
   if (q) searchQ.value = q
   void reloadAll()
   void loadWarehouses()
+  void loadOutboundPricingOptions()
 })
 </script>
 
@@ -633,9 +731,20 @@ onMounted(() => {
             <span class="account-status" :class="{ 'is-active': row.statusCode === 1 }">{{ row.status }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="290" fixed="right" align="right" class-name="ops-col">
+        <el-table-column label="操作" width="380" fixed="right" align="right" class-name="ops-col">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
+            <el-button
+              v-if="canImpersonateOms && !row.readOnly && row.statusCode === 1 && row.portalReady && row.portalStatus === 'active'"
+              link
+              type="warning"
+              size="small"
+              :loading="impersonatingId === row.id"
+              @click="enterOmsCustomerView(row)"
+            >
+              进入 OMS
+            </el-button>
+            <el-button v-if="canEdit && !row.readOnly && row.id > 0" link type="primary" size="small" @click="openPriceBind(row)">价格模板</el-button>
             <el-button v-if="app.hasPerm('pricing.set') && !row.readOnly && row.id > 0" link type="primary" size="small" @click="catalogTierCustomerId=row.id;catalogTierVisible=true">价格档位</el-button>
             <el-button v-if="canEdit && !row.readOnly" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
             <el-button
@@ -916,6 +1025,15 @@ onMounted(() => {
           </div>
         </section>
 
+        <section class="permission-summary">
+          <span class="detail-section-title">出库价格模板绑定</span>
+          <div class="permission-chips">
+            <span v-for="code in DEFAULT_SHIPPING_REGION_CODES" :key="code">
+              {{ regionLabel(code, pricingRegionRules) }}：{{ priceTemplateNameById(detailRow.priceTemplateByRegion?.[code]) }}
+            </span>
+          </div>
+        </section>
+
         <section v-if="detailRow.omsPermissions?.length" class="permission-summary">
           <span class="detail-section-title">已开通权限</span>
           <div class="permission-chips">
@@ -1033,6 +1151,46 @@ onMounted(() => {
       <template #footer>
         <el-button @click="passwordVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="submitPortalPassword">{{ passwordActionLabel }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="priceBindVisible"
+      :title="`出库价格模板绑定 · ${priceBindCustomer?.company || ''} (${priceBindCustomer?.code || ''})`"
+      width="500px"
+      destroy-on-close
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 14px"
+        title="未绑定地区的出库单将自动使用该地区生效中的默认价格模板；修改后仅影响新提交出库单。"
+      />
+      <el-form label-width="140px" size="small">
+        <el-form-item
+          v-for="code in DEFAULT_SHIPPING_REGION_CODES"
+          :key="code"
+          :label="regionLabel(code, pricingRegionRules)"
+        >
+          <el-select
+            v-model="priceBindForm[code]"
+            clearable
+            placeholder="使用该地区默认模板"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="tpl in priceTemplatesForRegionCode(code)"
+              :key="tpl.id"
+              :label="`${tpl.name}${tpl.status === 'draft' ? '（草稿）' : ''}`"
+              :value="tpl.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="priceBindVisible = false">取消</el-button>
+        <el-button type="primary" :loading="priceBindSaving" @click="submitPriceBind">保存绑定</el-button>
       </template>
     </el-dialog>
   </section>

@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { erpConfirm } from '@/utils/messageBox'
 import { workOrderFeeTemplateApi } from '@/api/client.js'
-import { fmtTime } from '@/api/mappers.ts'
 import { useAppStore } from '@/stores/app'
 import ListPagination from '@/components/ListPagination.vue'
 import { userFacingError } from '@erp/shared/user-facing-error'
@@ -30,6 +29,7 @@ const pageSize = ref(20)
 
 const warehouses = ref<{ warehouseCode: string; warehouseName: string; warehouseType?: string }[]>([])
 const customers = ref<{ id: number; customerCode: string; customerName: string; label: string }[]>([])
+const customerSearching = ref(false)
 
 const filters = reactive({
   keyword: '',
@@ -109,6 +109,14 @@ function toPickerDateTime(val?: string | Date | null) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+function formatFullDateTime(val?: string | Date | null) {
+  if (!val) return '—'
+  const d = new Date(val)
+  if (Number.isNaN(d.getTime())) return String(val)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 async function loadOptions() {
   try {
     const data = await workOrderFeeTemplateApi.options()
@@ -116,6 +124,18 @@ async function loadOptions() {
     customers.value = data.customers || []
   } catch (err) {
     ElMessage.error(userFacingError(err))
+  }
+}
+
+async function searchCustomers(query: string) {
+  customerSearching.value = true
+  try {
+    const data = await workOrderFeeTemplateApi.options(query.trim() ? { customerKeyword: query.trim() } : undefined)
+    customers.value = data.customers || []
+  } catch {
+    // ignore transient search errors
+  } finally {
+    customerSearching.value = false
   }
 }
 
@@ -170,11 +190,22 @@ function openCreate() {
 }
 
 function populateFormFromRow(row: any) {
+  if (row.customerId && !customers.value.some((c) => c.id === row.customerId)) {
+    customers.value = [
+      {
+        id: row.customerId,
+        customerCode: row.customerCode || '',
+        customerName: row.customerName || '',
+        label: row.customerScopeLabel || String(row.customerId),
+      },
+      ...customers.value,
+    ]
+  }
   form.templateName = row.templateName || ''
   form.customerMode = row.customerId ? 'specific' : 'all'
   form.customerId = row.customerId || null
   form.warehouseCode = row.warehouseCode || ''
-  form.currency = row.currency || 'CNY'
+  form.currency = 'CNY'
   form.effectiveAt = toPickerDateTime(row.effectiveAt)
   form.status = row.status === 'disabled' ? 'disabled' : 'active'
   form.remark = row.remark || ''
@@ -364,9 +395,13 @@ onMounted(async () => {
       <el-select
         v-if="filters.customerScope === 'specific'"
         v-model="filters.customerId"
-        placeholder="选择指定客户"
+        placeholder="搜索指定客户"
         clearable
         filterable
+        remote
+        reserve-keyword
+        :remote-method="searchCustomers"
+        :loading="customerSearching"
         size="small"
         style="width: 200px"
       >
@@ -399,8 +434,8 @@ onMounted(async () => {
         <template #default="{ row }">{{ row.warehouseCode }} · {{ row.warehouseName }}</template>
       </el-table-column>
       <el-table-column prop="currency" label="币种" width="76" />
-      <el-table-column label="生效时间" width="155">
-        <template #default="{ row }">{{ fmtTime(row.effectiveAt) }}</template>
+      <el-table-column label="生效时间" width="165">
+        <template #default="{ row }">{{ formatFullDateTime(row.effectiveAt) }}</template>
       </el-table-column>
       <el-table-column label="已定价服务摘要" min-width="240" show-overflow-tooltip>
         <template #default="{ row }">{{ enabledRuleSummary(row) }}</template>
@@ -476,7 +511,16 @@ onMounted(async () => {
           </el-col>
           <el-col v-if="form.customerMode === 'specific'" :span="12">
             <el-form-item label="选择客户" required>
-              <el-select v-model="form.customerId" filterable placeholder="搜索客户编码或名称" style="width: 100%">
+              <el-select
+                v-model="form.customerId"
+                filterable
+                remote
+                reserve-keyword
+                :remote-method="searchCustomers"
+                :loading="customerSearching"
+                placeholder="输入客户编码或名称搜索"
+                style="width: 100%"
+              >
                 <el-option v-for="c in customers" :key="c.id" :value="c.id" :label="c.label" />
               </el-select>
             </el-form-item>

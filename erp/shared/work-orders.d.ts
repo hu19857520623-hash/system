@@ -77,18 +77,11 @@ export declare const WORK_ORDER_BILLING_MODES: readonly [{
 export type WorkOrderBillingMode = (typeof WORK_ORDER_BILLING_MODES)[number]['code'];
 export declare const WORK_ORDER_BILLING_MODE_LABELS: Record<WorkOrderBillingMode, string>;
 export declare const WORK_ORDER_SERVICE_ALLOWED_BILLING_MODES: Record<WorkOrderServiceType, readonly WorkOrderBillingMode[]>;
+export declare const WORK_ORDER_LEDGER_CURRENCY: "CNY";
 export declare const WORK_ORDER_CURRENCIES: readonly [{
     readonly code: "CNY";
-    readonly label: "CNY（人民币）";
+    readonly label: "CNY（人民币 · 账本结算币种）";
     readonly symbol: "¥";
-}, {
-    readonly code: "ZAR";
-    readonly label: "ZAR（南非兰特）";
-    readonly symbol: "R";
-}, {
-    readonly code: "USD";
-    readonly label: "USD（美元）";
-    readonly symbol: "$";
 }];
 export type WorkOrderCurrency = (typeof WORK_ORDER_CURRENCIES)[number]['code'];
 export declare const WORK_ORDER_REF_TYPES: readonly [{
@@ -101,6 +94,7 @@ export declare const WORK_ORDER_REF_TYPES: readonly [{
     readonly code: "order";
     readonly label: "订单号";
 }];
+export declare const WORK_ORDER_REF_TYPE_LABELS: Record<string, string>;
 export declare const WORK_ORDER_STOCKTAKE_SCOPES: readonly [{
     readonly code: "warehouse";
     readonly label: "按仓库";
@@ -120,4 +114,5 @@ export declare function isWorkOrderBillingMode(value: string): value is WorkOrde
 export declare function workOrderServiceLabel(code?: string | null): string;
 export declare function workOrderStatusLabel(code?: string | null): string;
 export declare function workOrderBillingModeLabel(code?: string | null): string;
+export declare function workOrderRefTypeLabel(code?: string | null): string;
 export declare function workOrderCurrencySymbol(currency?: string | null): string;

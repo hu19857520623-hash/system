@@ -274,7 +274,7 @@ export default function BillingPage({ rechargeOnly }: BillingPageProps) {
   const ready = !!billingView && billingView.customerCode === selectedCode
   const backgroundReadWarning = !dataScope.isAdmin && globalBilling.readScope === sessionScope ? globalBilling.readWarning : undefined
   const canExport = ready && !reading && !readError && !backgroundReadWarning
-  const creditBalance = ready ? billingView.creditBalance : 0, feeRecords = ready ? billingView.feeRecords : [], erpBills = ready ? billingView.bills : []
+  const creditBalance = ready ? billingView.creditBalance : 0, feeRecords = ready ? billingView.feeRecords : [], pendingCharges = ready ? (billingView.pendingCharges ?? []) : [], erpBills = ready ? billingView.bills : []
   const month = ready ? billingView.billingMonth : new Date().toISOString().slice(0, 7)
   const monthlyPaidFees = feeRecords.filter(f => f.method === 'actual' && f.type !== 'recharge' && f.amount < 0 && f.date.slice(0, 7) === month)
   const monthlyRefunds = feeRecords.filter(f => f.type === 'catalog_refund' && f.amount > 0 && f.date.slice(0,7) === month)
@@ -306,6 +306,7 @@ export default function BillingPage({ rechargeOnly }: BillingPageProps) {
   const filteredFees = feeRecords.filter(f => {
     if (rechargeOnly) return f.type === 'recharge'
     if (feeTab === 'outbound') return isOutboundRefNo(f.refNo)
+    if (feeTab === 'vas') return f.type.startsWith('vas_')
     if (feeTab === 'all') return true
     return f.type === feeTab
   })
@@ -385,12 +386,13 @@ export default function BillingPage({ rechargeOnly }: BillingPageProps) {
 
       <Card className="mb-4 p-5">
         <p className="mb-4 text-sm font-semibold text-text-primary">{month} · 已付费用及退款</p>
-        <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
           {[
             { label: '仓储费', value: monthlyPaidFees.filter(f => f.type === 'storage').reduce((s, f) => s + Math.abs(f.amount), 0), color: 'bg-indigo-50 text-indigo-700 ring-indigo-100' },
             { label: '操作费', value: monthlyPaidFees.filter(f => f.type === 'handling').reduce((s, f) => s + Math.abs(f.amount), 0), color: 'bg-purple-50 text-purple-700 ring-purple-100' },
             { label: '物流费', value: monthlyPaidFees.filter(f => f.type === 'shipping').reduce((s, f) => s + Math.abs(f.amount), 0), color: 'bg-sky-50 text-sky-700 ring-sky-100' },
             { label: '换标费', value: monthlyPaidFees.filter(f => f.type === 'relabel').reduce((s, f) => s + Math.abs(f.amount), 0), color: 'bg-amber-50 text-amber-700 ring-amber-100' },
+            { label: '增值服务工单', value: monthlyPaidFees.filter(f => f.type.startsWith('vas_')).reduce((s, f) => s + Math.abs(f.amount), 0), color: 'bg-emerald-50 text-emerald-700 ring-emerald-100' },
           ].map(f => (
             <div key={f.label} className={`rounded-xl px-4 py-4 ring-1 ${f.color}`}>
               <p className="text-xs opacity-80">{f.label}</p>
@@ -405,6 +407,50 @@ export default function BillingPage({ rechargeOnly }: BillingPageProps) {
           </Button>
         </div>
       </Card>
+
+      {pendingCharges.length > 0 && (
+        <Card className="mb-4 overflow-hidden">
+          <div className="border-b border-border-light px-5 py-3">
+            <p className="text-sm font-semibold text-text-primary">待出账 / 待付费用明细</p>
+            <p className="mt-0.5 text-[11px] text-text-muted">已由仓库完成计费（含增值服务工单），待财务统一出账单并核对扣款</p>
+          </div>
+          <Table>
+            <thead className="table-head">
+              <tr>
+                <th>日期</th>
+                <th>类型</th>
+                <th>关联单号</th>
+                <th>说明</th>
+                <th className="text-right">金额</th>
+              </tr>
+            </thead>
+            <tbody className="table-body">
+              {pendingCharges.map(c => (
+                <tr key={c.id} className="table-row">
+                  <td className="table-cell text-xs text-text-muted">{c.chargeDate}</td>
+                  <td className="table-cell text-xs font-semibold text-amber-700">
+                    {feeTypeLabel(c.chargeType)}
+                    <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-medium text-amber-800">待付</span>
+                  </td>
+                  <td className="table-cell">
+                    {c.bizRef && c.chargeType.startsWith('vas_') ? (
+                      <Link to={`/work-orders/${encodeURIComponent(c.bizRef)}`} className="text-primary-600 hover:underline">
+                        <MonoCode>{c.bizRef}</MonoCode>
+                      </Link>
+                    ) : c.bizRef ? (
+                      <MonoCode>{c.bizRef}</MonoCode>
+                    ) : (
+                      <MonoCode>{c.chargeNo || '—'}</MonoCode>
+                    )}
+                  </td>
+                  <td className="table-cell text-xs text-text-secondary">{c.description}</td>
+                  <td className="table-cell text-right text-xs font-semibold text-amber-700">{formatCurrency(c.amount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </Card>
+      )}
 
       {erpBills.length > 0 && (
         <Card className="mb-4 overflow-hidden">
@@ -443,9 +489,9 @@ export default function BillingPage({ rechargeOnly }: BillingPageProps) {
       )}
 
       <div className="mb-4 flex flex-wrap gap-2">
-        {['all', 'outbound', 'storage', 'handling', 'shipping', 'catalog_purchase', 'return_logistics', 'recharge'].map(t => (
+        {['all', 'outbound', 'vas', 'storage', 'handling', 'shipping', 'catalog_purchase', 'return_logistics', 'recharge'].map(t => (
           <FilterChip key={t} active={feeTab === t} onClick={() => setFeeTab(t)}>
-            {t === 'all' ? '全部' : t === 'outbound' ? '出库对账' : feeTypeLabel(t)}
+            {t === 'all' ? '全部' : t === 'outbound' ? '出库对账' : t === 'vas' ? '增值服务工单' : feeTypeLabel(t)}
           </FilterChip>
         ))}
       </div>

@@ -5,9 +5,15 @@ import { setCustomerCredit } from './customer-credit.util'
 import { userFacingError } from '@erp/shared/user-facing-error'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
+import { BadRequestException, Injectable, NotFoundException, Optional, UnauthorizedException } from '@nestjs/common'
 import { Prisma, type Customer } from '@prisma/client'
+import {
+  DEFAULT_SHIPPING_REGION_CODES,
+  resolveCustomerPriceTemplateBindings,
+} from '@erp/shared/outbound-pricing'
 import { PrismaService } from '../../common/prisma/prisma.service'
+import { OperationLogService } from '../operation-log/operation-log.service'
+import { consumeOmsImpersonateTicket, issueOmsImpersonateTicket } from './oms-impersonate-ticket.util'
 import { PaginationDto, getPagination } from '../../common/dto/pagination.dto'
 import { notifyOms } from '../../common/oms-notify.util'
 import { readableDisplayText } from '../../common/display-text.util'
@@ -35,6 +41,7 @@ export class CustomersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly provisioning: CustomerProvisioningService,
+    @Optional() private readonly opLog?: OperationLogService,
   ) {}
 
   /** 客户信用额度调整：只改额度上限，不改余额、不创建充值 */
@@ -49,12 +56,20 @@ export class CustomersService {
     portalOnly?: string
   }, exportAll = false) {
     const { page, pageSize } = getPagination(q)
-    const [erpRows, omsRows] = await Promise.all([
+    const [erpRows, omsRows, erpBindingsRows] = await Promise.all([
       this.prisma.customer.findMany({ orderBy: { id: 'desc' } }),
       fetchOmsCustomerRows(this.prisma),
+      this.prisma.erpCustomerPriceTemplateBinding.findMany(),
     ])
     const omsByCode = new Map(omsRows.map((row) => [row.code, row]))
     const erpCodes = new Set(erpRows.map((row) => row.customerCode))
+    const rawBindingsByCustomerId = new Map<number, Record<string, string | null>>()
+    for (const row of erpBindingsRows) {
+      const cid = Number(row.customerId)
+      const current = rawBindingsByCustomerId.get(cid) ?? {}
+      current[row.regionCode] = row.templateId
+      rawBindingsByCustomerId.set(cid, current)
+    }
 
     const rechargeAgg = erpRows.length
       ? await this.prisma.customerRecharge.groupBy({
@@ -78,13 +93,20 @@ export class CustomersService {
     )
 
     let merged = [
-      ...erpRows.map((row) =>
-        enrichErpWithOms(
+      ...erpRows.map((row) => {
+        const cid = Number(row.id)
+        const oms = omsByCode.get(row.customerCode)
+        const rawErp = rawBindingsByCustomerId.get(cid)
+        const resolvedBindings = rawErp
+          ? resolveCustomerPriceTemplateBindings(rawErp, null)
+          : oms?.priceTemplateByRegion
+        return enrichErpWithOms(
           row,
-          omsByCode.get(row.customerCode),
-          rechargeMap.get(Number(row.id)),
-        ),
-      ),
+          oms,
+          rechargeMap.get(cid),
+          resolvedBindings,
+        )
+      }),
       ...omsRows
         .filter((row) => !erpCodes.has(row.code))
         .map((row) => buildOmsOnlyListItem(row)),
@@ -143,7 +165,174 @@ export class CustomersService {
   async detail(id: number) {
     const row = await this.prisma.customer.findUnique({ where: { id: BigInt(id) } })
     if (!row) throw new NotFoundException('客户不存在')
-    return this.toPublicCustomer(row)
+    const bindingRows = await this.prisma.erpCustomerPriceTemplateBinding.findMany({
+      where: { customerId: BigInt(id) },
+    })
+    const rawMap: Record<string, string | null> = {}
+    for (const b of bindingRows) rawMap[b.regionCode] = b.templateId
+    const priceTemplateByRegion = resolveCustomerPriceTemplateBindings(rawMap, null)
+    return {
+      ...this.toPublicCustomer(row),
+      priceTemplateByRegion,
+    }
+  }
+
+  /** ERP 维护客户按地区绑定的出库价格模板（严格沿用 jhb/cpt/dbn 现网语义，并同步旧列支持快速回滚） */
+  async updatePriceTemplates(
+    id: number,
+    priceTemplateByRegion: Record<string, string | null>,
+    operatorId?: number,
+  ) {
+    const customer = await this.prisma.customer.findUnique({ where: { id: BigInt(id) } })
+    if (!customer) throw new NotFoundException('客户不存在')
+
+    const normalized = resolveCustomerPriceTemplateBindings(priceTemplateByRegion, null)
+    const templateIds = [
+      ...new Set(
+        DEFAULT_SHIPPING_REGION_CODES
+          .map((code) => normalized[code])
+          .filter((v): v is string => Boolean(v)),
+      ),
+    ]
+    if (templateIds.length > 0) {
+      const found = await this.prisma.erpOutboundPriceTemplate.findMany({
+        where: { id: { in: templateIds } },
+        select: { id: true, regionCode: true },
+      })
+      const foundMap = new Map<string, string>(found.map((t) => [t.id, t.regionCode] as const))
+      for (const code of DEFAULT_SHIPPING_REGION_CODES) {
+        const tid = normalized[code]
+        if (!tid) continue
+        if (!foundMap.has(tid)) {
+          throw new BadRequestException(`价格模板 ${tid} 不存在`)
+        }
+      }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.erpCustomerPriceTemplateBinding.deleteMany({
+        where: { customerId: customer.id },
+      })
+      for (const code of DEFAULT_SHIPPING_REGION_CODES) {
+        const tid = normalized[code]
+        if (!tid) continue
+        await tx.erpCustomerPriceTemplateBinding.create({
+          data: {
+            customerId: customer.id,
+            regionCode: code,
+            templateId: tid,
+            updatedBy: operatorId ? BigInt(operatorId) : undefined,
+          },
+        })
+      }
+
+      // 过渡期保持旧表字段同步，确保回滚到 legacy 时客户绑定一致
+      try {
+        await tx.$executeRaw(Prisma.sql`
+          UPDATE \`oms_customeraccount\`
+          SET \`priceTemplateByRegion\` = ${JSON.stringify(normalized)},
+              \`priceTemplateId\` = ${normalized.jhb ?? null}
+          WHERE \`code\` = ${customer.customerCode}
+        `)
+      } catch {
+        // 兼容纯 ERP 单测环境（无 oms_customeraccount 表）
+      }
+
+      await this.opLog?.log(
+        {
+          operatorId,
+          module: 'customer',
+          action: 'customer_price_template_bind',
+          targetType: 'customer',
+          targetId: customer.customerCode,
+          detail: {
+            customerId: Number(customer.id),
+            customerCode: customer.customerCode,
+            priceTemplateByRegion: normalized,
+          },
+        },
+        tx,
+      )
+    })
+
+    return {
+      customerId: Number(customer.id),
+      customerCode: customer.customerCode,
+      priceTemplateByRegion: normalized,
+    }
+  }
+
+  /** ERP 管理员签发一次性 30 秒 OMS 客户视角登录票据 */
+  async createOmsImpersonateTicket(
+    id: number,
+    actor: { userId: number; username: string; realName: string },
+  ) {
+    const customer = await this.prisma.customer.findUnique({ where: { id: BigInt(id) } })
+    if (!customer) throw new NotFoundException('客户不存在')
+    if (customer.status !== 1) {
+      throw new BadRequestException('该客户已禁用，无法进入 OMS 客户视角')
+    }
+
+    const portalRows = await this.prisma.$queryRaw<
+      Array<{ accountStatus: string; portalUserId: string | null; portalStatus: string | null }>
+    >(Prisma.sql`
+      SELECT c.\`status\` AS \`accountStatus\`,
+             u.\`id\` AS \`portalUserId\`,
+             u.\`status\` AS \`portalStatus\`
+      FROM \`oms_customeraccount\` c
+      LEFT JOIN \`oms_portaluser\` u ON u.\`customerId\` = c.\`id\`
+      WHERE c.\`code\` = ${customer.customerCode}
+      LIMIT 1
+    `)
+    const portal = portalRows[0]
+    if (!portal || !portal.portalUserId) {
+      throw new BadRequestException('该客户尚未开通 OMS 门户登录账号')
+    }
+    if (portal.accountStatus !== 'active' || portal.portalStatus !== 'active') {
+      throw new BadRequestException('该客户 OMS 门户账号未启用，无法模拟登录')
+    }
+
+    const issued = issueOmsImpersonateTicket({
+      customerCode: customer.customerCode,
+      erpAdminUserId: actor.userId,
+      erpAdminUsername: actor.username,
+      erpAdminRealName: actor.realName,
+    })
+
+    await this.opLog?.log({
+      operatorId: actor.userId,
+      operatorName: actor.realName || actor.username,
+      module: 'customer',
+      action: 'customer_oms_impersonate',
+      targetType: 'customer',
+      targetId: customer.customerCode,
+      detail: {
+        customerId: Number(customer.id),
+        customerCode: customer.customerCode,
+        expiresInSeconds: issued.expiresInSeconds,
+      },
+    })
+
+    return {
+      ticket: issued.ticket,
+      expiresInSeconds: issued.expiresInSeconds,
+      customerCode: customer.customerCode,
+      customerName: readableDisplayText(customer.customerName, customer.customerCode),
+    }
+  }
+
+  /** OMS 内部桥接：一次性核销 ERP 管理员签发的客户视角登录票据 */
+  consumeOmsImpersonateTicket(ticket: string) {
+    const payload = consumeOmsImpersonateTicket(ticket)
+    if (!payload) {
+      throw new UnauthorizedException('客户视角登录票据无效、已过期或已使用，请从 ERP 重新进入')
+    }
+    return {
+      customerCode: payload.customerCode,
+      erpAdminUserId: payload.erpAdminUserId,
+      erpAdminUsername: payload.erpAdminUsername,
+      erpAdminRealName: payload.erpAdminRealName,
+    }
   }
 
   /** OMS：按客户编码查询 ERP 主数据与余额。 */

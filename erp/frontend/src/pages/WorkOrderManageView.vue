@@ -10,10 +10,12 @@ import ListPagination from '@/components/ListPagination.vue'
 import { userFacingError } from '@erp/shared/user-facing-error'
 import {
   WORK_ORDER_IMAGE_MAX_BYTES,
+  WORK_ORDER_LEDGER_CURRENCY,
   WORK_ORDER_SERVICE_TYPES,
   WORK_ORDER_STATUSES,
   WORK_ORDER_VIDEO_MAX_BYTES,
   workOrderCurrencySymbol,
+  workOrderRefTypeLabel,
 } from '@erp/shared/work-orders'
 
 const app = useAppStore()
@@ -32,6 +34,7 @@ const pageSize = ref(20)
 const boundWarehouseCode = ref<string | null>(null)
 const warehouses = ref<{ warehouseCode: string; warehouseName: string }[]>([])
 const customers = ref<{ id: number; customerCode: string; customerName: string; label: string }[]>([])
+const customerSearching = ref(false)
 const assignees = ref<{ id: number; name: string; username: string; warehouseCode: string | null; workstation: string | null }[]>([])
 
 const filters = reactive({
@@ -140,34 +143,50 @@ const needsPhotoRequired = computed(() => detail.value?.serviceType === 'take_ph
 const needsVideoRequired = computed(() => detail.value?.serviceType === 'take_video')
 const isOtherService = computed(() => detail.value?.serviceType === 'other_service')
 const isManualQuoteMode = computed(() => Boolean(detail.value?.livePricingPreview?.isManualQuote))
+const isDurationBillingMode = computed(() => detail.value?.livePricingPreview?.billingMode === 'per_duration')
 
 const liveCalculatedPreview = computed(() => {
   const p = detail.value?.livePricingPreview
   if (!p || p.error) return p || null
+  if (String(p.currency || '').trim().toUpperCase() !== WORK_ORDER_LEDGER_CURRENCY) {
+    return {
+      ...p,
+      error: `当前客户账本仅支持 ${WORK_ORDER_LEDGER_CURRENCY}（人民币）结算，生效模板「${p.templateName}」币种为 ${p.currency}，请先将模板币种调整为 ${WORK_ORDER_LEDGER_CURRENCY}`,
+    }
+  }
   if (p.isManualQuote) return p
-  const unitPrice = Number(p.unitPrice || 0)
+  const unitPriceCents = Math.round(Number(p.unitPrice || 0) * 100)
   let qty = Number(p.billableQty || 1)
   if (p.billingMode === 'per_order') {
     qty = 1
+  } else if (p.billingMode === 'per_sku') {
+    qty = processForm.actualQty && processForm.actualQty > 0
+      ? Math.floor(processForm.actualQty)
+      : Number(p.billableQty || detail.value?.applyQty || 1)
   } else if (p.billingMode === 'per_photo') {
     qty = processForm.actualQty && processForm.actualQty > 0
-      ? processForm.actualQty
+      ? Math.floor(processForm.actualQty)
       : resultPhotos.value.length > 0
         ? resultPhotos.value.length
         : Number(detail.value?.applyQty || 1)
   } else if (p.billingMode === 'per_duration') {
+    const dur = Number(processForm.durationMinutes || 0)
+    if (!(dur > 0)) {
+      return {
+        ...p,
+        billableQty: 0,
+        amount: null,
+        durationMissing: true,
+      }
+    }
+    qty = Math.max(1, Math.ceil(dur))
+  } else {
     qty = processForm.actualQty && processForm.actualQty > 0
-      ? processForm.actualQty
-      : processForm.durationMinutes && processForm.durationMinutes > 0
-        ? Math.ceil(processForm.durationMinutes)
-        : Number(detail.value?.applyQty || 1)
-  } else if (p.billingMode !== 'per_sku') {
-    qty = processForm.actualQty && processForm.actualQty > 0
-      ? processForm.actualQty
+      ? Math.floor(processForm.actualQty)
       : Number(detail.value?.applyQty || 1)
   }
-  const amount = Math.round(unitPrice * qty * 100) / 100
-  return { ...p, billableQty: qty, amount }
+  const amount = (unitPriceCents * qty) / 100
+  return { ...p, billableQty: qty, amount, durationMissing: false }
 })
 
 async function loadOptions() {
@@ -182,6 +201,18 @@ async function loadOptions() {
     }
   } catch (err) {
     ElMessage.error(userFacingError(err))
+  }
+}
+
+async function searchCustomers(query: string) {
+  customerSearching.value = true
+  try {
+    const data = await workOrderApi.options(query.trim() ? { customerKeyword: query.trim() } : undefined)
+    customers.value = data.customers || []
+  } catch {
+    // ignore transient search errors
+  } finally {
+    customerSearching.value = false
   }
 }
 
@@ -248,11 +279,13 @@ async function openDetail(row: any) {
   }
 }
 
-async function refreshDetail() {
+async function refreshDetail(options: { preserveForm?: boolean } = {}) {
   if (!detail.value?.id) return
   const data = await workOrderApi.detail(detail.value.id)
   detail.value = data
-  syncProcessForm(data)
+  if (!options.preserveForm) {
+    syncProcessForm(data)
+  }
   void preloadPreviewableAttachments(data)
 }
 
@@ -391,7 +424,7 @@ async function handleFileSelect(scene: 'result_photo' | 'result_video' | 'result
       uploadingScene.value = ''
     }
   }
-  await refreshDetail()
+  await refreshDetail({ preserveForm: true })
 }
 
 async function handleDeleteAttachment(att: any) {
@@ -408,7 +441,7 @@ async function handleDeleteAttachment(att: any) {
       delete mediaPreviewUrls[att.id]
     }
     ElMessage.success('已删除附件')
-    await refreshDetail()
+    await refreshDetail({ preserveForm: true })
   } catch (err) {
     ElMessage.error(userFacingError(err))
   }
@@ -436,6 +469,10 @@ async function handleComplete() {
     ElMessage.warning('请填写处理结果')
     return
   }
+  if (isDurationBillingMode.value && !(Number(processForm.durationMinutes) > 0)) {
+    ElMessage.warning('当前服务采用「按时长（分钟）」计费，请填写大于 0 的视频时长（分钟）')
+    return
+  }
   if (isManualQuoteMode.value && !(Number(processForm.manualQuoteAmount) > 0)) {
     ElMessage.warning('当前服务为人工报价，请填写大于 0 的确认金额')
     return
@@ -453,8 +490,8 @@ async function handleComplete() {
 
   actionBusy.value = true
   try {
-    await workOrderApi.complete(detail.value.id, {
-      actualQty: processForm.actualQty || undefined,
+    const res = await workOrderApi.complete(detail.value.id, {
+      actualQty: processForm.actualQty ?? null,
       resultSummary: processForm.resultSummary.trim() || undefined,
       checkResult: processForm.checkResult.trim() || undefined,
       diffRemark: processForm.diffRemark.trim() || undefined,
@@ -462,7 +499,11 @@ async function handleComplete() {
       manualQuoteAmount: isManualQuoteMode.value ? Number(processForm.manualQuoteAmount) : undefined,
       feeRemark: processForm.feeRemark.trim() || undefined,
     })
-    ElMessage.success('工单已完成，费用已写入工单及客户账单明细')
+    if (res?.syncPending || res?.warning) {
+      ElMessage.warning(res.warning || '工单已完成并入账，但 OMS 账务同步暂未完成，请在同步日志核对')
+    } else {
+      ElMessage.success('工单已完成，费用已写入工单及客户账单明细')
+    }
     await Promise.all([refreshDetail(), loadList()])
   } catch (err) {
     ElMessage.error(userFacingError(err))
@@ -554,11 +595,15 @@ onMounted(async () => {
       </el-select>
       <el-select
         v-model="filters.customerCode"
-        placeholder="全部客户"
+        placeholder="全部客户（支持搜索）"
         clearable
         filterable
+        remote
+        reserve-keyword
+        :remote-method="searchCustomers"
+        :loading="customerSearching"
         size="small"
-        style="width: 185px"
+        style="width: 195px"
       >
         <el-option v-for="c in customers" :key="c.customerCode" :value="c.customerCode" :label="c.label" />
       </el-select>
@@ -727,7 +772,13 @@ onMounted(async () => {
             <el-descriptions-item label="SKU">{{ detail.primarySku || '—' }}</el-descriptions-item>
             <el-descriptions-item label="箱号">{{ detail.boxNo || '—' }}</el-descriptions-item>
             <el-descriptions-item label="申请数量">{{ detail.applyQty }}</el-descriptions-item>
-            <el-descriptions-item label="关联单号">{{ detail.refNo ? `${detail.refType || ''} ${detail.refNo}`.trim() : '—' }}</el-descriptions-item>
+            <el-descriptions-item label="关联单号">{{ detail.refNo ? `${workOrderRefTypeLabel(detail.refType)} ${detail.refNo}`.trim() : '—' }}</el-descriptions-item>
+            <el-descriptions-item v-if="detail.servicePayload?.productName" label="商品名称" :span="2">
+              {{ detail.servicePayload.productName }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="detail.servicePayload?.durationMinutes" label="视频时长(分钟)" :span="2">
+              {{ detail.servicePayload.durationMinutes }} 分钟
+            </el-descriptions-item>
             <el-descriptions-item v-if="detail.servicePayload?.operationNote" label="操作说明" :span="2">
               {{ detail.servicePayload.operationNote }}
             </el-descriptions-item>
@@ -749,6 +800,28 @@ onMounted(async () => {
               <span v-else>{{ formatMoney(detail.estimatedCurrency, detail.estimatedAmount) }}（{{ detail.estimatedPricingSnapshot?.formulaText || '—' }}）</span>
             </el-descriptions-item>
           </el-descriptions>
+
+          <div v-if="detail.items?.length" class="mb-3">
+            <div class="sub-title">工单明细（共 {{ detail.items.length }} 项）</div>
+            <el-table :data="detail.items" border size="small">
+              <el-table-column prop="sku" label="SKU" min-width="130">
+                <template #default="{ row }">{{ row.sku || '—' }}</template>
+              </el-table-column>
+              <el-table-column prop="productName" label="商品名称" min-width="140" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.productName || '—' }}</template>
+              </el-table-column>
+              <el-table-column prop="locationCode" label="库位" width="110">
+                <template #default="{ row }">{{ row.locationCode || '—' }}</template>
+              </el-table-column>
+              <el-table-column prop="boxNo" label="箱号" width="110">
+                <template #default="{ row }">{{ row.boxNo || '—' }}</template>
+              </el-table-column>
+              <el-table-column prop="applyQty" label="申请数" width="75" align="right" />
+              <el-table-column label="实际数" width="75" align="right">
+                <template #default="{ row }">{{ row.actualQty ?? '—' }}</template>
+              </el-table-column>
+            </el-table>
+          </div>
 
           <div v-if="customerAttachments.length" class="mb-3">
             <div class="sub-title">客户上传文件 / 新标签</div>
@@ -782,14 +855,14 @@ onMounted(async () => {
                     />
                   </el-form-item>
                 </el-col>
-                <el-col v-if="needsVideoRequired" :span="12">
-                  <el-form-item label="视频时长(分钟)">
+                <el-col v-if="needsVideoRequired || isDurationBillingMode" :span="12">
+                  <el-form-item label="视频时长(分钟)" :required="isDurationBillingMode">
                     <el-input-number
                       v-model="processForm.durationMinutes"
                       :min="0"
                       :precision="1"
                       controls-position="right"
-                      placeholder="按时长计费时填写"
+                      placeholder="按时长计费时必填"
                       style="width: 100%"
                     />
                   </el-form-item>
@@ -927,6 +1000,9 @@ onMounted(async () => {
                       <span class="sub ml-2">{{ liveCalculatedPreview.currency }}</span>
                     </el-form-item>
                   </div>
+                  <div v-else-if="liveCalculatedPreview.durationMissing" class="fee-calc-line sub">
+                    请先填写大于 0 的视频时长（分钟），系统将按向上取整分钟数计算费用
+                  </div>
                   <div v-else class="fee-calc-line">
                     单价 {{ formatMoney(liveCalculatedPreview.currency, liveCalculatedPreview.unitPrice) }}
                     × 计费数量 {{ liveCalculatedPreview.billableQty }}
@@ -960,8 +1036,8 @@ onMounted(async () => {
             <el-descriptions-item label="处理说明" :span="2">{{ detail.resultSummary || '—' }}</el-descriptions-item>
           </el-descriptions>
 
-          <!-- 只读状态下展示回传照片/视频 -->
-          <div v-if="detail.status !== 'processing' && (resultPhotos.length || resultVideos.length || resultOtherAttachments.length)" class="mb-3">
+          <!-- 只读状态下展示回传照片/视频（包含无处理权限用户查看处理中工单） -->
+          <div v-if="!(detail.status === 'processing' && canProcess) && (resultPhotos.length || resultVideos.length || resultOtherAttachments.length)" class="mb-3">
             <div class="sub-title">仓库回传照片 / 视频 / 附件</div>
             <div v-if="resultPhotos.length" class="att-list mb-2">
               <div v-for="att in resultPhotos" :key="att.id" class="att-card">

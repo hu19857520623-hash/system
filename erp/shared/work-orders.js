@@ -1,12 +1,13 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.WORK_ORDER_GENERAL_FILE_MAX_BYTES = exports.WORK_ORDER_VIDEO_MAX_BYTES = exports.WORK_ORDER_IMAGE_MAX_BYTES = exports.WORK_ORDER_STOCKTAKE_SCOPES = exports.WORK_ORDER_REF_TYPES = exports.WORK_ORDER_CURRENCIES = exports.WORK_ORDER_SERVICE_ALLOWED_BILLING_MODES = exports.WORK_ORDER_BILLING_MODE_LABELS = exports.WORK_ORDER_BILLING_MODES = exports.WORK_ORDER_STATUS_LABELS = exports.WORK_ORDER_STATUSES = exports.WORK_ORDER_CHARGE_TYPE_BY_SERVICE = exports.WORK_ORDER_SERVICE_LABELS = exports.WORK_ORDER_SERVICE_TYPES = void 0;
+exports.WORK_ORDER_GENERAL_FILE_MAX_BYTES = exports.WORK_ORDER_VIDEO_MAX_BYTES = exports.WORK_ORDER_IMAGE_MAX_BYTES = exports.WORK_ORDER_STOCKTAKE_SCOPES = exports.WORK_ORDER_REF_TYPE_LABELS = exports.WORK_ORDER_REF_TYPES = exports.WORK_ORDER_CURRENCIES = exports.WORK_ORDER_LEDGER_CURRENCY = exports.WORK_ORDER_SERVICE_ALLOWED_BILLING_MODES = exports.WORK_ORDER_BILLING_MODE_LABELS = exports.WORK_ORDER_BILLING_MODES = exports.WORK_ORDER_STATUS_LABELS = exports.WORK_ORDER_STATUSES = exports.WORK_ORDER_CHARGE_TYPE_BY_SERVICE = exports.WORK_ORDER_SERVICE_LABELS = exports.WORK_ORDER_SERVICE_TYPES = void 0;
 exports.isWorkOrderServiceType = isWorkOrderServiceType;
 exports.isWorkOrderStatus = isWorkOrderStatus;
 exports.isWorkOrderBillingMode = isWorkOrderBillingMode;
 exports.workOrderServiceLabel = workOrderServiceLabel;
 exports.workOrderStatusLabel = workOrderStatusLabel;
 exports.workOrderBillingModeLabel = workOrderBillingModeLabel;
+exports.workOrderRefTypeLabel = workOrderRefTypeLabel;
 exports.workOrderCurrencySymbol = workOrderCurrencySymbol;
 exports.WORK_ORDER_SERVICE_TYPES = [
     { code: 'other_service', label: '其它服务', chargeType: 'vas_other' },
@@ -80,16 +81,20 @@ exports.WORK_ORDER_SERVICE_ALLOWED_BILLING_MODES = {
     repack_outer: ['per_piece', 'per_sku', 'per_order'],
     verify_sku: ['per_piece', 'per_sku', 'per_order'],
 };
+exports.WORK_ORDER_LEDGER_CURRENCY = 'CNY';
 exports.WORK_ORDER_CURRENCIES = [
-    { code: 'CNY', label: 'CNY（人民币）', symbol: '¥' },
-    { code: 'ZAR', label: 'ZAR（南非兰特）', symbol: 'R' },
-    { code: 'USD', label: 'USD（美元）', symbol: '$' },
+    { code: 'CNY', label: 'CNY（人民币 · 账本结算币种）', symbol: '¥' },
 ];
 exports.WORK_ORDER_REF_TYPES = [
     { code: 'inbound', label: '入库单' },
     { code: 'outbound', label: '出库单' },
     { code: 'order', label: '订单号' },
 ];
+exports.WORK_ORDER_REF_TYPE_LABELS = {
+    inbound: '入库单',
+    outbound: '出库单',
+    order: '订单号',
+};
 exports.WORK_ORDER_STOCKTAKE_SCOPES = [
     { code: 'warehouse', label: '按仓库' },
     { code: 'location', label: '按库位' },
@@ -122,9 +127,19 @@ function workOrderBillingModeLabel(code) {
         return '—';
     return exports.WORK_ORDER_BILLING_MODE_LABELS[code] || code;
 }
+function workOrderRefTypeLabel(code) {
+    if (!code)
+        return '';
+    return exports.WORK_ORDER_REF_TYPE_LABELS[code] || code;
+}
 function workOrderCurrencySymbol(currency) {
     const code = String(currency || 'CNY').trim().toUpperCase();
-    const hit = exports.WORK_ORDER_CURRENCIES.find((c) => c.code === code);
-    return hit ? hit.symbol : `${code} `;
+    if (code === 'CNY')
+        return '¥';
+    if (code === 'ZAR')
+        return 'R';
+    if (code === 'USD')
+        return '$';
+    return `${code} `;
 }
 //# sourceMappingURL=work-orders.js.map

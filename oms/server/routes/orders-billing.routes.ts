@@ -12,6 +12,7 @@ import {
   ErpApiError,
   fetchErpBillingSnapshot,
   fetchErpInboundByNo,
+  useErpPricingSource,
   type ErpInboundOrder,
 } from '../erpClient.js'
 import {
@@ -248,6 +249,9 @@ export function registerOrdersBillingRoutes(app: express.Express, prisma: Prisma
   })
 
   app.put('/api/fee-templates', requireSysAdmin, async (req, res) => {
+    if (useErpPricingSource()) {
+      return res.status(410).json({ error: '价格模板与地区模板已迁移至 ERP 财务模块统一维护，请前往 ERP 操作' })
+    }
     try {
       const body = req.body as {
         priceTemplate?: Record<string, unknown>
@@ -325,6 +329,9 @@ export function registerOrdersBillingRoutes(app: express.Express, prisma: Prisma
   })
 
   app.delete('/api/fee-templates/price/:id', requireSysAdmin, async (req, res) => {
+    if (useErpPricingSource()) {
+      return res.status(410).json({ error: '价格模板已迁移至 ERP 财务模块统一维护，请前往 ERP 操作' })
+    }
     try {
       await prisma.priceTemplate.deleteMany({ where: { id: String(req.params.id) } })
       res.json({ ok: true })
@@ -335,6 +342,9 @@ export function registerOrdersBillingRoutes(app: express.Express, prisma: Prisma
   })
 
   app.delete('/api/fee-templates/region/:id', requireSysAdmin, async (req, res) => {
+    if (useErpPricingSource()) {
+      return res.status(410).json({ error: '地区模板已迁移至 ERP 财务模块统一维护，请前往 ERP 操作' })
+    }
     try {
       await prisma.regionDispatchRule.deleteMany({ where: { id: String(req.params.id) } })
       res.json({ ok: true })

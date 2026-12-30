@@ -28,6 +28,42 @@ export const WORK_ORDER_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 export const WORK_ORDER_VIDEO_MAX_BYTES = 50 * 1024 * 1024
 export const WORK_ORDER_FILE_MAX_BYTES = 5 * 1024 * 1024
 
+export const WORK_ORDER_REF_TYPE_LABELS: Record<string, string> = {
+  inbound: '入库单',
+  outbound: '出库单',
+  order: '订单号',
+}
+
+export function workOrderRefTypeLabel(code?: string | null): string {
+  if (!code) return ''
+  return WORK_ORDER_REF_TYPE_LABELS[code] || code
+}
+
+export const WORK_ORDER_ALLOWED_FILE_EXTS = [
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt', '.zip',
+] as const
+
+export const WORK_ORDER_ALLOWED_FILE_ACCEPT = WORK_ORDER_ALLOWED_FILE_EXTS.join(',')
+
+export function isAllowedWorkOrderFile(file: File): boolean {
+  const name = String(file.name || '').toLowerCase()
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')) : ''
+  const mime = String(file.type || '').toLowerCase()
+  return (
+    (WORK_ORDER_ALLOWED_FILE_EXTS as readonly string[]).includes(ext)
+    || mime.startsWith('image/')
+    || mime === 'application/pdf'
+  )
+}
+
+export interface WorkOrderStagedAttachment {
+  token: string
+  scene: 'customer_label' | 'customer_attachment'
+  fileName: string
+  mimeType: string
+  fileSize: number
+}
+
 export const WORK_ORDER_STATUS_BADGE_CLASSES: Record<string, string> = {
   pending: 'bg-amber-100 text-amber-800',
   processing: 'bg-blue-100 text-blue-800',
@@ -274,6 +310,22 @@ export async function cancelWorkOrder(workOrderNo: string, body: { customerCode?
     body: JSON.stringify(body),
   })
   return parseJsonOrThrow<WorkOrderDetail>(res)
+}
+
+export async function uploadWorkOrderTempAttachment(
+  scene: 'customer_label' | 'customer_attachment',
+  file: File,
+  customerCode?: string,
+) {
+  const sp = new URLSearchParams({ scene })
+  if (customerCode) sp.set('customerCode', customerCode)
+  const fd = new FormData()
+  fd.append('file', file)
+  const res = await fetchWithAuth(
+    `/api/work-orders/temp-attachments?${sp.toString()}`,
+    { method: 'POST', body: fd },
+  )
+  return parseJsonOrThrow<WorkOrderStagedAttachment>(res)
 }
 
 export async function uploadWorkOrderAttachment(

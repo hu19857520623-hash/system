@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AlertTriangle, ArrowLeft, Calculator, CheckCircle2, Trash2, Upload } from 'lucide-react'
 import { Button, PageHeader } from '../components/ui'
@@ -14,19 +14,29 @@ import { getCustomerSkuDisplay } from '../data/skuCode'
 import type { Product } from '../data/mockData'
 import { notifyIfUserError, notifySuccess } from '../utils/userNotify'
 import {
+  WORK_ORDER_ALLOWED_FILE_ACCEPT,
   WORK_ORDER_FILE_MAX_BYTES,
   WORK_ORDER_SERVICE_TYPES,
   createWorkOrder,
   estimateWorkOrder,
   formatWorkOrderMoney,
   getWorkOrderOptions,
-  uploadWorkOrderAttachment,
+  isAllowedWorkOrderFile,
+  uploadWorkOrderTempAttachment,
   type WorkOrderEstimateResult,
   type WorkOrderServiceType,
+  type WorkOrderStagedAttachment,
   type WorkOrderWarehouseOption,
 } from '../api/workOrders'
 
 const SERVICE_OPTIONS = WORK_ORDER_SERVICE_TYPES.map((s) => ({ value: s.code, label: s.label }))
+
+function generateClientRequestId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `wo-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
+}
 
 export default function WorkOrderCreate() {
   const navigate = useNavigate()
@@ -100,6 +110,35 @@ export default function WorkOrderCreate() {
   const [estimateError, setEstimateError] = useState('')
 
   const [submitting, setSubmitting] = useState(false)
+  const submitAttemptRef = useRef<{ fingerprint: string; clientRequestId: string } | null>(null)
+  const stagedCacheRef = useRef<WeakMap<File, { key: string; staged: WorkOrderStagedAttachment }>>(new WeakMap())
+
+  const handleServiceTypeChange = (nextType: string) => {
+    setServiceType(nextType)
+    setSku('')
+    setSelectedProductName('')
+    setBoxNo('')
+    setQty(1)
+    setOperationNote('')
+    setLabelRequirement('')
+    setStocktakeScope('warehouse')
+    setLocationCodes('')
+    setSkuList('')
+    setStocktakeSkuSearch('')
+    setShootRequirement('')
+    setDurationMinutes('')
+    setServiceDescription('')
+    setLabelFiles([])
+    submitAttemptRef.current = null
+  }
+
+  const handleStocktakeScopeChange = (nextScope: 'warehouse' | 'location' | 'sku') => {
+    setStocktakeScope(nextScope)
+    setLocationCodes('')
+    setSkuList('')
+    setStocktakeSkuSearch('')
+    submitAttemptRef.current = null
+  }
 
   useEffect(() => {
     setOptionsLoading(true)
@@ -115,13 +154,34 @@ export default function WorkOrderCreate() {
       .finally(() => setOptionsLoading(false))
   }, [effectiveCustomerCode])
 
+  const isSkuOpType = ['replace_label', 'inspect_sku', 'verify_sku', 'repack_outer'].includes(serviceType)
+  const isMediaType = ['take_photo', 'take_video'].includes(serviceType)
+  const allowsSkuField = isSkuOpType || isMediaType || serviceType === 'other_service'
+
   const inferredSkuCount = useMemo(() => {
-    if (serviceType === 'stocktake' && stocktakeScope === 'sku') {
-      const tokens = skuList.split(/[\s,，;；\n]+/).map((s) => s.trim()).filter(Boolean)
-      return Math.max(1, new Set(tokens).size)
+    if (serviceType === 'stocktake') {
+      if (stocktakeScope !== 'sku') return 0
+      const tokens = skuList
+        .split(/[\s,，;；\n]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean)
+      return new Set(tokens).size
     }
-    return 1
-  }, [serviceType, stocktakeScope, skuList])
+    return allowsSkuField && sku.trim() ? 1 : 0
+  }, [allowsSkuField, serviceType, stocktakeScope, sku, skuList])
+
+  const effectiveApplyQty = useMemo(() => {
+    if (serviceType === 'stocktake') {
+      return Math.max(1, inferredSkuCount)
+    }
+    return Math.max(1, Math.floor(Number(qty) || 1))
+  }, [serviceType, inferredSkuCount, qty])
+
+  const effectiveDurationMinutes = useMemo(() => {
+    if (serviceType !== 'take_video' || !durationMinutes) return undefined
+    const n = Number(durationMinutes)
+    return Number.isFinite(n) && n > 0 ? n : undefined
+  }, [serviceType, durationMinutes])
 
   // 实时计算预估费用
   useEffect(() => {
@@ -139,9 +199,9 @@ export default function WorkOrderCreate() {
           customerCode: effectiveCustomerCode,
           warehouseCode,
           serviceType,
-          applyQty: Math.max(1, Math.floor(Number(qty) || 1)),
+          applyQty: effectiveApplyQty,
           skuCount: inferredSkuCount,
-          durationMinutes: durationMinutes ? Number(durationMinutes) : undefined,
+          durationMinutes: effectiveDurationMinutes,
         })
         if (!cancelled) setEstimate(res)
       } catch (err) {
@@ -157,16 +217,17 @@ export default function WorkOrderCreate() {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [effectiveCustomerCode, warehouseCode, serviceType, qty, inferredSkuCount, durationMinutes])
-
-  const isSkuOpType = ['replace_label', 'inspect_sku', 'verify_sku', 'repack_outer'].includes(serviceType)
-  const isMediaType = ['take_photo', 'take_video'].includes(serviceType)
+  }, [effectiveCustomerCode, warehouseCode, serviceType, effectiveApplyQty, inferredSkuCount, effectiveDurationMinutes])
 
   const handleAddFiles = (target: 'label' | 'extra', evt: React.ChangeEvent<HTMLInputElement>) => {
     const selected = Array.from(evt.target.files || [])
     evt.target.value = ''
     const valid: File[] = []
     for (const file of selected) {
+      if (!isAllowedWorkOrderFile(file)) {
+        notifyIfUserError(new Error(`文件「${file.name}」格式不支持（仅支持图片、PDF、Office、CSV、TXT、ZIP）`))
+        continue
+      }
       if (file.size > WORK_ORDER_FILE_MAX_BYTES) {
         notifyIfUserError(new Error(`文件「${file.name}」超过 5MB 大小限制`))
         continue
@@ -174,6 +235,7 @@ export default function WorkOrderCreate() {
       valid.push(file)
     }
     if (!valid.length) return
+    submitAttemptRef.current = null
     if (target === 'label') setLabelFiles((prev) => [...prev, ...valid])
     else setExtraFiles((prev) => [...prev, ...valid])
   }
@@ -217,7 +279,7 @@ export default function WorkOrderCreate() {
     setSubmitting(true)
     try {
       const servicePayload: Record<string, unknown> = {}
-      if (selectedProductName.trim()) {
+      if (allowsSkuField && selectedProductName.trim()) {
         servicePayload.productName = selectedProductName.trim()
       }
       if (isSkuOpType) {
@@ -231,48 +293,63 @@ export default function WorkOrderCreate() {
         if (stocktakeScope === 'sku') servicePayload.skuList = skuList.trim()
       } else if (isMediaType) {
         servicePayload.shootRequirement = shootRequirement.trim()
-        if (serviceType === 'take_video' && durationMinutes) {
-          servicePayload.durationMinutes = Number(durationMinutes)
+        if (serviceType === 'take_video' && effectiveDurationMinutes != null) {
+          servicePayload.durationMinutes = effectiveDurationMinutes
         }
       } else if (serviceType === 'other_service') {
         servicePayload.serviceDescription = serviceDescription.trim()
       }
 
-      const created = await createWorkOrder({
+      const activeLabelFiles = serviceType === 'replace_label' ? labelFiles : []
+      const pendingUploads: Array<{ scene: 'customer_label' | 'customer_attachment'; file: File }> = [
+        ...activeLabelFiles.map((file) => ({ scene: 'customer_label' as const, file })),
+        ...extraFiles.map((file) => ({ scene: 'customer_attachment' as const, file })),
+      ]
+
+      const stagedAttachments: Array<{ token: string; scene: 'customer_label' | 'customer_attachment' }> = []
+      for (const item of pendingUploads) {
+        const cacheKey = `${effectiveCustomerCode}:${item.scene}`
+        const cached = stagedCacheRef.current.get(item.file)
+        if (cached && cached.key === cacheKey) {
+          stagedAttachments.push({ token: cached.staged.token, scene: item.scene })
+          continue
+        }
+        const uploaded = await uploadWorkOrderTempAttachment(item.scene, item.file, effectiveCustomerCode)
+        stagedCacheRef.current.set(item.file, { key: cacheKey, staged: uploaded })
+        stagedAttachments.push({ token: uploaded.token, scene: item.scene })
+      }
+
+      const bodyWithoutId = {
         customerCode: effectiveCustomerCode,
         warehouseCode,
         serviceType: serviceType as WorkOrderServiceType,
         refType: refType || undefined,
         refNo: refNo.trim() || undefined,
-        sku: sku.trim() || undefined,
-        boxNo: boxNo.trim() || undefined,
-        applyQty: serviceType === 'stocktake' ? Math.max(1, inferredSkuCount) : Math.max(1, Math.floor(Number(qty) || 1)),
+        sku: allowsSkuField ? (sku.trim() || undefined) : undefined,
+        boxNo: isMediaType ? (boxNo.trim() || undefined) : undefined,
+        applyQty: effectiveApplyQty,
         servicePayload,
         customerRemark: customerRemark.trim() || undefined,
-        hasPendingLabelUpload: labelFiles.length > 0,
+        stagedAttachments: stagedAttachments.length ? stagedAttachments : undefined,
+      }
+      const fingerprint = JSON.stringify({
+        ...bodyWithoutId,
+        files: pendingUploads.map((u) => [u.scene, u.file.name, u.file.size, u.file.lastModified]),
+      })
+      if (!submitAttemptRef.current || submitAttemptRef.current.fingerprint !== fingerprint) {
+        submitAttemptRef.current = {
+          fingerprint,
+          clientRequestId: generateClientRequestId(),
+        }
+      }
+
+      const created = await createWorkOrder({
+        ...bodyWithoutId,
+        clientRequestId: submitAttemptRef.current.clientRequestId,
       })
 
-      const uploadErrors: string[] = []
-      for (const file of labelFiles) {
-        try {
-          await uploadWorkOrderAttachment(created.workOrderNo, 'customer_label', file, effectiveCustomerCode)
-        } catch (err) {
-          uploadErrors.push(`${file.name}：${err instanceof Error ? err.message : '上传失败'}`)
-        }
-      }
-      for (const file of extraFiles) {
-        try {
-          await uploadWorkOrderAttachment(created.workOrderNo, 'customer_attachment', file, effectiveCustomerCode)
-        } catch (err) {
-          uploadErrors.push(`${file.name}：${err instanceof Error ? err.message : '上传失败'}`)
-        }
-      }
-
-      if (uploadErrors.length) {
-        notifyIfUserError(new Error(`工单 ${created.workOrderNo} 已创建，但部分附件上传失败：${uploadErrors.join('；')}`))
-      } else {
-        notifySuccess(`工单 ${created.workOrderNo} 已提交，状态为「待处理」`)
-      }
+      submitAttemptRef.current = null
+      notifySuccess(`工单 ${created.workOrderNo} 已提交，状态为「待处理」`)
       navigate(`/work-orders/${encodeURIComponent(created.workOrderNo)}`)
     } catch (err) {
       notifyIfUserError(err)
@@ -308,7 +385,7 @@ export default function WorkOrderCreate() {
           <FormField label="工单服务类型" required>
             <SearchableSelect
               value={serviceType}
-              onChange={setServiceType}
+              onChange={handleServiceTypeChange}
               options={SERVICE_OPTIONS}
               placeholder="请选择"
               searchPlaceholder="搜索工单服务类型..."
@@ -433,7 +510,7 @@ export default function WorkOrderCreate() {
                       type="radio"
                       name="stocktakeScope"
                       checked={stocktakeScope === opt.code}
-                      onChange={() => setStocktakeScope(opt.code as 'warehouse' | 'location' | 'sku')}
+                      onChange={() => handleStocktakeScopeChange(opt.code as 'warehouse' | 'location' | 'sku')}
                     />
                     {opt.label}
                   </label>
@@ -588,7 +665,7 @@ export default function WorkOrderCreate() {
             <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-border bg-surface-muted/40 px-3 py-2 text-xs font-medium text-text-secondary hover:bg-surface-muted">
               <Upload className="h-3.5 w-3.5" />
               上传参考附件
-              <input type="file" multiple className="hidden" onChange={(e) => handleAddFiles('extra', e)} />
+              <input type="file" multiple accept={WORK_ORDER_ALLOWED_FILE_ACCEPT} className="hidden" onChange={(e) => handleAddFiles('extra', e)} />
             </label>
             {extraFiles.length > 0 && (
               <ul className="mt-2 space-y-1.5">

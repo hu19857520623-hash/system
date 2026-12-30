@@ -8,6 +8,7 @@ import { Prisma } from '@prisma/client'
 import {
   WORK_ORDER_BILLING_MODES,
   WORK_ORDER_CURRENCIES,
+  WORK_ORDER_LEDGER_CURRENCY,
   WORK_ORDER_SERVICE_ALLOWED_BILLING_MODES,
   WORK_ORDER_SERVICE_TYPES,
   workOrderBillingModeLabel,
@@ -34,7 +35,8 @@ export class WorkOrderFeeTemplateService {
     private opLog: OperationLogService,
   ) {}
 
-  async options() {
+  async options(customerKeyword?: string) {
+    const kw = String(customerKeyword || '').trim()
     const [warehouses, customers] = await Promise.all([
       this.prisma.warehouse.findMany({
         where: { status: 1 },
@@ -42,9 +44,19 @@ export class WorkOrderFeeTemplateService {
         select: { warehouseCode: true, warehouseName: true, warehouseType: true },
       }),
       this.prisma.customer.findMany({
-        where: { status: 1 },
+        where: {
+          status: 1,
+          ...(kw
+            ? {
+                OR: [
+                  { customerCode: { contains: kw } },
+                  { customerName: { contains: kw } },
+                ],
+              }
+            : {}),
+        },
         orderBy: { id: 'desc' },
-        take: 500,
+        take: kw ? 100 : 500,
         select: { id: true, customerCode: true, customerName: true },
       }),
     ])
@@ -318,9 +330,9 @@ export class WorkOrderFeeTemplateService {
       if (!customer) throw new BadRequestException('指定的适用客户不存在')
     }
 
-    const currency = String(dto.currency || 'CNY').trim().toUpperCase()
-    if (!WORK_ORDER_CURRENCIES.some((c) => c.code === currency)) {
-      throw new BadRequestException('不支持的币种')
+    const currency = String(dto.currency || WORK_ORDER_LEDGER_CURRENCY).trim().toUpperCase()
+    if (currency !== WORK_ORDER_LEDGER_CURRENCY) {
+      throw new BadRequestException('当前客户账本仅支持 CNY（人民币）结算，工单收费模板币种请使用 CNY')
     }
 
     const effectiveAt = new Date(dto.effectiveAt)

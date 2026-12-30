@@ -56,8 +56,23 @@ export interface WorkOrderPriceResult {
   formulaText: string
 }
 
+export function toMoneyCents(value: number | string | null | undefined): number {
+  if (value === null || value === undefined || value === '') return Number.NaN
+  const raw = typeof value === 'number' ? (Number.isFinite(value) ? value.toFixed(6) : '') : String(value).trim()
+  if (!/^-?\d+(?:\.\d+)?$/.test(raw)) return Number.NaN
+  const negative = raw.startsWith('-')
+  const [whole, frac = ''] = (negative ? raw.slice(1) : raw).split('.')
+  const padded = frac.padEnd(3, '0')
+  let cents = Number(whole) * 100 + Number(padded.slice(0, 2))
+  if (Number(padded[2]) >= 5) cents += 1
+  if (!Number.isSafeInteger(cents)) return Number.NaN
+  return negative ? -cents : cents
+}
+
 export function roundMoney(value: number): number {
-  return Math.round((Number(value) + Number.EPSILON) * 100) / 100
+  const cents = toMoneyCents(value)
+  if (!Number.isFinite(cents)) return 0
+  return cents / 100
 }
 
 /**
@@ -139,11 +154,11 @@ export function calculateWorkOrderFee(
         formulaText: '人工报价（处理完成时由仓库确认最终金额）',
       }
     }
-    const quote = Number(input.manualQuoteAmount)
-    if (!Number.isFinite(quote) || quote <= 0) {
+    const quoteCents = toMoneyCents(input.manualQuoteAmount)
+    if (!Number.isFinite(quoteCents) || quoteCents <= 0) {
       throw new BadRequestException('「其它服务」采用人工报价，完成时必须填写大于 0 的确认金额')
     }
-    const amount = roundMoney(quote)
+    const amount = quoteCents / 100
     return {
       templateId: template.id,
       templateName: template.templateName,
@@ -162,10 +177,11 @@ export function calculateWorkOrderFee(
     }
   }
 
-  const unitPrice = rule.unitPrice != null ? Number(rule.unitPrice) : NaN
-  if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+  const unitPriceCents = rule.unitPrice != null ? toMoneyCents(rule.unitPrice) : Number.NaN
+  if (!Number.isFinite(unitPriceCents) || unitPriceCents <= 0) {
     throw new BadRequestException(`收费模板「${template.templateName}」中「${serviceLabel}」未设置有效单价，不允许按 0 元提交`)
   }
+  const unitPrice = unitPriceCents / 100
 
   const hasActual = input.actualQty != null && Number(input.actualQty) > 0
   const applyQty = Math.max(1, Math.floor(Number(input.applyQty || 1)))
@@ -180,13 +196,18 @@ export function calculateWorkOrderFee(
       qtySource = 'order'
       break
     case 'per_sku': {
-      const skuCount = Number(input.skuCount || 0)
-      if (skuCount > 0) {
-        billableQty = Math.floor(skuCount)
-        qtySource = 'sku_count'
+      if (hasActual) {
+        billableQty = actualQty!
+        qtySource = 'actual'
       } else {
-        billableQty = actualQty ?? applyQty
-        qtySource = hasActual ? 'actual' : 'apply'
+        const skuCount = Number(input.skuCount || 0)
+        if (skuCount > 0) {
+          billableQty = Math.floor(skuCount)
+          qtySource = 'sku_count'
+        } else {
+          billableQty = applyQty
+          qtySource = 'apply'
+        }
       }
       break
     }
@@ -204,12 +225,12 @@ export function calculateWorkOrderFee(
       break
     }
     case 'per_duration': {
-      if (hasActual) {
-        billableQty = actualQty!
-        qtySource = 'actual'
-      } else if (Number(input.durationMinutes || 0) > 0) {
-        billableQty = Math.max(1, Math.ceil(Number(input.durationMinutes)))
+      const duration = Number(input.durationMinutes || 0)
+      if (Number.isFinite(duration) && duration > 0) {
+        billableQty = Math.max(1, Math.ceil(duration))
         qtySource = 'duration'
+      } else if (mode === 'complete') {
+        throw new BadRequestException('当前服务采用「按时长（分钟）」计费，完成前必须填写大于 0 的视频时长（分钟）')
       } else {
         billableQty = applyQty
         qtySource = 'apply'
@@ -225,7 +246,11 @@ export function calculateWorkOrderFee(
     }
   }
 
-  const amount = roundMoney(unitPrice * billableQty)
+  const totalCents = unitPriceCents * billableQty
+  if (!Number.isSafeInteger(totalCents) || totalCents <= 0) {
+    throw new BadRequestException('计费金额无效或超出支持范围，请核对单价与数量')
+  }
+  const amount = totalCents / 100
   return {
     templateId: template.id,
     templateName: template.templateName,
@@ -235,7 +260,7 @@ export function calculateWorkOrderFee(
     serviceLabel,
     billingMode,
     billingModeLabel,
-    unitPrice: roundMoney(unitPrice),
+    unitPrice,
     billableQty,
     qtySource,
     amount,

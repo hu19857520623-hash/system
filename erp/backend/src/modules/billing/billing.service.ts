@@ -550,7 +550,7 @@ export class BillingService {
       if (!customer) throw new NotFoundException('客户不存在，请核对当前客户身份')
       const snapshot = await billingSourceSnapshot(tx, customer)
       const bills = await tx.billingOrder.findMany({ where: { customerId: customer.id }, orderBy: { id: 'desc' } })
-      return { customerCode: code, customerName: customer.customerName || code, creditBalance: Number(customer.balance), feeRecords: snapshot.feeRecords,
+      return { customerCode: code, customerName: customer.customerName || code, creditBalance: Number(customer.balance), feeRecords: snapshot.feeRecords, pendingCharges: snapshot.pendingCharges,
         monthlySpent: snapshot.monthlyTotal, pendingBill: snapshot.pendingTotal, reservedAmount: snapshot.reservedAmount, reviewAmount: snapshot.reviewAmount, billingMonth: snapshot.billingMonth, provisionalChargeCount: snapshot.provisionalChargeCount,
         bills: bills.map(b => ({ id: Number(b.id), customerId: Number(customer.id), customerName: customer.customerName || code, billingNo: b.billingNo, billingMonth: b.billingMonth, status: b.status, totalAmount: Number(b.totalAmount), paidAmount: Number(b.paidAmount) })), source: 'erp', snapshotAt: new Date().toISOString() }
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30000 })
@@ -564,7 +564,14 @@ export class BillingService {
     try {
       const customer = await this.prisma.customer.findUnique({ where: { id: BigInt(customerId) } })
       if (!customer) return false
-      await this.ensureOmsBillingMirror(customer)
+      try {
+        await this.ensureOmsBillingMirror(customer)
+      } catch (mirrorErr) {
+        console.warn(
+          `[billing] ensureOmsBillingMirror failed for customer ${customerId}, continuing webhook push:`,
+          mirrorErr instanceof Error ? mirrorErr.message : mirrorErr,
+        )
+      }
 
     const { confirmed, pendingRows, pendingTotal, monthlyTotal, recharges, refunds } = await billingSourceSnapshot(this.prisma, customer)
 

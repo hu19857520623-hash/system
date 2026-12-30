@@ -11,6 +11,7 @@ import {
   fetchErpWorkOrderOptions,
   fetchErpWorkOrders,
   uploadErpWorkOrderAttachmentStream,
+  uploadErpWorkOrderTempAttachmentStream,
 } from '../erpClient.js'
 import { authenticatedCustomerCode, sendErpError } from './shared.js'
 
@@ -46,6 +47,31 @@ export function registerWorkOrdersRoutes(app: express.Express, prisma: PrismaCli
         skuCount: body.skuCount != null ? Number(body.skuCount) : undefined,
         durationMinutes: body.durationMinutes != null ? Number(body.durationMinutes) : undefined,
       }))
+    } catch (e) {
+      sendErpError(res, e)
+    }
+  })
+
+  app.post('/api/work-orders/temp-attachments', async (req, res) => {
+    try {
+      const auth = (req as AuthenticatedRequest).auth
+      const contentType = String(req.header('content-type') || '')
+      if (!contentType.toLowerCase().includes('multipart/form-data')) {
+        return res.status(400).json({ error: '请使用表单文件方式上传附件' })
+      }
+      const customerCode = auth?.role === 'sys_admin'
+        ? String(req.query.customerCode || '').trim() || undefined
+        : auth?.customerCode || ''
+      if (!customerCode) {
+        return res.status(auth?.role === 'sys_admin' ? 400 : 403).json({ error: '缺少客户编码，请先选择客户' })
+      }
+      const scene = String(req.query.scene || 'customer_attachment').trim()
+      const uploaded = await uploadErpWorkOrderTempAttachmentStream(
+        { customerCode, scene },
+        contentType,
+        Readable.toWeb(req),
+      )
+      res.json(uploaded)
     } catch (e) {
       sendErpError(res, e)
     }

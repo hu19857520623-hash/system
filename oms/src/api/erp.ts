@@ -572,7 +572,17 @@ export function getErpBills(customerCode: string) {
   )
 }
 
-export type ErpBillingSnapshot = { customerCode: string; customerName: string; creditBalance: number; feeRecords: import('../data/mockData').FeeRecord[]; monthlySpent: number; pendingBill: number; reservedAmount: number; reviewAmount: number; billingMonth: string; provisionalChargeCount: number; bills: ErpBillItem[]; source: 'erp'; snapshotAt: string }
+export type ErpPendingChargeItem = {
+  id: number
+  chargeNo: string
+  chargeType: string
+  amount: number
+  description: string
+  bizRef: string | null
+  chargeDate: string
+  warehouseCode: string | null
+}
+export type ErpBillingSnapshot = { customerCode: string; customerName: string; creditBalance: number; feeRecords: import('../data/mockData').FeeRecord[]; pendingCharges?: ErpPendingChargeItem[]; monthlySpent: number; pendingBill: number; reservedAmount: number; reviewAmount: number; billingMonth: string; provisionalChargeCount: number; bills: ErpBillItem[]; source: 'erp'; snapshotAt: string }
 export function getErpBillingSnapshot(customerCode: string) {
   return apiGet<ErpBillingSnapshot>(`/erp/customers/${encodeURIComponent(customerCode)}/billing-snapshot`)
 }

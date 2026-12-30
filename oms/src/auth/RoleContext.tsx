@@ -58,9 +58,11 @@ interface RoleContextValue {
   accessError: string
   refreshAccess: () => Promise<void>
   login: (username: string, password: string, remember?: boolean) => Promise<SessionUser>
+  exchangeImpersonateTicket: (ticket: string) => Promise<{ user: SessionUser; impersonatedByLabel?: string }>
   impersonateAs: (accountId: string) => Promise<SessionUser>
   restoreAdminSession: () => Promise<void>
   hasAdminReturnSession: boolean
+  impersonatedBy: string | null
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>
   logout: () => Promise<void>
   can: (permission: Permission) => boolean
@@ -167,6 +169,22 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
     return next.user
   }, [])
 
+  const exchangeImpersonateTicket = useCallback(async (ticket: string) => {
+    const response = await apiPost<Record<string, unknown>>('/auth/impersonate-exchange', { ticket })
+    const next = normalizeAuthSession(response)
+    storeAdminReturnSession(null)
+    setHasAdminReturnSession(false)
+    storeAuthSession(next, false)
+    setSession(next)
+    setAuthReady(true)
+    return {
+      user: next.user,
+      impersonatedByLabel: typeof response?.impersonatedByLabel === 'string'
+        ? response.impersonatedByLabel
+        : undefined,
+    }
+  }, [])
+
   const impersonateAs = useCallback(async (accountId: string) => {
     if (!session || session.user.role !== 'sys_admin') {
       throw new Error('仅系统管理员可模拟登录客户账号')
@@ -252,9 +270,11 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
     accessError,
     refreshAccess,
     login,
+    exchangeImpersonateTicket,
     impersonateAs,
     restoreAdminSession,
     hasAdminReturnSession,
+    impersonatedBy: session?.user.impersonatedBy ?? null,
     changePassword,
     logout,
     can: (permission: Permission) => can(role, permission, permissions),
@@ -270,6 +290,7 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
     accessError,
     refreshAccess,
     login,
+    exchangeImpersonateTicket,
     impersonateAs,
     restoreAdminSession,
     hasAdminReturnSession,

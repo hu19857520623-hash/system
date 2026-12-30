@@ -14,6 +14,7 @@ export type OmsNotifyEventType =
   | 'inventory.changed'
   | 'billing.changed'
   | 'balance.changed'
+  | 'work_order.status'
   | 'announcement.publish'
 
 export type OmsWebhookEnvelope = {

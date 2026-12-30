@@ -2,16 +2,18 @@ import { RechargeRecordQueryDto } from './dto/recharge-record-query.dto'
 import { Body, Controller, Get, GoneException, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common'
 import { CustomersService } from './customers.service'
 import { PaginationDto } from '../../common/dto/pagination.dto'
-import { CurrentUser } from '../../common/decorators/current-user.decorator'
+import { CurrentUser, type AuthUser } from '../../common/decorators/current-user.decorator'
 import { RequireAnyPerm, RequirePerms } from '../../common/decorators/require-perms.decorator'
 import { OmsBridge } from '../../common/decorators/oms-bridge.decorator'
 import { Roles } from '../../common/decorators/roles.decorator'
 import {
+  ConsumeOmsImpersonateTicketDto,
   CreateCustomerDto,
   InternalSetPortalTemporaryPasswordDto,
   RechargeCustomerDto,
   SetPortalTemporaryPasswordDto,
   UpdateCustomerDto,
+  UpdateCustomerPriceTemplatesDto,
 } from './dto/customer.dto'
 
 @Controller('customers')
@@ -102,6 +104,13 @@ export class CustomersController {
     throw new GoneException('请在 OMS 账户充值上传凭证，等待财务审核')
   }
 
+  /** OMS server：一次性核销 ERP 管理员进入 OMS 客户视角的短效票据 */
+  @OmsBridge()
+  @Post('oms/consume-impersonate-ticket')
+  consumeOmsImpersonateTicket(@Body() body: ConsumeOmsImpersonateTicketDto) {
+    return this.service.consumeOmsImpersonateTicket(body.ticket)
+  }
+
   /** OMS P2：充值记录 */
   @OmsBridge()
   @Get('oms/by-code/:customerCode/recharges')
@@ -137,6 +146,25 @@ export class CustomersController {
   @Put(':id')
   update(@Param('id', ParseIntPipe) id: number, @Body() body: UpdateCustomerDto) {
     return this.service.update(id, body)
+  }
+
+  @RequirePerms('budget_credit.create')
+  @Put(':id/price-templates')
+  updatePriceTemplates(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: UpdateCustomerPriceTemplatesDto,
+    @CurrentUser('userId') userId: number,
+  ) {
+    return this.service.updatePriceTemplates(id, body.priceTemplateByRegion, userId)
+  }
+
+  @Roles('admin')
+  @Post(':id/oms-impersonate-ticket')
+  createOmsImpersonateTicket(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.service.createOmsImpersonateTicket(id, user)
   }
 
   @RequirePerms('budget_credit.create')

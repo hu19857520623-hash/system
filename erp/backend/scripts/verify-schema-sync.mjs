@@ -72,11 +72,15 @@ const checks = [
   { table: 'sys_user', columns: ['warehouse_code'] },
   { table: 'vas_fee_template', columns: ['template_name', 'warehouse_code', 'currency', 'effective_at', 'status', 'version'] },
   { table: 'vas_fee_template_item', columns: ['template_id', 'service_type', 'enabled', 'billing_mode', 'unit_price'] },
-  { table: 'vas_work_order', columns: ['work_order_no', 'customer_id', 'oms_customer_code', 'warehouse_code', 'service_type', 'status'] },
+  { table: 'vas_work_order', columns: ['work_order_no', 'client_request_id', 'customer_id', 'oms_customer_code', 'warehouse_code', 'service_type', 'status'] },
   { table: 'vas_work_order_item', columns: ['work_order_id', 'sku', 'location_code', 'box_no', 'apply_qty', 'actual_qty'] },
   { table: 'vas_work_order_attachment', columns: ['work_order_id', 'scene', 'file_name', 'file_path', 'mime_type'] },
   { table: 'vas_work_order_fee', columns: ['work_order_id', 'work_order_no', 'template_version', 'billing_mode', 'amount', 'billing_charge_id'] },
   { table: 'vas_work_order_log', columns: ['work_order_id', 'work_order_no', 'action', 'from_status', 'to_status'] },
+  { table: 'erp_outbound_price_template', columns: ['id', 'name', 'region_code', 'warehouse_id', 'status', 'handling', 'shipping_by_region', 'pickup_by_region'] },
+  { table: 'erp_storage_rent_template', columns: ['id', 'name', 'billing_unit', 'price_per_cbm_per_day', 'price_per_piece_per_day', 'min_charge_per_day', 'free_storage_days'] },
+  { table: 'erp_region_dispatch_rule', columns: ['id', 'code', 'label', 'shipping_method', 'enabled'] },
+  { table: 'erp_customer_price_template_binding', columns: ['customer_id', 'region_code', 'template_id'] },
 ]
 
 const prisma = new PrismaClient()

@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS `vas_fee_template_item` (
 CREATE TABLE IF NOT EXISTS `vas_work_order` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `work_order_no` VARCHAR(30) NOT NULL,
+  `client_request_id` VARCHAR(80) NULL,
   `customer_id` BIGINT NOT NULL,
   `oms_customer_code` VARCHAR(30) NOT NULL,
   `warehouse_code` VARCHAR(30) NOT NULL,
@@ -125,6 +126,7 @@ CREATE TABLE IF NOT EXISTS `vas_work_order` (
   `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_vas_wo_no` (`work_order_no`),
+  UNIQUE KEY `uk_vas_wo_customer_client_req` (`customer_id`, `client_request_id`),
   INDEX `idx_vas_wo_customer_time` (`customer_id`, `created_at`),
   INDEX `idx_vas_wo_oms_code_time` (`oms_customer_code`, `created_at`),
   INDEX `idx_vas_wo_wh_status` (`warehouse_code`, `status`, `created_at`),
@@ -174,6 +176,7 @@ CREATE TABLE IF NOT EXISTS `vas_work_order_fee` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `work_order_id` BIGINT NOT NULL,
   `work_order_no` VARCHAR(30) NOT NULL,
+  `client_request_id` VARCHAR(80) NULL,
   `customer_id` BIGINT NOT NULL,
   `warehouse_code` VARCHAR(30) NOT NULL,
   `service_type` VARCHAR(30) NOT NULL,

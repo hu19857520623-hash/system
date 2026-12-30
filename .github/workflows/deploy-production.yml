@@ -352,6 +352,16 @@ jobs:
           test -f "$vas_work_order_sql" || { echo "Missing $vas_work_order_sql"; exit 1; }
           cat "$vas_work_order_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
 
+          echo '=== Apply VAS work order idempotency column ==='
+          vas_work_order_idem_sql="${PWD}/backend/prisma/scripts/migrate_vas_work_order_idempotency.sql"
+          test -f "$vas_work_order_idem_sql" || { echo "Missing $vas_work_order_idem_sql"; exit 1; }
+          cat "$vas_work_order_idem_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
+
+          echo '=== Apply outbound pricing, region templates and customer binding migration ==='
+          outbound_pricing_sql="${PWD}/backend/prisma/scripts/migrate_outbound_pricing_and_account_merge.sql"
+          test -f "$outbound_pricing_sql" || { echo "Missing $outbound_pricing_sql"; exit 1; }
+          cat "$outbound_pricing_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
+
           echo '=== Restart OMS and ERP ==='
           cd /opt/system/oms
           if ! docker compose up -d --no-deps oms-api oms-web </dev/null; then

@@ -53,6 +53,8 @@ export const routes: RouteRecordRaw[] = [
       { path: 'operation-logs', name: 'OperationLog', component: () => import('@/pages/OperationLogView.vue'), meta: { title: '操作日志', section: '同步' } },
       // 财务
       { path: 'billing', name: 'Billing', component: () => import('@/pages/BillingView.vue'), meta: { title: '仓库作业费用明细', section: '财务' } },
+      { path: 'outbound-price-templates', name: 'OutboundPriceTemplates', component: () => import('@/pages/OutboundPriceTemplatesView.vue'), meta: { title: '出库价格模板', section: '财务' } },
+      { path: 'region-templates', name: 'RegionTemplates', component: () => import('@/pages/RegionTemplatesView.vue'), meta: { title: '地区模板', section: '财务' } },
       { path: 'work-order-fee-templates', name: 'WorkOrderFeeTemplates', component: () => import('@/pages/WorkOrderFeeTemplateView.vue'), meta: { title: '工单收费模板', section: '财务' } },
       { path: 'customers', name: 'Customers', component: () => import('@/pages/CustomerListView.vue'), meta: { title: '客户列表', section: '财务' } },
       { path: 'manual-recharge', name: 'ManualRecharge', component: () => import('@/pages/ManualRechargeView.vue'), meta: { title: '客户充值', section: '财务' } },

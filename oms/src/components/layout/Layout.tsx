@@ -1,11 +1,11 @@
 import { NavLink, Outlet, useLocation, useNavigate, Link } from 'react-router-dom'
 import { useEffect, useMemo, useState } from 'react'
 import {
-  LayoutDashboard, ShoppingCart, Package, MapPin,
+  LayoutDashboard, ShoppingCart, Package,
   RotateCcw, Receipt, CreditCard, Bell, LogOut,
-  Boxes, ArrowDownToLine, ArrowUpFromLine, Layers, Search, Users,
+  Boxes, ArrowDownToLine, ArrowUpFromLine, Layers, Search,
   ChevronDown, ChevronUp, ClipboardList, FileCheck, Truck, Wallet,
-  MonitorCog, Wrench, PlusCircle,
+  Wrench, PlusCircle,
 } from 'lucide-react'
 import { formatCurrency, countOrdersByTab, warehouseLabel } from '../../data/mockData'
 import { useCustomerProfile, useOrders } from '../../data/entityStore'
@@ -110,16 +110,6 @@ const accordionNav: NavAccordion[] = [
     icon: Bell,
     items: [{ to: '/messages', label: '系统消息', icon: Bell, end: true, badge: 2 }],
   },
-  {
-    id: 'system',
-    label: '系统管理',
-    icon: MonitorCog,
-    items: [
-      { to: '/accounts', label: '账号管理', icon: Users, end: true },
-      { to: '/system/price-template', label: '价格模板', icon: Receipt, end: true },
-      { to: '/system/region-template', label: '地区模板', icon: MapPin, end: true },
-    ],
-  },
 ]
 
 const allNavItems = accordionNav.flatMap(g => g.items)
@@ -134,6 +124,9 @@ function findPageTitle(pathname: string): string {
   if (pathname.endsWith('/edit')) return '修改产品'
   if (/^\/products\/[^/]+$/.test(pathname)) return '产品详情'
   if (/^\/work-orders\/[^/]+$/.test(pathname) && pathname !== '/work-orders/new') return '工单详情'
+  if (pathname === '/accounts') return '账号管理（已迁至 ERP）'
+  if (pathname === '/system/price-template') return '价格模板（已迁至 ERP）'
+  if (pathname === '/system/region-template') return '地区模板（已迁至 ERP）'
   return '首页看板'
 }
 
@@ -162,6 +155,7 @@ export default function Layout() {
     warehouse: sessionWarehouse,
     logout,
     hasAdminReturnSession,
+    impersonatedBy,
     restoreAdminSession,
   } = useRole()
   const dataScope = useDataScope()
@@ -409,20 +403,36 @@ export default function Layout() {
           </div>
         </header>
 
-        {hasAdminReturnSession && !admin && (
+        {(hasAdminReturnSession || Boolean(impersonatedBy)) && !admin && (
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-6 py-2 text-sm text-amber-900">
             <span>
-              当前正以客户 <strong>{customerCode}</strong> 身份浏览 OMS（管理员模拟登录）
+              当前正以客户 <strong>{customerCode}</strong> 身份浏览 OMS（
+              {impersonatedBy?.startsWith('erp:') ? '来自 ERP 管理员视角' : '管理员模拟登录'}）
             </span>
-            <button
-              type="button"
-              className="rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
-              onClick={() => {
-                void restoreAdminSession().then(() => navigate('/accounts', { replace: true }))
-              }}
-            >
-              返回管理员
-            </button>
+            {hasAdminReturnSession ? (
+              <button
+                type="button"
+                className="rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+                onClick={() => {
+                  void restoreAdminSession().then(() => navigate('/', { replace: true }))
+                }}
+              >
+                返回管理员
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+                onClick={() => {
+                  void logout().then(() => {
+                    window.close()
+                    navigate('/login', { replace: true })
+                  })
+                }}
+              >
+                退出客户视角
+              </button>
+            )}
           </div>
         )}
 

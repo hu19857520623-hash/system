@@ -84,10 +84,10 @@ export const WORK_ORDER_SERVICE_ALLOWED_BILLING_MODES: Record<WorkOrderServiceTy
   verify_sku: ['per_piece', 'per_sku', 'per_order'],
 }
 
+export const WORK_ORDER_LEDGER_CURRENCY = 'CNY' as const
+
 export const WORK_ORDER_CURRENCIES = [
-  { code: 'CNY', label: 'CNY（人民币）', symbol: '¥' },
-  { code: 'ZAR', label: 'ZAR（南非兰特）', symbol: 'R' },
-  { code: 'USD', label: 'USD（美元）', symbol: '$' },
+  { code: 'CNY', label: 'CNY（人民币 · 账本结算币种）', symbol: '¥' },
 ] as const
 
 export type WorkOrderCurrency = (typeof WORK_ORDER_CURRENCIES)[number]['code']
@@ -97,6 +97,12 @@ export const WORK_ORDER_REF_TYPES = [
   { code: 'outbound', label: '出库单' },
   { code: 'order', label: '订单号' },
 ] as const
+
+export const WORK_ORDER_REF_TYPE_LABELS: Record<string, string> = {
+  inbound: '入库单',
+  outbound: '出库单',
+  order: '订单号',
+}
 
 export const WORK_ORDER_STOCKTAKE_SCOPES = [
   { code: 'warehouse', label: '按仓库' },
@@ -135,8 +141,15 @@ export function workOrderBillingModeLabel(code?: string | null): string {
   return WORK_ORDER_BILLING_MODE_LABELS[code as WorkOrderBillingMode] || code
 }
 
+export function workOrderRefTypeLabel(code?: string | null): string {
+  if (!code) return ''
+  return WORK_ORDER_REF_TYPE_LABELS[code] || code
+}
+
 export function workOrderCurrencySymbol(currency?: string | null): string {
   const code = String(currency || 'CNY').trim().toUpperCase()
-  const hit = WORK_ORDER_CURRENCIES.find((c) => c.code === code)
-  return hit ? hit.symbol : `${code} `
+  if (code === 'CNY') return '¥'
+  if (code === 'ZAR') return 'R'
+  if (code === 'USD') return '$'
+  return `${code} `
 }

@@ -510,6 +510,7 @@ export function mapCustomer(row: any) {
     omsMonthlySpent: oms?.monthlySpent != null ? num(oms.monthlySpent) : null,
     omsPendingBill: oms?.pendingBill != null ? num(oms.pendingBill) : null,
     omsPermissions: oms?.permissions || [],
+    priceTemplateByRegion: row.priceTemplateByRegion || oms?.priceTemplateByRegion || { jhb: null, cpt: null, dbn: null },
     portalReady,
     portalUsername,
     portalLoginEmail: portalUsername,

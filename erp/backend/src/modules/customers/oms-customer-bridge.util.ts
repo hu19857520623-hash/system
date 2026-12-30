@@ -1,3 +1,4 @@
+import { resolveCustomerPriceTemplateBindings, type PriceTemplateByRegion } from '@erp/shared/outbound-pricing'
 import { OMS_TABLE } from '../../common/oms-table-names'
 import { PrismaService } from '../../common/prisma/prisma.service'
 
@@ -16,6 +17,7 @@ export type OmsCustomerRow = {
   createdAt: string
   lastLoginAt: string
   priceTemplateId: string | null
+  priceTemplateByRegion: Record<string, string | null>
   creditBalance: number | null
   monthlySpent: number | null
   pendingBill: number | null
@@ -36,6 +38,23 @@ function parsePermissions(raw: unknown): string[] {
   } catch {
     return []
   }
+}
+
+function parsePriceTemplateByRegion(
+  raw: unknown,
+  legacyId: string | null,
+): Record<string, string | null> {
+  let parsed: PriceTemplateByRegion | null = null
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      parsed = JSON.parse(raw) as PriceTemplateByRegion
+    } catch {
+      parsed = null
+    }
+  } else if (raw && typeof raw === 'object') {
+    parsed = raw as PriceTemplateByRegion
+  }
+  return resolveCustomerPriceTemplateBindings(parsed, legacyId)
 }
 
 function parseOmsDate(raw: string | null | undefined): Date | null {
@@ -79,6 +98,7 @@ export async function fetchOmsCustomerRows(prisma: PrismaService): Promise<OmsCu
       createdAt: string
       lastLoginAt: string
       priceTemplateId: string | null
+      priceTemplateByRegion: string | null
       creditBalance: number | null
       monthlySpent: number | null
       pendingBill: number | null
@@ -105,6 +125,7 @@ export async function fetchOmsCustomerRows(prisma: PrismaService): Promise<OmsCu
       c.createdAt,
       c.lastLoginAt,
       c.priceTemplateId,
+      c.priceTemplateByRegion,
       b.creditBalance,
       b.monthlySpent,
       b.pendingBill,
@@ -135,6 +156,10 @@ export async function fetchOmsCustomerRows(prisma: PrismaService): Promise<OmsCu
     createdAt: String(r.createdAt),
     lastLoginAt: String(r.lastLoginAt),
     priceTemplateId: r.priceTemplateId ? String(r.priceTemplateId) : null,
+    priceTemplateByRegion: parsePriceTemplateByRegion(
+      r.priceTemplateByRegion,
+      r.priceTemplateId ? String(r.priceTemplateId) : null,
+    ),
     creditBalance: r.creditBalance != null ? Number(r.creditBalance) : null,
     monthlySpent: r.monthlySpent != null ? Number(r.monthlySpent) : null,
     pendingBill: r.pendingBill != null ? Number(r.pendingBill) : null,
@@ -148,14 +173,19 @@ export async function fetchOmsCustomerRows(prisma: PrismaService): Promise<OmsCu
   }))
 }
 
-export function toOmsPayload(row: OmsCustomerRow) {
+export function toOmsPayload(
+  row: OmsCustomerRow,
+  overrideBindings?: Record<string, string | null>,
+) {
+  const bindings = overrideBindings ?? row.priceTemplateByRegion
   return {
     omsId: row.omsId,
     type: row.type,
     warehouse: row.warehouse,
     permissions: row.permissions,
     lastLoginAt: row.portalLastLoginAt || row.lastLoginAt || null,
-    priceTemplateId: row.priceTemplateId,
+    priceTemplateId: bindings?.jhb ?? row.priceTemplateId,
+    priceTemplateByRegion: bindings,
     creditBalance: row.creditBalance,
     monthlySpent: row.monthlySpent,
     pendingBill: row.pendingBill,
@@ -208,16 +238,19 @@ export function enrichErpWithOms(
   },
   oms: OmsCustomerRow | undefined,
   recharge?: { total: number; lastAt: Date | null },
+  erpBindings?: Record<string, string | null>,
 ) {
+  const resolvedBindings = erpBindings ?? oms?.priceTemplateByRegion ?? resolveCustomerPriceTemplateBindings(null, null)
   const base = {
     ...erp,
     id: Number(erp.id),
     balance: Number(erp.balance),
     totalRecharge: recharge?.total ?? 0,
     lastRechargeAt: recharge?.lastAt ?? null,
+    priceTemplateByRegion: resolvedBindings,
     dataSource: oms ? ('both' as const) : ('erp' as const),
     readOnly: false,
-    oms: oms ? toOmsPayload(oms) : null,
+    oms: oms ? toOmsPayload(oms, resolvedBindings) : null,
   }
   if (!oms) return base
   return {

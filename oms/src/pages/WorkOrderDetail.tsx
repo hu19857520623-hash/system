@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { AlertCircle, ArrowLeft, Download, Play, RefreshCw, XCircle } from 'lucide-react'
+import { AlertCircle, ArrowLeft, Download, Play, RefreshCw, Upload, XCircle } from 'lucide-react'
 import { Button, Card, CardHeader, MonoCode, PageHeader } from '../components/ui'
 import { useRole } from '../auth/RoleContext'
 import { useDataScope } from '../auth/useDataScope'
@@ -8,11 +8,16 @@ import { isSysAdmin } from '../data/dataScope'
 import { pageConfirm } from '../utils/pageConfirm'
 import { notifyIfUserError, notifySuccess } from '../utils/userNotify'
 import {
+  WORK_ORDER_ALLOWED_FILE_ACCEPT,
+  WORK_ORDER_FILE_MAX_BYTES,
   WORK_ORDER_STATUS_BADGE_CLASSES,
   cancelWorkOrder,
   fetchWorkOrderAttachmentBlob,
   formatWorkOrderMoney,
   getWorkOrderDetail,
+  isAllowedWorkOrderFile,
+  uploadWorkOrderAttachment,
+  workOrderRefTypeLabel,
   type WorkOrderAttachment,
   type WorkOrderDetail as WorkOrderDetailType,
 } from '../api/workOrders'
@@ -57,6 +62,7 @@ export default function WorkOrderDetail() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [cancelling, setCancelling] = useState(false)
+  const [uploadingScene, setUploadingScene] = useState('')
   const [mediaUrls, setMediaUrls] = useState<Record<number, string>>({})
   const [loadingMediaId, setLoadingMediaId] = useState<number | null>(null)
 
@@ -126,6 +132,41 @@ export default function WorkOrderDetail() {
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
     } catch (err) {
       notifyIfUserError(err)
+    }
+  }
+
+  const handleSupplementUpload = async (
+    scene: 'customer_label' | 'customer_attachment',
+    evt: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const files = Array.from(evt.target.files || [])
+    evt.target.value = ''
+    if (!files.length || !detail) return
+    setUploadingScene(scene)
+    let successCount = 0
+    try {
+      for (const file of files) {
+        if (!isAllowedWorkOrderFile(file)) {
+          notifyIfUserError(new Error(`文件「${file.name}」格式不支持（仅支持图片、PDF、Office、CSV、TXT、ZIP）`))
+          continue
+        }
+        if (file.size > WORK_ORDER_FILE_MAX_BYTES) {
+          notifyIfUserError(new Error(`文件「${file.name}」超过 5MB 大小限制`))
+          continue
+        }
+        try {
+          await uploadWorkOrderAttachment(detail.workOrderNo, scene, file, effectiveCustomerCode || detail.customerCode)
+          successCount += 1
+        } catch (err) {
+          notifyIfUserError(err)
+        }
+      }
+      if (successCount > 0) {
+        notifySuccess(`已补充上传 ${successCount} 个文件`)
+        await loadDetail()
+      }
+    } finally {
+      setUploadingScene('')
     }
   }
 
@@ -257,7 +298,13 @@ export default function WorkOrderDetail() {
           <div><span className="text-xs text-text-muted">SKU</span><div className="mt-0.5">{detail.primarySku || '—'}</div></div>
           <div><span className="text-xs text-text-muted">箱号</span><div className="mt-0.5">{detail.boxNo || '—'}</div></div>
           <div><span className="text-xs text-text-muted">申请数量</span><div className="mt-0.5 font-medium">{detail.applyQty}</div></div>
-          <div><span className="text-xs text-text-muted">关联单据</span><div className="mt-0.5">{detail.refNo ? `${detail.refType || ''} ${detail.refNo}`.trim() : '—'}</div></div>
+          <div><span className="text-xs text-text-muted">关联单据</span><div className="mt-0.5">{detail.refNo ? `${workOrderRefTypeLabel(detail.refType)} ${detail.refNo}`.trim() : '—'}</div></div>
+          {Boolean(detail.servicePayload?.productName) && (
+            <div><span className="text-xs text-text-muted">商品名称</span><div className="mt-0.5">{String(detail.servicePayload.productName)}</div></div>
+          )}
+          {detail.servicePayload?.durationMinutes != null && Number(detail.servicePayload.durationMinutes) > 0 && (
+            <div><span className="text-xs text-text-muted">视频时长（分钟）</span><div className="mt-0.5">{Number(detail.servicePayload.durationMinutes)} 分钟</div></div>
+          )}
           <div><span className="text-xs text-text-muted">提交时间</span><div className="mt-0.5">{fmtDateTime(detail.createdAt)}</div></div>
           <div>
             <span className="text-xs text-text-muted">提交时预估费用</span>
@@ -310,25 +357,93 @@ export default function WorkOrderDetail() {
           )}
         </div>
 
-        {customerAtts.length > 0 && (
+        {detail.items.length > 0 && (
           <div className="border-t border-border-light px-5 py-4">
-            <p className="mb-2 text-xs font-semibold text-text-secondary">客户上传文件 / 新标签</p>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {customerAtts.map((att) => (
-                <div key={att.id} className="flex items-center gap-3 rounded-lg border border-border-light p-2.5">
-                  {mediaUrls[att.id] && (
-                    <img src={mediaUrls[att.id]} alt={att.fileName} className="h-12 w-12 rounded object-cover" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium text-text-primary">{att.fileName}</p>
-                    <p className="text-[11px] text-text-muted">{sceneLabel(att.scene)} · {fmtSize(att.fileSize)}</p>
-                  </div>
-                  <Button variant="ghost" size="sm" onClick={() => void handleDownload(att)}>
-                    <Download className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              ))}
+            <p className="mb-2 text-xs font-semibold text-text-secondary">工单明细（共 {detail.items.length} 项）</p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-border-light bg-surface-muted/60 text-text-secondary">
+                  <tr>
+                    <th className="px-3 py-2">SKU</th>
+                    <th className="px-3 py-2">商品名称</th>
+                    <th className="px-3 py-2">库位</th>
+                    <th className="px-3 py-2">箱号</th>
+                    <th className="px-3 py-2 text-right">申请数</th>
+                    <th className="px-3 py-2 text-right">实际数</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-light">
+                  {detail.items.map((item) => (
+                    <tr key={item.id}>
+                      <td className="px-3 py-2 font-mono">{item.sku || '—'}</td>
+                      <td className="px-3 py-2">{item.productName || '—'}</td>
+                      <td className="px-3 py-2">{item.locationCode || '—'}</td>
+                      <td className="px-3 py-2">{item.boxNo || '—'}</td>
+                      <td className="px-3 py-2 text-right">{item.applyQty}</td>
+                      <td className="px-3 py-2 text-right">{item.actualQty ?? '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
+          </div>
+        )}
+
+        {(customerAtts.length > 0 || (canWrite && detail.status === 'pending')) && (
+          <div className="border-t border-border-light px-5 py-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-text-secondary">客户上传文件 / 新标签</p>
+              {canWrite && detail.status === 'pending' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {detail.serviceType === 'replace_label' && (
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-primary-400 bg-primary-50/40 px-2.5 py-1 text-xs font-medium text-primary-700 hover:bg-primary-50">
+                      <Upload className="h-3.5 w-3.5" />
+                      {uploadingScene === 'customer_label' ? '上传中...' : '补充上传新标签'}
+                      <input
+                        type="file"
+                        multiple
+                        accept=".pdf,image/jpeg,image/png,image/webp"
+                        disabled={Boolean(uploadingScene)}
+                        className="hidden"
+                        onChange={(e) => void handleSupplementUpload('customer_label', e)}
+                      />
+                    </label>
+                  )}
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-border bg-surface-muted/40 px-2.5 py-1 text-xs font-medium text-text-secondary hover:bg-surface-muted">
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingScene === 'customer_attachment' ? '上传中...' : '补充上传附件'}
+                    <input
+                      type="file"
+                      multiple
+                      accept={WORK_ORDER_ALLOWED_FILE_ACCEPT}
+                      disabled={Boolean(uploadingScene)}
+                      className="hidden"
+                      onChange={(e) => void handleSupplementUpload('customer_attachment', e)}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+            {customerAtts.length === 0 ? (
+              <p className="text-xs text-text-muted">暂未上传客户附件（待处理状态下可在此补充上传）。</p>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {customerAtts.map((att) => (
+                  <div key={att.id} className="flex items-center gap-3 rounded-lg border border-border-light p-2.5">
+                    {mediaUrls[att.id] && (
+                      <img src={mediaUrls[att.id]} alt={att.fileName} className="h-12 w-12 rounded object-cover" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-medium text-text-primary">{att.fileName}</p>
+                      <p className="text-[11px] text-text-muted">{sceneLabel(att.scene)} · {fmtSize(att.fileSize)}</p>
+                    </div>
+                    <Button variant="ghost" size="sm" onClick={() => void handleDownload(att)}>
+                      <Download className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </Card>

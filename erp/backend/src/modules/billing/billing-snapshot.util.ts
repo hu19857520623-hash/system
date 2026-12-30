@@ -51,5 +51,15 @@ export async function billingSourceSnapshot(db: any, customer: any, now = new Da
     }
   }
   feeRecords.sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id))
-  return { allCharges, confirmed, pendingRows, recharges, refunds, feeRecords, pendingTotal, monthlyTotal, reservedAmount: reservedCents / 100, provisionalChargeCount: pendingRows.filter(c => ['erp', 'wms'].includes(c.source) && provisional.has(c.biz_ref)).length, reviewAmount: reviewRows.reduce((n, c) => n + billingCents(c.amount), 0) / 100, billingMonth: month }
+  const pendingCharges = unpaidFinal.map(c => ({
+    id: Number(c.id),
+    chargeNo: String(c.charge_no || ''),
+    chargeType: c.charge_type === 'outbound_ship' ? 'shipping' : String(c.charge_type || 'other'),
+    amount: billingCents(c.amount) / 100,
+    description: String(c.description || BILLING_CHARGE_TYPE_LABELS[c.charge_type] || '其他费用'),
+    bizRef: c.biz_ref ? String(c.biz_ref) : null,
+    chargeDate: date(c.charge_date, today),
+    warehouseCode: c.warehouse_code ? String(c.warehouse_code) : null,
+  }))
+  return { allCharges, confirmed, pendingRows, recharges, refunds, feeRecords, pendingCharges, pendingTotal, monthlyTotal, reservedAmount: reservedCents / 100, provisionalChargeCount: pendingRows.filter(c => ['erp', 'wms'].includes(c.source) && provisional.has(c.biz_ref)).length, reviewAmount: reviewRows.reduce((n, c) => n + billingCents(c.amount), 0) / 100, billingMonth: month }
 }

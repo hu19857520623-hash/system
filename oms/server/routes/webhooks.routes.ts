@@ -184,6 +184,43 @@ export function registerWebhookRoutes(app: express.Express, prisma: PrismaClient
         return replyOk({ ok: true, type, customerCode })
       }
 
+      if (type === 'work_order.status') {
+        const workOrderNo = String(data.workOrderNo || '').trim()
+        if (!workOrderNo) return replyErr(400, '缺少工单号')
+        const status = String(data.status || '').trim()
+        const serviceLabel = String(data.serviceLabel || data.serviceType || '增值服务')
+        if (account) {
+          const msgId = `erp-msg-wo-${workOrderNo}-${status || 'update'}`.slice(0, 80)
+          const existingMsg = await prisma.systemMessage.findUnique({ where: { id: msgId } })
+          if (!existingMsg) {
+            const isCompleted = status === 'completed'
+            const isRejected = status === 'rejected'
+            const title = isCompleted
+              ? `工单 ${workOrderNo} 已完成`
+              : isRejected
+                ? `工单 ${workOrderNo} 已驳回`
+                : `工单 ${workOrderNo} 状态已更新`
+            const content = isCompleted
+              ? `增值服务「${serviceLabel}」已完成处理，实收费用 ¥${Number(data.finalAmount || 0).toFixed(2)}${data.chargeNo ? `（费用单号 ${String(data.chargeNo)}）` : ''}，请前往工单详情核对回传结果与费用明细。`
+              : isRejected
+                ? `增值服务「${serviceLabel}」已被仓库驳回，原因：${String(data.rejectReason || '请查看工单详情')}`
+                : `增值服务「${serviceLabel}」状态已更新为 ${status}。`
+            await prisma.systemMessage.create({
+              data: {
+                id: msgId,
+                customerId: account.id,
+                title,
+                content: content.slice(0, 2000),
+                type: 'system',
+                read: false,
+                createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+              },
+            })
+          }
+        }
+        return replyOk({ ok: true, type, customerCode })
+      }
+
       if (type === 'outbound.fees') {
         const payload = data as unknown as OutboundFeesPayload
         if (!payload.outboundNo) return replyErr(400, '缺少出库单号')

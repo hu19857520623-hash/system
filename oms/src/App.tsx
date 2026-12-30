@@ -6,6 +6,7 @@ import { useRole } from './auth/RoleContext'
 import { DataBootstrap } from './data/DataBootstrap'
 
 const Login = lazy(() => import('./pages/Login'))
+const ImpersonateCallback = lazy(() => import('./pages/ImpersonateCallback'))
 const ChangePassword = lazy(() => import('./pages/ChangePassword'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 const InventoryPage = lazy(() => import('./pages/Inventory'))
@@ -64,6 +65,7 @@ export default function App() {
       <Suspense fallback={<div className="p-6 text-sm text-text-muted">页面加载中…</div>}>
       <Routes>
       <Route path="/login" element={<LoginGate />} />
+      <Route path="/auth/impersonate-callback" element={<ImpersonateCallback />} />
       <Route path="/change-password" element={<ChangePasswordGate />} />
       <Route element={<BusinessGate />}>
         <Route index element={<Dashboard />} />

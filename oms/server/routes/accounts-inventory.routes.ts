@@ -9,7 +9,7 @@ import {
   SYS_ADMIN_PERMISSIONS,
   type AuthenticatedRequest,
 } from '../auth.js'
-import { provisionOmsCustomer, updateOmsCustomer } from '../erpClient.js'
+import { provisionOmsCustomer, updateOmsCustomer, useErpPricingSource } from '../erpClient.js'
 import { assertGlobalSkuAvailable, GlobalSkuConflict } from '../global-sku.util.js'
 import { deleteInventoryProduct, InventoryWriteError } from '../inventory-write.util.js'
 import { isValidPortalLoginPhone, normalizePortalLoginPhone } from '../portal-login.util.js'
@@ -20,6 +20,9 @@ import { parseJson, sendErpError } from './shared.js'
 
 export function registerAccountsInventoryRoutes(app: express.Express, prisma: PrismaClient) {
   app.post('/api/accounts', requireSysAdmin, async (req, res) => {
+    if (useErpPricingSource()) {
+      return res.status(410).json({ error: '客户账户管理已合并至 ERP 客户列表，请前往 ERP 维护' })
+    }
     try {
       const body = req.body as {
         customerCode?: string
@@ -119,6 +122,9 @@ export function registerAccountsInventoryRoutes(app: express.Express, prisma: Pr
   })
 
   app.patch('/api/accounts/:id', requireSysAdmin, async (req, res) => {
+    if (useErpPricingSource()) {
+      return res.status(410).json({ error: '客户账户管理已合并至 ERP 客户列表，请前往 ERP 维护' })
+    }
     try {
       const accountId = String(req.params.id)
       const existing = await prisma.customerAccount.findUnique({ where: { id: accountId } })

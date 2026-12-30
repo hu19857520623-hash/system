@@ -65,19 +65,39 @@ export default function WorkOrders() {
       .catch(() => {})
   }, [effectiveCustomerCode])
 
-  const loadList = useCallback(async (targetPage = page) => {
+  type FilterValues = {
+    workOrderNo: string
+    serviceType: string
+    status: string
+    warehouseCode: string
+    refOrSku: string
+    dateFrom: string
+    dateTo: string
+  }
+
+  const loadList = useCallback(async (targetPage = page, overrides?: Partial<FilterValues>) => {
+    const active: FilterValues = {
+      workOrderNo,
+      serviceType,
+      status,
+      warehouseCode,
+      refOrSku,
+      dateFrom,
+      dateTo,
+      ...overrides,
+    }
     setLoading(true)
     setError('')
     try {
       const res = await listWorkOrders({
         customerCode: effectiveCustomerCode,
-        workOrderNo: workOrderNo.trim() || undefined,
-        serviceType: serviceType || undefined,
-        status: status || undefined,
-        warehouseCode: warehouseCode || undefined,
-        refOrSku: refOrSku.trim() || undefined,
-        dateFrom: dateFrom || undefined,
-        dateTo: dateTo || undefined,
+        workOrderNo: active.workOrderNo.trim() || undefined,
+        serviceType: active.serviceType || undefined,
+        status: active.status || undefined,
+        warehouseCode: active.warehouseCode || undefined,
+        refOrSku: active.refOrSku.trim() || undefined,
+        dateFrom: active.dateFrom || undefined,
+        dateTo: active.dateTo || undefined,
         page: targetPage,
         pageSize,
       })
@@ -100,6 +120,15 @@ export default function WorkOrders() {
   }
 
   const handleReset = () => {
+    const empty: FilterValues = {
+      workOrderNo: '',
+      serviceType: '',
+      status: '',
+      warehouseCode: '',
+      refOrSku: '',
+      dateFrom: '',
+      dateTo: '',
+    }
     setWorkOrderNo('')
     setServiceType('')
     setStatus('')
@@ -108,7 +137,7 @@ export default function WorkOrders() {
     setDateFrom('')
     setDateTo('')
     setPage(1)
-    window.setTimeout(() => void loadList(1), 0)
+    void loadList(1, empty)
   }
 
   const handleCancel = async (row: WorkOrderSummary) => {

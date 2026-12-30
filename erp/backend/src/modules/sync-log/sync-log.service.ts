@@ -27,7 +27,7 @@ function isValidWebhookEnvelope(raw: unknown): raw is OmsWebhookEnvelope {
 
 function outboxReferenceNo(envelope: OmsWebhookEnvelope): string {
   const data = envelope.data || {}
-  const docNo = data.outboundNo || data.inboundNo || data.returnNo || data.orderNo || data.rechargeNo
+  const docNo = data.workOrderNo || data.outboundNo || data.inboundNo || data.returnNo || data.orderNo || data.rechargeNo
   if (typeof docNo === 'string' && docNo.trim()) {
     return `${envelope.type}:${docNo.trim()}`.slice(0, 50)
   }

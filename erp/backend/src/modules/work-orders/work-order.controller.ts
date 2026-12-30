@@ -93,6 +93,22 @@ export class WorkOrderController {
   }
 
   @OmsBridge()
+  @Post('oms/temp-attachments')
+  @UseInterceptors(FileInterceptor('file', MULTER_OPTIONS))
+  omsUploadTempAttachment(
+    @Query('customerCode') customerCode: string | undefined,
+    @Query('scene') scene: string | undefined,
+    @UploadedFile() file?: UploadedFileLike,
+  ) {
+    if (!file) throw new BadRequestException('请选择要上传的文件')
+    return this.service.uploadStagedAttachmentFromOms(
+      customerCode || null,
+      scene || 'customer_attachment',
+      file,
+    )
+  }
+
+  @OmsBridge()
   @Post('oms')
   omsCreate(@Body() dto: CreateOmsWorkOrderDto) {
     return this.service.createFromOms(dto)
@@ -165,8 +181,11 @@ export class WorkOrderController {
 
   @RequireAnyPerm('work_order.view', 'work_order.assign', 'work_order.process')
   @Get('options')
-  erpOptions(@CurrentUser() user: { userId: number; roleCode: string }) {
-    return this.service.erpOptions(user)
+  erpOptions(
+    @CurrentUser() user: { userId: number; roleCode: string },
+    @Query('customerKeyword') customerKeyword?: string,
+  ) {
+    return this.service.erpOptions(user, customerKeyword)
   }
 
   @RequireAnyPerm('work_order.view', 'work_order.assign', 'work_order.process')

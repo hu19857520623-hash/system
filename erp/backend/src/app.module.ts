@@ -41,6 +41,7 @@ import { OperatingLedgerModule } from './modules/operating-ledger/operating-ledg
 import { ManagementLoopModule } from './modules/management-loop/management-loop.module'
 import { AnhengModule } from './modules/anheng/anheng.module'
 import { WorkOrderModule } from './modules/work-orders/work-order.module'
+import { OutboundPricingModule } from './modules/outbound-pricing/outbound-pricing.module'
 import { validateEnvironment } from './config/environment'
 import { FlowDebugModule } from './modules/flow-debug/flow-debug.module'
 
@@ -83,6 +84,7 @@ import { FlowDebugModule } from './modules/flow-debug/flow-debug.module'
     ManagementLoopModule,
     AnhengModule,
     WorkOrderModule,
+    OutboundPricingModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

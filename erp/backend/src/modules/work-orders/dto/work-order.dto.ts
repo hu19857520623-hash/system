@@ -105,7 +105,7 @@ export class WorkOrderEstimateDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
-  @Min(1)
+  @Min(0)
   skuCount?: number
 
   @IsOptional()
@@ -124,7 +124,23 @@ export class CreateOmsWorkOrderItemDto {
   @IsOptional() @IsString() @MaxLength(500) remark?: string
 }
 
+export class StagedWorkOrderAttachmentDto {
+  @IsString()
+  @MaxLength(2000)
+  token: string
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  scene?: string
+}
+
 export class CreateOmsWorkOrderDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  clientRequestId?: string
+
   @IsString()
   customerCode: string
 
@@ -177,6 +193,12 @@ export class CreateOmsWorkOrderDto {
   @IsOptional()
   @IsBoolean()
   hasPendingLabelUpload?: boolean
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => StagedWorkOrderAttachmentDto)
+  stagedAttachments?: StagedWorkOrderAttachmentDto[]
 
   @IsOptional()
   @IsArray()

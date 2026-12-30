@@ -13,6 +13,8 @@ export const OPERATION_MODULE_LABELS: Record<string, string> = {
   capacity: '容量预警',
   work_order: '增值服务工单',
   work_order_fee_template: '工单收费模板',
+  outbound_price_template: '出库价格与地区模板',
+  customer: '客户账户',
 }
 
 export const OPERATION_ACTION_LABELS: Record<string, string> = {
@@ -103,6 +105,13 @@ export const OPERATION_ACTION_LABELS: Record<string, string> = {
   work_order_fee_template_create: '创建工单收费模板',
   work_order_fee_template_update: '编辑工单收费模板',
   work_order_fee_template_status: '切换工单收费模板状态',
+  outbound_price_template_save: '保存出库价格模板',
+  outbound_price_template_delete: '删除出库价格模板',
+  storage_rent_template_save: '保存仓租模板',
+  region_dispatch_rule_save: '保存地区配送规则',
+  region_dispatch_rule_delete: '删除地区配送规则',
+  customer_price_template_bind: '修改客户价格模板绑定',
+  customer_oms_impersonate: '管理员进入 OMS 客户视角',
 }
 
 export function operationModuleLabel(module: string): string {

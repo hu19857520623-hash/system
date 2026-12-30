@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client'
+import { fetchErpOutboundPricingBundle, useErpPricingSource } from './erpClient.js'
 import {
   DEFAULT_PRICE_TEMPLATE,
   DEFAULT_PRICE_TEMPLATES,
@@ -164,14 +165,42 @@ export async function resolveServerOutboundPreDeduct(
   const skus = [...new Set((params.items || []).map(i => String(i.sku || '').trim()).filter(Boolean))]
   if (!skus.length) return null
 
-  const [account, templateRows, ruleRows] = await Promise.all([
-    prisma.customerAccount.findFirst({
-      where: { code: params.customerCode },
-      select: { id: true, priceTemplateId: true, priceTemplateByRegion: true },
-    }),
-    prisma.priceTemplate.findMany(),
-    prisma.regionDispatchRule.findMany(),
-  ])
+  const account = await prisma.customerAccount.findFirst({
+    where: { code: params.customerCode },
+    select: { id: true, priceTemplateId: true, priceTemplateByRegion: true },
+  })
+
+  let templates: PriceTemplate[]
+  let regionRules: RegionDispatchRule[]
+  let priceTemplateByRegion: PriceTemplateByRegion | null
+  let legacyPriceTemplateId: string | null | undefined = account?.priceTemplateId
+
+  if (useErpPricingSource()) {
+    const erpBundle = await fetchErpOutboundPricingBundle(params.customerCode)
+    templates = erpBundle.priceTemplates?.length
+      ? erpBundle.priceTemplates.map(raw => normalizePriceTemplate(raw as Partial<PriceTemplate>))
+      : DEFAULT_PRICE_TEMPLATES
+    regionRules = erpBundle.regionDispatchRules?.length
+      ? normalizeRegionDispatchRules(erpBundle.regionDispatchRules)
+      : DEFAULT_REGION_DISPATCH_RULES
+    priceTemplateByRegion = erpBundle.customerBindings ?? null
+    legacyPriceTemplateId = erpBundle.customerPriceTemplateId ?? account?.priceTemplateId
+  } else {
+    const [templateRows, ruleRows] = await Promise.all([
+      prisma.priceTemplate.findMany(),
+      prisma.regionDispatchRule.findMany(),
+    ])
+    templates = templateRows.length
+      ? templateRows.map(parsePriceTemplateRow)
+      : DEFAULT_PRICE_TEMPLATES
+    regionRules = ruleRows.length
+      ? normalizeRegionDispatchRules(ruleRows)
+      : DEFAULT_REGION_DISPATCH_RULES
+    priceTemplateByRegion = parseJsonSafe<PriceTemplateByRegion | null>(
+      account?.priceTemplateByRegion,
+      null,
+    )
+  }
 
   const dimensionsBySku = new Map<string, SkuDimensions>()
   const omsProducts = await prisma.product.findMany({
@@ -222,18 +251,6 @@ export async function resolveServerOutboundPreDeduct(
     }
   }
 
-  const templates = templateRows.length
-    ? templateRows.map(parsePriceTemplateRow)
-    : DEFAULT_PRICE_TEMPLATES
-  const regionRules = ruleRows.length
-    ? normalizeRegionDispatchRules(ruleRows)
-    : DEFAULT_REGION_DISPATCH_RULES
-
-  const priceTemplateByRegion = parseJsonSafe<PriceTemplateByRegion | null>(
-    account?.priceTemplateByRegion,
-    null,
-  )
-
   return computeAuthoritativeOutboundPreDeduct({
     items: params.items,
     shippingMethod: params.shippingMethod,
@@ -242,7 +259,7 @@ export async function resolveServerOutboundPreDeduct(
     templates,
     regionRules,
     priceTemplateByRegion,
-    legacyPriceTemplateId: account?.priceTemplateId,
+    legacyPriceTemplateId,
     dimensionsBySku,
   })
 }

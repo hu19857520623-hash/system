@@ -9,7 +9,10 @@ import {
   fetchErpBillingSnapshot,
   fetchErpCatalog,
   fetchErpCustomerByCode,
+  fetchErpOutboundPricingBundle,
   getErpApiBase,
+  useErpPricingSource,
+  type ErpOutboundPricingBundleResponse,
 } from '../erpClient.js'
 import { inboundSavedVersion } from '../inbound-save.util.js'
 import { filterBootstrapReads } from '../read-access.util.js'
@@ -126,14 +129,46 @@ export function registerBootstrapRoutes(app: express.Express, prisma: PrismaClie
       ? catalogBootstrapProducts(products, (await fetchErpCatalog()).items, requiredCatalogSkus)
       : products
 
+    let erpPricingBundle: ErpOutboundPricingBundleResponse | null = null
+    if (useErpPricingSource()) {
+      try {
+        erpPricingBundle = await fetchErpOutboundPricingBundle(scope?.customerCode)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        console.warn(`[bootstrap] ERP 出库价格/地区模板拉取失败（${msg}），暂以本地缓存兜底`)
+      }
+    }
+
+    const resolvedPriceTemplates = erpPricingBundle?.priceTemplates?.length
+      ? erpPricingBundle.priceTemplates
+      : priceTemplates.map(pt => ({
+          ...pt,
+          regionCode: pt.regionCode ?? 'jhb',
+          handling: parseJson(pt.handling, {}),
+          shippingByRegion: parseJson(pt.shippingByRegion, {}),
+          pickupByRegion: parseJson(pt.pickupByRegion, {}),
+        }))
+    const resolvedStorageTemplate = erpPricingBundle?.storageTemplate ?? storageTemplates[0] ?? null
+    const resolvedRegionRules = erpPricingBundle?.regionDispatchRules?.length
+      ? erpPricingBundle.regionDispatchRules
+      : regionRules
+
     return {
-      accounts: customers.map(c => ({
-        ...c,
-        permissions: parseJson<string[]>(c.permissions, []),
-        priceTemplateByRegion: c.priceTemplateByRegion
+      accounts: customers.map(c => {
+        const erpBindings =
+          (scope && c.code === scope.customerCode ? erpPricingBundle?.customerBindings : undefined)
+          ?? erpPricingBundle?.customerBindingsByCode?.[c.code]
+        const fallbackBindings = c.priceTemplateByRegion
           ? parseJson<Record<string, string | null>>(c.priceTemplateByRegion, {})
-          : undefined,
-      })),
+          : undefined
+        const mergedBindings = erpBindings ?? fallbackBindings
+        return {
+          ...c,
+          permissions: parseJson<string[]>(c.permissions, []),
+          priceTemplateId: erpBindings ? (erpBindings.jhb ?? c.priceTemplateId) : c.priceTemplateId,
+          priceTemplateByRegion: mergedBindings,
+        }
+      }),
       billing: billing
         ? {
             creditBalance: billing.creditBalance,
@@ -197,24 +232,10 @@ export function registerBootstrapRoutes(app: express.Express, prisma: PrismaClie
       systemMessages,
       announcements,
       feeTemplates: {
-        priceTemplates: priceTemplates.map(pt => ({
-          ...pt,
-          regionCode: pt.regionCode ?? 'jhb',
-          handling: parseJson(pt.handling, {}),
-          shippingByRegion: parseJson(pt.shippingByRegion, {}),
-          pickupByRegion: parseJson(pt.pickupByRegion, {}),
-        })),
-        priceTemplate: priceTemplates[0]
-          ? {
-              ...priceTemplates[0],
-              regionCode: priceTemplates[0].regionCode ?? 'jhb',
-              handling: parseJson(priceTemplates[0].handling, {}),
-              shippingByRegion: parseJson(priceTemplates[0].shippingByRegion, {}),
-              pickupByRegion: parseJson(priceTemplates[0].pickupByRegion, {}),
-            }
-          : null,
-        storageTemplate: storageTemplates[0] ?? null,
-        regionDispatchRules: regionRules,
+        priceTemplates: resolvedPriceTemplates,
+        priceTemplate: resolvedPriceTemplates[0] ?? null,
+        storageTemplate: resolvedStorageTemplate,
+        regionDispatchRules: resolvedRegionRules,
       },
       paymentMethods,
       purchases: await readCatalogPurchaseHistory(prisma, purchases, customers),

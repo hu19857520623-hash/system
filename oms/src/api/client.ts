@@ -18,6 +18,7 @@ export type SessionUser = {
   name: string
   type: import('../auth/permissions').CustomerAccountType | null
   warehouse: string
+  impersonatedBy?: string | null
 }
 
 export type AuthSession = {
@@ -136,6 +137,7 @@ export function normalizeSessionUser(value: unknown): SessionUser {
     name: optionalString(raw.name) || username,
     type,
     warehouse: optionalString(raw.warehouse),
+    impersonatedBy: optionalString(raw.impersonatedBy) || null,
   }
 }
 

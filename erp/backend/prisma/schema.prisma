@@ -1634,6 +1634,7 @@ model VasFeeTemplateItem {
 model VasWorkOrder {
   id                       BigInt                   @id @default(autoincrement())
   workOrderNo              String                   @unique(map: "uk_vas_wo_no") @map("work_order_no") @db.VarChar(30)
+  clientRequestId          String?                  @map("client_request_id") @db.VarChar(80)
   customerId               BigInt                   @map("customer_id")
   omsCustomerCode          String                   @map("oms_customer_code") @db.VarChar(30)
   warehouseCode            String                   @map("warehouse_code") @db.VarChar(30)
@@ -1674,6 +1675,7 @@ model VasWorkOrder {
   fees                     VasWorkOrderFee[]
   logs                     VasWorkOrderLog[]
 
+  @@unique([customerId, clientRequestId], map: "uk_vas_wo_customer_client_req")
   @@index([customerId, createdAt], map: "idx_vas_wo_customer_time")
   @@index([omsCustomerCode, createdAt], map: "idx_vas_wo_oms_code_time")
   @@index([warehouseCode, status, createdAt], map: "idx_vas_wo_wh_status")
@@ -1767,4 +1769,73 @@ model VasWorkOrderLog {
   @@index([workOrderId, createdAt], map: "idx_vas_wo_log_wo_time")
   @@index([workOrderNo], map: "idx_vas_wo_log_no")
   @@map("vas_work_order_log")
+}
+
+// ───────────── 出库价格模板 / 仓租模板 / 地区配送规则（OMS 迁移至 ERP 权威表） ─────────────
+
+model ErpOutboundPriceTemplate {
+  id               String   @id @db.VarChar(50)
+  name             String   @db.VarChar(200)
+  regionCode       String   @default("jhb") @map("region_code") @db.VarChar(50)
+  warehouseId      String   @default("jhb") @map("warehouse_id") @db.VarChar(50)
+  status           String   @default("active") @db.VarChar(30)
+  handling         Json
+  shippingByRegion Json     @map("shipping_by_region")
+  pickupByRegion   Json     @map("pickup_by_region")
+  updatedDate      String   @default("") @map("updated_date") @db.VarChar(40)
+  createdBy        BigInt?  @map("created_by")
+  updatedBy        BigInt?  @map("updated_by")
+  createdAt        DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@index([regionCode, status], map: "idx_erp_opt_region_status")
+  @@map("erp_outbound_price_template")
+}
+
+model ErpStorageRentTemplate {
+  id                  String   @id @db.VarChar(50)
+  name                String   @db.VarChar(200)
+  warehouseId         String   @default("jhb") @map("warehouse_id") @db.VarChar(50)
+  status              String   @default("active") @db.VarChar(30)
+  billingUnit         String   @default("volume") @map("billing_unit") @db.VarChar(30)
+  pricePerCbmPerDay   Float    @default(0) @map("price_per_cbm_per_day")
+  pricePerPiecePerDay Float    @default(0) @map("price_per_piece_per_day")
+  minChargePerDay     Float    @default(0) @map("min_charge_per_day")
+  freeStorageDays     Int      @default(30) @map("free_storage_days")
+  updatedDate         String   @default("") @map("updated_date") @db.VarChar(40)
+  updatedBy           BigInt?  @map("updated_by")
+  createdAt           DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt           DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@map("erp_storage_rent_template")
+}
+
+model ErpRegionDispatchRule {
+  id             String   @id @db.VarChar(50)
+  code           String   @db.VarChar(50)
+  label          String   @db.VarChar(100)
+  shippingMethod String   @default("卡派") @map("shipping_method") @db.VarChar(50)
+  enabled        Boolean  @default(true)
+  remark         String?  @db.Text
+  sortOrder      Int      @default(0) @map("sort_order")
+  updatedBy      BigInt?  @map("updated_by")
+  createdAt      DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@index([code, enabled], map: "idx_erp_rdr_code_enabled")
+  @@map("erp_region_dispatch_rule")
+}
+
+model ErpCustomerPriceTemplateBinding {
+  id         BigInt   @id @default(autoincrement())
+  customerId BigInt   @map("customer_id")
+  regionCode String   @map("region_code") @db.VarChar(50)
+  templateId String   @map("template_id") @db.VarChar(50)
+  updatedBy  BigInt?  @map("updated_by")
+  createdAt  DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@unique([customerId, regionCode], map: "uk_erp_cust_price_tpl")
+  @@index([templateId], map: "idx_erp_cust_price_tpl_id")
+  @@map("erp_customer_price_template_binding")
 }
