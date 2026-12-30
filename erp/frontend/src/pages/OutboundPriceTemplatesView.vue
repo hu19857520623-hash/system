@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { erpConfirm } from '@/utils/messageBox'
+import { clonePlain } from '@/utils/clonePlain'
 import { outboundPricingApi } from '@/api/client.js'
 import { useAppStore } from '@/stores/app'
 import { userFacingError } from '@erp/shared/user-facing-error'
@@ -34,7 +35,7 @@ const storageDraft = ref<StorageRentTemplate>({ ...DEFAULT_STORAGE_TEMPLATE })
 
 const activeRegion = ref('jhb')
 const selectedId = ref('')
-const priceDraft = ref<PriceTemplate>(structuredClone(DEFAULT_PRICE_TEMPLATE))
+const priceDraft = ref<PriceTemplate>(clonePlain(DEFAULT_PRICE_TEMPLATE))
 
 const dispatchRules = computed(() => {
   const enabled = enabledDispatchRules(regionDispatchRules.value)
@@ -126,7 +127,7 @@ function syncDraftSelection(preferredRegion?: string, preferredId?: string) {
   const picked = list.find((t) => t.id === (preferredId || selectedId.value)) ?? list[0]
   if (picked) {
     selectedId.value = picked.id
-    priceDraft.value = structuredClone(picked)
+    priceDraft.value = clonePlain(picked)
   } else {
     const fallback = syncPriceTemplateRegions(
       {
@@ -153,7 +154,7 @@ async function load(preferredRegion?: string, preferredId?: string) {
       ? data.regionDispatchRules
       : [...DEFAULT_REGION_DISPATCH_RULES]
     storageDraft.value = data?.storageTemplate
-      ? structuredClone(data.storageTemplate)
+      ? clonePlain(data.storageTemplate)
       : { ...DEFAULT_STORAGE_TEMPLATE }
     syncDraftSelection(preferredRegion, preferredId)
   } catch (e: any) {
@@ -168,7 +169,7 @@ function selectRegion(code: string) {
   const list = templatesForRegion(code)
   if (list[0]) {
     selectedId.value = list[0].id
-    priceDraft.value = structuredClone(list[0])
+    priceDraft.value = clonePlain(list[0])
   } else {
     syncDraftSelection(code)
   }
@@ -178,7 +179,7 @@ function selectTemplate(id: string) {
   const found = regionTemplates.value.find((t) => t.id === id)
   if (found) {
     selectedId.value = found.id
-    priceDraft.value = structuredClone(found)
+    priceDraft.value = clonePlain(found)
   }
 }
 
@@ -216,7 +217,7 @@ async function duplicateTemplate() {
   if (!canManage.value) return
   const code = activeRegion.value
   const clone: PriceTemplate = {
-    ...structuredClone(priceDraft.value),
+    ...clonePlain(priceDraft.value),
     id: `pt-${code}-${Date.now()}`,
     name: `${priceDraft.value.name} (副本)`,
     status: 'draft',
