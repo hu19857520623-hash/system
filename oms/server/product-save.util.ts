@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { createHash } from 'node:crypto'
 import { comparableProductMetadata } from '../src/data/productSaveContract.js'
-import { validateImportedProduct } from '../src/data/productImportContract.js'
+import { validateImportedProduct, validateProductVolume } from '../src/data/productImportContract.js'
 import { validateCustomerSku } from '../src/data/skuCode.js'
 import { InventoryWriteError, inventoryProductsInput, saveInventoryProductsInTransaction } from './inventory-write.util.js'
 import { isCatalogPoolScope } from './customer-scope.util.js'
@@ -52,6 +52,14 @@ export async function saveProductWithReceipt(db: { $transaction: any }, id: unkn
     if (row.productStatus === 'available') {
       const invalid = validateImportedProduct(row)
       if (invalid) throw new InventoryWriteError(invalid)
+    } else if (
+      row.productStatus === 'draft'
+      && Number(row.lengthCm) > 0
+      && Number(row.widthCm) > 0
+      && Number(row.heightCm) > 0
+    ) {
+      const volumeError = validateProductVolume(row.lengthCm, row.widthCm, row.heightCm)
+      if (volumeError) throw new InventoryWriteError(volumeError)
     }
     const part = String(row.customerSku).trim().replace(/\s+/g, '-').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)
     const prefix = `${accounts[0].code.trim().toUpperCase()}-${part}`

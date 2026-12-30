@@ -3,11 +3,17 @@ import { userFacingError } from '../../utils/userFacingError'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Button } from '../ui'
+import ProductImage from '../ui/ProductImage'
 import { FormSection, FormGrid, FormField, formInput, formSelect } from '../ui/form'
 import { Product } from '../../data/mockData'
 import { prepareNewProductSkus, useProducts, getProductsSnapshot } from '../../data/inventoryStore'
 import { comparableProductMetadata, type ProductSaveReceipt } from '../../data/productSaveContract'
-import { validateImportedProduct } from '../../data/productImportContract'
+import {
+  MIN_PRODUCT_VOLUME_M3,
+  calcProductVolumeM3,
+  validateImportedProduct,
+  validateProductVolume,
+} from '../../data/productImportContract'
 import { readProductSaveAttempt, storeProductSaveAttempt, requestProductSave, runProductSaveAttempt, type ProductSaveAttempt } from '../../data/productSaveWorkflow'
 import ProductSaveRecovery, { finishProductSave } from './ProductSaveRecovery'
 import { uploadErpProductDraftImage } from '../../api/erp'
@@ -131,9 +137,18 @@ function ProductEditorForm({ product, mode = 'create' }: ProductFormProps) {
       setError(skuError)
       return
     }
-    if (action !== 'draft' && (!lengthCm || !widthCm || !heightCm || lengthCm <= 0 || widthCm <= 0 || heightCm <= 0)) {
-      setError('请填写有效的长宽高（cm），客户上传产品时必须申报尺寸')
-      return
+    if (action !== 'draft') {
+      const volumeError = validateProductVolume(lengthCm, widthCm, heightCm)
+      if (volumeError) {
+        setError(volumeError)
+        return
+      }
+    } else if (lengthCm > 0 && widthCm > 0 && heightCm > 0) {
+      const volumeError = validateProductVolume(lengthCm, widthCm, heightCm)
+      if (volumeError) {
+        setError(volumeError)
+        return
+      }
     }
 
     const customerId = getCustomerIdForRole(role) || product?.customerId
@@ -277,22 +292,34 @@ function ProductEditorForm({ product, mode = 'create' }: ProductFormProps) {
           <FormField label="宽 (CM)" required hint="0.01–9999.99，保留 2 位小数">
             <input type="number" step="0.01" value={widthCm} onChange={e => setWidthCm(Number(e.target.value))} className={formInput()} />
           </FormField>
-          <FormField label="高 (CM)" required hint="0.01–9999.99，保留 2 位小数">
+          <FormField label="高 (CM)" required hint="0.01–9999.99，保留 2 位小数；长×宽×高体积最少 0.0001 m³">
             <input type="number" step="0.01" value={heightCm} onChange={e => setHeightCm(Number(e.target.value))} className={formInput()} />
+          </FormField>
+          <FormField label="计算体积 (m³)" hint="用于仓储费计算，最少 0.0001 m³（≥ 100 cm³）">
+            {(() => {
+              const vol = calcProductVolumeM3(lengthCm, widthCm, heightCm)
+              const hasDims = lengthCm > 0 && widthCm > 0 && heightCm > 0
+              const tooSmall = hasDims && vol + 1e-12 < MIN_PRODUCT_VOLUME_M3
+              return (
+                <div className={`flex h-9 items-center rounded-lg border px-3 text-sm font-mono ${tooSmall ? 'border-red-300 bg-red-50 text-red-700' : 'border-border-light bg-surface-muted/40 text-text-primary'}`}>
+                  {hasDims ? `${vol.toFixed(4)} m³` : '—'}
+                  {tooSmall && <span className="ml-2 font-sans text-[11px] font-medium">低于 0.0001 m³</span>}
+                </div>
+              )
+            })()}
           </FormField>
         </FormGrid>
       </FormSection>
 
       <FormSection num={3} title="商品图片">
         <div className="flex items-center gap-4">
-          {image ? <img src={image} alt={name || '商品图片'} className="h-24 w-24 rounded-lg object-cover ring-1 ring-border-light" />
-            : <div className="flex h-24 w-24 items-center justify-center rounded-lg bg-surface-muted text-xs text-text-muted">无图片</div>}
+          <ProductImage src={image} alt={name || '商品图片'} className="h-24 w-24 shrink-0 rounded-lg" />
           {!submittedProduct && <label className="cursor-pointer text-sm text-primary-600">
             {imageUploading ? '上传中…' : image ? '更换图片' : '上传图片'}
             <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" className="hidden" disabled={imageUploading || saving} onChange={event => void handleImageUpload(event.target.files?.[0])} />
           </label>}
         </div>
-        <p className="mt-2 text-xs text-text-muted">图片上传后会随 OMS 商品保存；支持 JPG、PNG、GIF、WebP，最大 5MB。</p>
+        <p className="mt-2 text-xs text-text-muted">未上传图片时默认留白；支持 JPG、PNG、GIF、WebP，最大 5MB。</p>
       </FormSection>
 
       {error && (

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { userFacingError } from '../utils/userFacingError'
 import { ClipboardList, ImageOff, RefreshCw, ShoppingCart, Trash2 } from 'lucide-react'
 import { Badge, Button, Card, Drawer, MonoCode, PageHeader, SearchInput, Table, Tabs } from '../components/ui'
+import ProductImage from '../components/ui/ProductImage'
 import { formatCurrency } from '../data/mockData'
 import {
   useProducts,
@@ -597,7 +598,7 @@ export default function Catalog() {
             <ul className="space-y-3">
               {Object.values(cart).map(item => (
                 <li key={item.internalSku} className="flex gap-3 rounded-xl border border-border-light p-3">
-                  <img src={item.image} alt="" className="h-16 w-16 shrink-0 rounded-lg object-cover" />
+                  <ProductImage src={item.image} className="h-16 w-16 shrink-0 rounded-lg" />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium text-text-primary">{item.name}</p>
                     <p className="mt-0.5 text-xs text-text-muted">{item.spec || '—'}</p>

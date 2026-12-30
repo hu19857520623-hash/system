@@ -6,6 +6,7 @@ import { Plus, Printer, Copy, Pencil, Ban, RotateCcw, Trash2, CheckCircle } from
 import {
   Badge, Button, Card, PageHeader, MonoCode, Table, TableFooter,
 } from '../components/ui'
+import ProductImage from '../components/ui/ProductImage'
 import {
   TriToggle, SearchField, RangeField, FilterActions, DropdownBtn,
   inputCls, matchTriState, matchText, type TriState, type SearchMode,
@@ -370,11 +371,7 @@ export default function Products() {
                 <AdminCustomerCell customerId={p.customerId} scope={dataScope} />
                 <td className="table-cell">
                   <div className="flex gap-3">
-                    {p.image ? (
-                      <img src={p.image} alt="" className="h-16 w-16 shrink-0 rounded-lg object-cover ring-1 ring-border-light" />
-                    ) : (
-                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-[10px] text-text-muted ring-1 ring-border-light">无图片</div>
-                    )}
+                    <ProductImage src={p.image} className="h-16 w-16 shrink-0 rounded-lg" />
                     <div className="min-w-0 space-y-0.5 text-[11px] leading-relaxed">
                       <p className="text-sm font-medium text-text-primary">{p.name}</p>
                       <p><span className="text-text-muted">自定义编号：</span>{p.customCode ? <MonoCode>{p.customCode}</MonoCode> : '—'}</p>

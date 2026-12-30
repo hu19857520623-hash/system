@@ -239,6 +239,7 @@ test('inventory-only page keeps stock but does not offer unavailable outbound hi
     warehouse:'jhb1',price:1,spec:'',stockSource:'owned'}]})
   const html=render(<InventoryPage />,'/inventory')
   assert.ok(html.includes('仅库存查看'));assert.ok(!html.includes('前往出库记录'));assert.ok(!html.includes('>出库记录<'))
+  assert.ok(!html.includes('<img'), '未上传图片时库存页应默认留白，不渲染裂图 <img>')
 })
 test('dashboard permission alone does not display unavailable balances or order counts',t=>{
   environment(t,['dashboard:read']);hydrateBilling({creditBalance:9876,feeRecords:[]})

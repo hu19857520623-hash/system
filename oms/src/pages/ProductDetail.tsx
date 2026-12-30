@@ -3,6 +3,7 @@ import { ChevronLeft } from 'lucide-react'
 import {
   Badge, Card, MonoCode,
 } from '../components/ui'
+import ProductImage from '../components/ui/ProductImage'
 import { statusLabels, formatCurrency } from '../data/mockData'
 import { getCustomerSkuDisplay } from '../data/skuCode'
 import { useProducts } from '../data/inventoryStore'
@@ -93,7 +94,7 @@ export default function ProductDetail() {
             <h2 className="text-sm font-semibold text-text-primary">商品主图</h2>
           </div>
           <div className="p-6">
-            <img src={product.image} alt={product.name} className="h-32 w-32 rounded-lg object-cover ring-1 ring-border-light" />
+            <ProductImage src={product.image} alt={product.name} className="h-32 w-32 rounded-lg" />
           </div>
         </Card>
       ) : null}

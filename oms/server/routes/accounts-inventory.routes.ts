@@ -248,7 +248,7 @@ export function registerAccountsInventoryRoutes(app: express.Express, prisma: Pr
       customerSku: String(product.customerSku || '').trim(),
       name: String(product.name),
       spec: String(product.spec),
-      image: String(product.image),
+      image: String(product.image ?? '').trim(),
       price: Number(product.price),
       cost: Number(product.cost),
       availableQty: Number(product.availableQty),

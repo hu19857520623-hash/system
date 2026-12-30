@@ -7,6 +7,7 @@ import { Download, RefreshCw, ListOrdered } from 'lucide-react'
 import {
   Button, PageHeader, Select, Badge, MonoCode, Card, StatCard, Table, TableFooter, FilterChip, Drawer,
 } from '../components/ui'
+import ProductImage from '../components/ui/ProductImage'
 import {
   SearchField, FilterActions, inputCls, matchText, type SearchMode,
 } from '../components/ui/filters'
@@ -390,7 +391,7 @@ export default function InventoryPage() {
                 <tr key={item.id} className="table-row">
                   <td className="table-cell">
                     <div className="flex items-center gap-2.5">
-                      <img src={item.image} alt="" className="h-10 w-10 rounded-lg object-cover ring-1 ring-border-light" />
+                      <ProductImage src={item.image} className="h-10 w-10 shrink-0 rounded-lg" />
                       <div>
                         <p className="text-xs font-medium text-text-primary">{item.name}</p>
                         <p className="text-[10px] text-text-muted">{item.spec}</p>

@@ -7,6 +7,16 @@ const product = { id: 'p1', customerId: 'c1', customerSku: 'A', internalSku: 'TK
   productStatus: 'draft', inCatalog: false, lengthCm: 10, widthCm: 20, heightCm: 30,
   weightKg: 1, declaredValue: 20, declaredNameEn: 'Fixture', declaredNameCn: '产品 A', unit: 'PCS', image: '', hasBattery: false } as Product
 
+test('drafts with volume below 0.0001 m³ (e.g. 1×1×1 cm) are blocked from approval', () => {
+  const r = validateProductDrafts(
+    [{ ...product, id: 'tiny', lengthCm: 1, widthCm: 1, heightCm: 1 }],
+    { customerCodeFor: () => 'TKL005' },
+  )
+  assert.deepEqual(r.approvedIds, [])
+  assert.equal(r.failures.length, 1)
+  assert.match(r.failures[0].error, /0\.0001/)
+})
+
 test('historical reviewing products have the same continuation and validation as drafts',()=>{
  const r=validateProductDrafts([{...product,productStatus:'reviewing'},{...product,id:'missing',declaredNameEn:''}],{customerCodeFor:()=> 'TKL005'})
  assert.deepEqual(r.approvedIds,['p1']);assert.equal(r.failures[0].sku,'A');assert.match(r.failures[0].error,/英文申报品名/)

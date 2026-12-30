@@ -19,6 +19,7 @@ import { columnHeader, downloadCsv, downloadTemplate, sourceLineNoFromRecord } f
 import type { ImportRowFailure } from '../utils/importFailureDetail'
 import { failuresFromLegacyErrors, formatImportFailureLine } from '../utils/importFailureDetail'
 import { sortInboundBoxLines, validateInboundBoxSequence } from './inboundBoxLines'
+import { validateProductVolume } from './productImportContract'
 
 export type ParseResult<T> = { data: T[]; errors: string[]; failures: ImportRowFailure[] }
 
@@ -413,9 +414,9 @@ export const PRODUCT_COLUMNS: CsvColumn[] = [
   { key: 'declaredNameEnDecl', header: '英文申报品名', required: false, hint: '留空使用产品名称EN' },
   { key: 'unit', header: '产品单位', required: false, hint: '留空默认为个（PCS），也可填 SET / BOX' },
   { key: 'weightKg', header: '产品重量KG', required: true, hint: '0.001-9999.999' },
-  { key: 'lengthCm', header: '长CM', required: true, hint: '外包装长度' },
-  { key: 'widthCm', header: '宽CM', required: true, hint: '外包装宽度' },
-  { key: 'heightCm', header: '高CM', required: true, hint: '外包装高度' },
+  { key: 'lengthCm', header: '长CM', required: true, hint: '外包装长度，长×宽×高体积最少 0.0001 m³（≥ 100 cm³）' },
+  { key: 'widthCm', header: '宽CM', required: true, hint: '外包装宽度，长×宽×高体积最少 0.0001 m³（≥ 100 cm³）' },
+  { key: 'heightCm', header: '高CM', required: true, hint: '外包装高度，长×宽×高体积最少 0.0001 m³（≥ 100 cm³）' },
   { key: 'hasBattery', header: '含电池', required: false, hint: '是 / 否' },
 ]
 
@@ -451,6 +452,11 @@ export function parseProducts(records: Record<string, string>[], customerId?: st
     const declaredValue = Number(row.declaredValue)
     if ([weightKg, lengthCm, widthCm, heightCm, declaredValue].some(v => !Number.isFinite(v) || v <= 0)) {
       pushParseFailure(failures, errors, lineNo, '申报价值与重量/尺寸须为大于 0 的数字', customerSku)
+      return
+    }
+    const volumeError = validateProductVolume(lengthCm, widthCm, heightCm)
+    if (volumeError) {
+      pushParseFailure(failures, errors, lineNo, volumeError, customerSku)
       return
     }
 

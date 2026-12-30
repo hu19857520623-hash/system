@@ -4,10 +4,21 @@ import { parseProducts, PRODUCT_COLUMNS } from './importTemplates'
 import { mapCsvRows } from './csvImportExport'
 import { clearProductImportAttempt, prepareProductImport, readProductImportAttempt, runProductImportAttempt, saveProductImportAttempt, type ProductImportAttempt } from './productImportWorkflow'
 
-const record = (sku: string, lineNo = 2) => ({ internalSku: sku, name: '隔离导入商品', declaredNameEn: 'Fixture', declaredNameEnDecl: 'Fixture', declaredNameCn: '隔离导入商品', unit: 'PCS', weightKg: '1', lengthCm: '2', widthCm: '3', heightCm: '4', declaredValue: '5', _sourceLineNo: String(lineNo) })
+const record = (sku: string, lineNo = 2) => ({ internalSku: sku, name: '隔离导入商品', declaredNameEn: 'Fixture', declaredNameEnDecl: 'Fixture', declaredNameCn: '隔离导入商品', unit: 'PCS', weightKg: '1', lengthCm: '10', widthCm: '5', heightCm: '2', declaredValue: '5', _sourceLineNo: String(lineNo) })
 const prepare = (rows = [record('IM43A')]) => prepareProductImport(parseProducts(rows, 'c1'), [], 'c1', 'TKL9001')
 function attempt(): ProductImportAttempt { return JSON.parse(JSON.stringify({ requestId: crypto.randomUUID(), userId: 'u1', customerId: 'c1', ...prepare() })) }
 function storage() { const rows = new Map<string,string>(); return { rows, getItem: (key: string) => rows.get(key) ?? null, setItem: (key: string, value: string) => { rows.set(key, value) }, removeItem: (key: string) => { rows.delete(key) } } }
+
+test('products with volume smaller than 0.0001 m³ (< 100 cm³) are rejected on import', () => {
+  const tiny = { ...record('TINY01', 2), lengthCm: '1', widthCm: '1', heightCm: '1' }
+  const boundary = { ...record('EXACT01', 3), lengthCm: '10', widthCm: '10', heightCm: '1' }
+  const parsed = parseProducts([tiny, boundary], 'c1')
+  assert.equal(parsed.data.length, 1)
+  assert.equal(parsed.data[0].customerSku, 'EXACT01')
+  assert.equal(parsed.failures.length, 1)
+  assert.equal(parsed.failures[0].lineNo, 2)
+  assert.match(parsed.failures[0].reason, /0\.0001/)
+})
 
 test('501 source rows are rejected before creating a batch; exactly 500 retain distinct bounded IDs', () => {
   assert.throws(() => prepare(Array.from({ length: 501 }, (_, i) => record(`A${i}`, i + 2))), /501.*最多导入500.*尚未提交/)
