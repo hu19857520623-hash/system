@@ -1,12 +1,12 @@
 import type { InboundOrder } from './mockData'
 import {
   buildBarcodeLabelsHtml,
-  downloadBarcodeLabelHtml as downloadBarcodeHtml,
   printBarcodeLabels,
   resolveBarcodeLabelCode,
   type BarcodeLabelInput,
   type LabelCodeType,
 } from './barcodeLabelTemplate'
+import { downloadBarcodeLabelsPdf } from './barcodeLabelPdf'
 import {
   buildBoxLabelsHtml,
   type BoxLabelData,
@@ -117,7 +117,7 @@ export async function downloadInboundLabelHtml(order: InboundOrder, kind: Inboun
     return
   }
   const inputs = buildInboundLabelInputs(order, kind, customerCode)
-  downloadBarcodeHtml(inputs, `${order.inboundNo}-${kind}`)
+  await downloadBarcodeLabelsPdf(inputs, `${order.inboundNo}-${kind}`)
 }
 
 export async function buildInboundLabelHtml(order: InboundOrder, kind: InboundLabelKind, customerCode?: string) {

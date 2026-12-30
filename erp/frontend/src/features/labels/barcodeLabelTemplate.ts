@@ -1,4 +1,4 @@
-/** 50×50mm SKU 标签：二维码 + 编码文本 */
+/** 50×30mm SKU 标签：二维码 + 编码文本 */
 import { create as createQr } from 'qrcode'
 import {
   buildBarcodeLabelArticle,

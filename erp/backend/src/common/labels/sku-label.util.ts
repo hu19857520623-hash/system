@@ -32,7 +32,7 @@ export function buildSkuLabelInputs(
   return inputs
 }
 
-/** 与商品主数据「打印 SKU 标签」同一模板：50×50mm 二维码 + 编码文本 */
+/** 与商品主数据「打印 SKU 标签」同一模板：50×30mm 二维码 + 编码文本 */
 export function buildSkuLabelsHtml(
   lines: SkuLabelLine[],
   options: { customerCode?: string | null; title?: string } = {},
@@ -48,7 +48,7 @@ export function buildSkuLabelsHtml(
 
 const PT_PER_MM = 72 / 25.4
 const PAGE_W = 50 * PT_PER_MM
-const PAGE_H = 50 * PT_PER_MM
+const PAGE_H = 30 * PT_PER_MM
 
 function mm(value: number) {
   return value * PT_PER_MM
@@ -85,10 +85,10 @@ function drawQr(page: PDFPage, text: string, x: number, y: number, size: number)
 
 function drawSkuLabelPage(page: PDFPage, code: string, fontBold: PDFFont) {
   const padX = mm(2)
-  const padBottom = mm(1.5)
+  const padBottom = mm(1)
   const textSize = 7
-  const textReserve = mm(6)
-  const qrSize = Math.min(mm(38), PAGE_W - padX * 2, PAGE_H - mm(2) - padBottom - textReserve)
+  const textReserve = mm(5)
+  const qrSize = Math.min(mm(22), PAGE_W - padX * 2, PAGE_H - mm(1.5) - padBottom - textReserve)
   const qrX = (PAGE_W - qrSize) / 2
   const qrY = padBottom + textReserve
   drawQr(page, code, qrX, qrY, qrSize)

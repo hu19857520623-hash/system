@@ -91,7 +91,7 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
     const currentView = captureView()
     await downloadInboundLabelHtml(kind === 'SKU 标签' ? skuLabelOrder : order, kind)
     if (!currentView()) return
-    showFeedback('ok', kind === '箱唛' ? '已下载 100×100mm 箱唛 PDF' : `已下载${kind} HTML 文件`)
+    showFeedback('ok', kind === '箱唛' ? '已下载 100×100mm 箱唛 PDF' : '已下载 50×30mm SKU 标签 PDF')
   }
 
   const handleCancel = async () => {

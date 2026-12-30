@@ -242,7 +242,7 @@ export default function InboundRecords() {
         : order
       await downloadInboundLabelHtml(targetOrder, kind)
       if (!currentView()) return
-      notifySuccess(kind === '箱唛' ? '已下载 100×100mm 箱唛 PDF' : `已下载${kind} HTML 文件`)
+      notifySuccess(kind === '箱唛' ? '已下载 100×100mm 箱唛 PDF' : '已下载 50×30mm SKU 标签 PDF')
     } catch (error) {
       if (currentView()) notifyIfUserError(error, `下载${kind}失败`)
     }
