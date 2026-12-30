@@ -2032,7 +2032,7 @@ async function markPoUnpaid(po?: { id: number }) {
         <el-button v-if="canReopenAudit(selectedPo)" type="warning" plain :disabled="!canOperatePo" @click="reopenPoAudit()">撤回到待审核</el-button>
         <el-button v-if="canCreate && canReviseRejected(selectedPo)" type="primary" :disabled="!canOperatePo" @click="reviseRejectedPo()">修改并重新提交</el-button>
         <el-button v-if="canCreate && canVoidPo(selectedPo)" type="danger" plain :disabled="!canOperatePo || voidingPoId === selectedPo?.id" @click="voidPurchaseOrder(selectedPo)">标为废订单</el-button>
-        <el-button v-if="selectedPo?.statusKey === 'finance_approved' && app.hasPerm('logistics_wh.view')" type="primary" :disabled="!canOperatePo" @click="router.push({ path: '/logistics-wh', query: { tab: 'pending', fromPo: selectedPo.poNo } })">前往中转仓收货</el-button>
+        <el-button v-if="selectedPo?.statusKey === 'finance_approved' && app.hasPerm('logistics_wh.receive')" type="primary" :disabled="!canOperatePo" @click="router.push({ path: '/logistics-wh/pending', query: { fromPo: selectedPo.poNo } })">前往中转仓收货</el-button>
         <template v-if="canMarkPaid && canShowPayment(selectedPo?.statusKey)">
           <el-button v-if="selectedPo.paymentStatus !== 'paid'" type="success" :disabled="!canOperatePo" @click="markPoPaid()">标记付款</el-button>
           <el-button v-if="selectedPo.paymentStatus !== 'unpaid'" type="warning" plain :disabled="!canOperatePo" @click="markPoUnpaid()">清除打款</el-button>

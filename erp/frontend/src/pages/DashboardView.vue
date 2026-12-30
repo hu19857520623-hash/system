@@ -186,7 +186,13 @@ const todos = computed(() => {
   if (!snapshot) return []
   const rows = (snapshot.notif.items || [])
     .filter((item: any) => item.count > 0 && app.canViewScreen(item.screenId)).slice(0, 6)
-    .map((item: any) => ({ title: item.title, desc: `${item.count} 项待处理`, screen: item.screenId }))
+    .map((item: any) => ({
+      title: item.title,
+      desc: `${item.count} 项待处理`,
+      screen: item.screenId === 'logistics_wh' && app.canViewScreen('logistics_pending_pos')
+        ? 'logistics_pending_pos'
+        : item.screenId,
+    }))
   return rows.length ? rows : [{ title: '暂无待办', desc: '当前没有需要处理的事项', screen: 'dashboard' }]
 })
 const announcements = computed(() => {

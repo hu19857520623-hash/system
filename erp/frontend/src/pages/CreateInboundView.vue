@@ -443,7 +443,7 @@ function returnShipmentList() {
 }
 
 function returnSourceStock() {
-  if (!formBusy.value) router.push({ path: '/logistics-wh', query: { tab: 'stock', wh: createForm.value.logisticsWhCode || String(route.query.wh || '') } })
+  if (!formBusy.value) router.push('/logistics-inventory')
 }
 
 function continueArrivalScan() {

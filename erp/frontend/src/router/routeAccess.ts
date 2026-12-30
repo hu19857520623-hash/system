@@ -7,7 +7,7 @@ import { internalRedirect } from '../auth/internalRedirect'
 export const ROUTE_SCREENS: Record<string, string | readonly string[]> = {
   LeadsPool: 'leads_pool', LeadsMine: 'leads_mine', LeadsFollow: 'leads_follow', LeadsDeals: 'leads_deals', LeadsReports: 'leads_reports',
   Products: 'products', ProductDev: 'product_dev', ProductAudit: 'product_audit', Suppliers: 'suppliers', Purchase: 'purchase',
-  LogisticsWh: 'logistics_wh', LogisticsInventory: 'logistics_inventory', Mingrui: 'mingrui', WarehouseLocations: 'warehouse_locations', TakealotDest: 'takealot_dest',
+  LogisticsWh: 'logistics_wh', LogisticsPendingPos: 'logistics_pending_pos', LogisticsInventory: 'logistics_inventory', Mingrui: 'mingrui', WarehouseLocations: 'warehouse_locations', TakealotDest: 'takealot_dest',
   CreateInbound: 'create_inbound', InboundArrivalScan: ['inbound', 'inbound_arrival'], InboundReceipt: 'inbound', ReturnManagement: 'returns', WorkOrderManage: 'work_orders', Outbound: 'outbound', OutboundReviewScan: 'outbound_review',
   Pricing: 'pricing', InventoryQuery: 'inventory_query', SkuQuery: 'sku_query', AnhengScale: 'anheng', WmsReports: 'wms_reports', Stocktake: 'stocktake', Capacity: 'capacity',
   SyncLog: 'sync', OperationLog: 'operation_log', Billing: 'billing', OutboundPriceTemplates: 'outbound_price_templates', RegionTemplates: 'region_templates', WorkOrderFeeTemplates: 'work_order_fee_templates', Customers: 'customers', ManualRecharge: 'manual_recharge', RechargeReview: 'recharge_review', CustomerRecharge: 'budget_credit', FinanceBooks: 'finance_books', AsyncIo: 'async_io', Permissions: 'permissions',
