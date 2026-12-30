@@ -11,6 +11,8 @@ import { useAppStore } from '@/stores/app'
 import { INBOUND_STATUS } from '@/constants/index.js'
 import { INBOUND_SOURCE_LABELS, inboundListSource, type InboundSourceFilter } from '@/features/inbound/listSources'
 import ListPagination from '@/components/ListPagination.vue'
+import RowActionsMenu from '@/components/RowActionsMenu.vue'
+import type { RowActionItem } from '@/composables/rowActionsMenu'
 import DetailSheet from '@/components/ui/DetailSheet.vue'
 import { inboundCustomerSku } from '@erp/shared/inbound-customer-sku'
 import WarehouseControlDialog from '@/components/inbound/WarehouseControlDialog.vue'
@@ -252,10 +254,14 @@ const manualReceiveOrder = ref<any>(null)
 const manualReceiveCount = ref<number | null>(null)
 const manualReceiveReason = ref('')
 
-function canManualReceiveOrder(row: any) {
-  if (!row || row.readOnly || String(row.id).startsWith('oms-') || !canReceive.value || warehouseBusy.value || warehouseStorageError.value || hasPendingOperation(row.id)) return false
+function canShowManualReceive(row: any) {
+  if (!row || row.readOnly || String(row.id).startsWith('oms-') || !canReceive.value) return false
   return ['arrived', 'receiving'].includes(row.status)
     || (canConfirmArrival.value && MANUAL_ARRIVAL_STATUSES.includes(row.status))
+}
+function canManualReceiveOrder(row: any) {
+  if (!canShowManualReceive(row) || warehouseBusy.value || warehouseStorageError.value || hasPendingOperation(row.id)) return false
+  return true
 }
 
 async function openManualReceive(row: any) {
@@ -534,6 +540,105 @@ function resolveException(row: any) {
   if (canResolve.value) openControl(row, 'resolve-exception')
 }
 
+function inboundRowActions(row: any): RowActionItem[] {
+  const items: RowActionItem[] = [
+    { key: 'detail', label: '详情', onClick: () => openDetail(row) },
+  ]
+  if (row.readOnly) {
+    items.push({
+      key: 'oms-sync',
+      label: 'OMS 待同步',
+      disabled: true,
+      disabledReason: '该入库单尚未同步到 ERP',
+    })
+    return items
+  }
+  items.push({ key: 'list', label: '入库清单', onClick: () => downloadReceivingList(row) })
+  if (canPrintSku.value) {
+    items.push({
+      key: 'print',
+      label: '打印 SKU 标签',
+      disabled: printingSkuId.value != null,
+      disabledReason: '正在打印，请稍候',
+      onClick: () => printSkuLabels(row),
+    })
+  }
+  if (hasQuantityControl(row)) {
+    const blocked = warehouseBusy.value || hasPendingOperation(row.id)
+    items.push({
+      key: 'qty',
+      label: '数量更正',
+      disabled: blocked,
+      disabledReason: '请先在页面上方核对原仓库操作',
+      onClick: () => openControl(row),
+    })
+  }
+  if (canPutawayOrder(row)) {
+    items.push({ key: 'putaway', label: '上架', onClick: () => openPutaway(row) })
+  }
+  if (canShowManualReceive(row)) {
+    const blocked = warehouseBusy.value || !!warehouseStorageError.value || hasPendingOperation(row.id)
+    items.push({
+      key: 'manual',
+      label: '手动收货',
+      disabled: blocked,
+      disabledReason: '请先在页面上方核对原仓库操作',
+      onClick: () => openManualReceive(row),
+    })
+  }
+  if (canReopenCount(row)) {
+    items.push({
+      key: 'reopen',
+      label: '更正清点',
+      disabled: countManaging.value,
+      disabledReason: '仓库作业进行中，请稍候',
+      onClick: () => manageCount(row, 'reopen'),
+    })
+  }
+  if (row.status === 'arrived' && canReceive.value) {
+    const blocked = warehouseBusy.value || hasPendingOperation(row.id)
+    items.push({
+      key: 'start',
+      label: '开始收货',
+      disabled: blocked,
+      disabledReason: '请先在页面上方核对原仓库操作',
+      onClick: () => startReceive(row),
+    })
+  }
+  if ((row.status === 'arrived' || row.status === 'receiving') && canQc.value) {
+    const blocked = warehouseBusy.value || !!warehouseStorageError.value || hasPendingOperation(row.id)
+    items.push({
+      key: 'qc',
+      label: '提交清点',
+      disabled: blocked,
+      disabledReason: '请先在页面上方核对原仓库操作',
+      onClick: () => openQc(row),
+    })
+  }
+  if (row.status === 'pending_receipt' || row.status === 'pushed' || row.status === 'pending_push') {
+    items.push({
+      key: 'scan',
+      label: '待到仓扫描',
+      disabled: true,
+      disabledReason: '货物尚未到仓，请先完成到仓扫描',
+    })
+  }
+  if (row.displayStatus === 'exception' && canResolve.value) {
+    items.push({ key: 'resolve', label: '放行上架', onClick: () => resolveException(row) })
+  }
+  if (canCloseZero(row)) {
+    items.push({
+      key: 'close-zero',
+      label: '零收货结束',
+      danger: true,
+      disabled: countManaging.value,
+      disabledReason: '仓库作业进行中，请稍候',
+      onClick: () => manageCount(row, 'close-zero'),
+    })
+  }
+  return items
+}
+
 onMounted(async () => {
   readPendingOperations()
   await reloadAll()
@@ -617,41 +722,9 @@ onMounted(async () => {
           <el-tag :type="statusTagType(row.status, row.displayStatus)" size="small">{{ row.statusLabel }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="300" fixed="right">
+      <el-table-column label="操作" width="96" fixed="right" align="center">
         <template #default="{ row }">
-          <div class="inbound-row-actions">
-          <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
-          <template v-if="!row.readOnly">
-          <el-button
-            v-if="!row.readOnly"
-            link type="primary" size="small"
-            @click="downloadReceivingList(row)"
-          >入库清单</el-button>
-          <el-button v-if="canPrintSku" link type="primary" size="small" :loading="printingSkuId === row.id" :disabled="printingSkuId != null" @click="printSkuLabels(row)">打印 SKU 标签</el-button>
-          <el-button v-if="hasQuantityControl(row)" link type="warning" size="small" :disabled="warehouseBusy || hasPendingOperation(row.id)" @click="openControl(row)">数量更正</el-button>
-          <el-button v-if="canPutawayOrder(row)" link type="primary" size="small" @click="openPutaway(row)">上架</el-button>
-          <el-button v-if="canManualReceiveOrder(row)" link type="primary" size="small" @click="openManualReceive(row)">手动收货</el-button>
-          <el-button v-if="canReopenCount(row)" link type="warning" size="small" :disabled="countManaging" @click="manageCount(row, 'reopen')">更正清点</el-button>
-          <el-button v-if="canCloseZero(row)" link type="danger" size="small" :disabled="countManaging" @click="manageCount(row, 'close-zero')">零收货结束</el-button>
-          <el-button
-            v-if="row.status === 'arrived' && canReceive"
-            link type="primary" size="small"
-            @click="startReceive(row)"
-          >开始收货</el-button>
-          <el-button
-            v-if="(row.status === 'arrived' || row.status === 'receiving') && canQc"
-            link type="primary" size="small"
-            @click="openQc(row)"
-          >提交清点</el-button>
-          <span v-if="row.status === 'pending_receipt' || row.status === 'pushed' || row.status === 'pending_push'" class="muted-op">待到仓扫描</span>
-          <el-button
-            v-if="row.displayStatus === 'exception' && canResolve"
-            link type="warning" size="small"
-            @click="resolveException(row)"
-          >放行上架</el-button>
-          </template>
-          <span v-else class="muted-op">OMS 待同步</span>
-          </div>
+          <RowActionsMenu :row-id="row.id" :items="inboundRowActions(row)" />
         </template>
       </el-table-column>
     </el-table>
@@ -884,8 +957,6 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.inbound-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-.inbound-row-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .page-header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .page-title { font-weight:600; font-size:15px; }
 .page-meta { font-size:13px; color:var(--el-text-color-secondary); }
@@ -908,7 +979,6 @@ onMounted(async () => {
 .diff-warn { color: var(--el-color-warning); font-weight: 600; }
 :deep(.qc-dialog) { max-width: 96vw; }
 :deep(.qc-dialog .el-dialog__body) { padding-top: 12px; }
-.muted-op { color:var(--el-text-color-placeholder); font-size:12px; }
 .detail-desc { margin-bottom:16px; }
 .detail-section-title { font-weight:600; font-size:13px; margin:4px 0 8px; }
 .att-list { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; }

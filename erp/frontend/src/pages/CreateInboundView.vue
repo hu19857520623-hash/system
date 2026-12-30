@@ -17,6 +17,8 @@ import { triggerBlobDownload } from '@/composables/useAsyncIo'
 import { useAppStore } from '@/stores/app'
 import { getInboundStatusMeta } from '@/constants/index.js'
 import ListPagination from '@/components/ListPagination.vue'
+import RowActionsMenu from '@/components/RowActionsMenu.vue'
+import type { RowActionItem } from '@/composables/rowActionsMenu'
 import { PIPELINE_INBOUND_CALLOUT } from '@/constants/productPipeline.ts'
 import {
   allocateSeaFreight,
@@ -1377,6 +1379,27 @@ async function handleInboundDownload(command: string, row: any) {
   if (command === 'outer') return downloadOuterLabel(row)
 }
 
+function inboundListActions(row: any): RowActionItem[] {
+  const items: RowActionItem[] = [
+    { key: 'detail', label: '详情', onClick: () => openDetail(row) },
+    { key: 'list', label: '入库清单', onClick: () => handleInboundDownload('list', row) },
+    { key: 'sku', label: '标签', onClick: () => handleInboundDownload('sku', row) },
+    { key: 'outer', label: '外箱标', onClick: () => handleInboundDownload('outer', row) },
+  ]
+  if (inboundIsErpManaged(row)) {
+    const blocked = maintenanceBusy.value || !!maintenanceAttempt.value || !inboundCanDelete(row)
+    items.push({
+      key: 'delete',
+      label: '删除入库单',
+      danger: true,
+      disabled: blocked,
+      disabledReason: inboundDeleteHint(row) || '请先完成当前核对操作',
+      onClick: () => removeInbound(row),
+    })
+  }
+  return items
+}
+
 async function downloadLabel(row: any) {
   const id = row._raw?.id
   if (!id) return
@@ -2088,33 +2111,9 @@ onScopeDispose(()=>window.removeEventListener('storage',onShipmentStorage))
             <el-tag :type="row.tone === 'ok' ? 'success' : row.tone === 'err' ? 'danger' : row.tone === 'warn' ? 'warning' : 'info'" size="small">{{ row.statusLabel }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right">
+        <el-table-column label="操作" width="96" fixed="right" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
-            <el-dropdown
-              trigger="click"
-              placement="bottom-end"
-              popper-class="table-row-dropdown"
-              @command="(cmd: string) => handleInboundDownload(cmd, row)"
-            >
-              <el-button link type="primary" size="small" @click.stop>下载标签</el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="list">入库清单</el-dropdown-item>
-                  <el-dropdown-item command="sku">标签</el-dropdown-item>
-                  <el-dropdown-item command="outer">外箱标</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-            <el-button
-              v-if="inboundIsErpManaged(row)"
-              link
-              type="danger"
-              size="small"
-              :disabled="maintenanceBusy || !!maintenanceAttempt || !inboundCanDelete(row)"
-              :title="inboundDeleteHint(row)"
-              @click="removeInbound(row)"
-            >删除入库单</el-button>
+            <RowActionsMenu :row-id="row.id" :items="inboundListActions(row)" />
           </template>
         </el-table-column>
       </el-table>

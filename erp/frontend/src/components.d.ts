@@ -87,6 +87,7 @@ declare module 'vue' {
     PageErrorBoundary: typeof import('./components/ui/PageErrorBoundary.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    RowActionsMenu: typeof import('./components/RowActionsMenu.vue')['default']
     StockFillBar: typeof import('./components/ui/StockFillBar.vue')['default']
     ThemeToggle: typeof import('./components/ThemeToggle.vue')['default']
     WarehouseControlDialog: typeof import('./components/inbound/WarehouseControlDialog.vue')['default']

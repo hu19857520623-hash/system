@@ -13,6 +13,8 @@ import { customerApi, outboundPricingApi, warehouseApi } from '@/api/client.js'
 import { mapCustomer } from '@/api/mappers.ts'
 import { useAppStore } from '@/stores/app'
 import ListPagination from '@/components/ListPagination.vue'
+import RowActionsMenu from '@/components/RowActionsMenu.vue'
+import type { RowActionItem } from '@/composables/rowActionsMenu'
 import {
   DEFAULT_SHIPPING_REGION_CODES,
   regionLabel,
@@ -502,6 +504,58 @@ function goManualRecharge(row: any) {
   router.push({ path: '/manual-recharge', query: { customerId: String(row.id) } })
 }
 
+function customerRowActions(row: any): RowActionItem[] {
+  const items: RowActionItem[] = [
+    { key: 'detail', label: '详情', onClick: () => openDetail(row) },
+  ]
+  if (canImpersonateOms.value && !row.readOnly && row.statusCode === 1 && row.portalReady && row.portalStatus === 'active') {
+    items.push({
+      key: 'oms',
+      label: '进入 OMS',
+      disabled: impersonatingId.value !== null,
+      disabledReason: '正在进入 OMS',
+      onClick: () => enterOmsCustomerView(row),
+    })
+  }
+  if (canEdit.value && !row.readOnly && row.id > 0) {
+    items.push({ key: 'price', label: '价格模板', onClick: () => openPriceBind(row) })
+  }
+  if (app.hasPerm('pricing.set') && !row.readOnly && row.id > 0) {
+    items.push({
+      key: 'tier',
+      label: '价格档位',
+      onClick: () => { catalogTierCustomerId.value = row.id; catalogTierVisible.value = true },
+    })
+  }
+  if (canEdit.value && !row.readOnly) {
+    items.push({ key: 'edit', label: '编辑', onClick: () => openEdit(row) })
+  }
+  if (canResetPortalPassword.value && !row.readOnly && row.omsType) {
+    items.push({
+      key: 'password',
+      label: row.portalReady ? '重置密码' : '设置密码',
+      onClick: () => openPortalPassword(row),
+    })
+  }
+  if (app.hasPerm('budget_credit.create') && !row.readOnly && row.statusCode === 1) {
+    items.push({ key: 'recharge', label: '充值', onClick: () => goManualRecharge(row) })
+  }
+  if (app.hasPerm('budget_credit.view') && !row.readOnly) {
+    items.push({ key: 'recharge-log', label: '充值记录', onClick: () => goRecharge(row) })
+  }
+  if (canEdit.value && !row.readOnly) {
+    items.push({
+      key: 'toggle',
+      label: row.statusCode === 1 ? '停用' : '启用',
+      danger: row.statusCode === 1,
+      disabled: statusTogglingId.value !== null,
+      disabledReason: '正在更新客户状态',
+      onClick: () => toggleCustomerStatus(row),
+    })
+  }
+  return items
+}
+
 async function submitCreate() {
   const f = form.value
   if (!(await validateForm(createFormRef.value))) return
@@ -731,43 +785,9 @@ onMounted(() => {
             <span class="account-status" :class="{ 'is-active': row.statusCode === 1 }">{{ row.status }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="380" fixed="right" align="right" class-name="ops-col">
+        <el-table-column label="操作" width="96" fixed="right" align="center" class-name="ops-col">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
-            <el-button
-              v-if="canImpersonateOms && !row.readOnly && row.statusCode === 1 && row.portalReady && row.portalStatus === 'active'"
-              link
-              type="warning"
-              size="small"
-              :loading="impersonatingId === row.id"
-              @click="enterOmsCustomerView(row)"
-            >
-              进入 OMS
-            </el-button>
-            <el-button v-if="canEdit && !row.readOnly && row.id > 0" link type="primary" size="small" @click="openPriceBind(row)">价格模板</el-button>
-            <el-button v-if="app.hasPerm('pricing.set') && !row.readOnly && row.id > 0" link type="primary" size="small" @click="catalogTierCustomerId=row.id;catalogTierVisible=true">价格档位</el-button>
-            <el-button v-if="canEdit && !row.readOnly" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button
-              v-if="canEdit && !row.readOnly"
-              link
-              :type="row.statusCode === 1 ? 'danger' : 'success'"
-              size="small"
-              :loading="statusTogglingId === row.id"
-              @click="toggleCustomerStatus(row)"
-            >
-              {{ row.statusCode === 1 ? '停用' : '启用' }}
-            </el-button>
-            <el-button
-              v-if="canResetPortalPassword && !row.readOnly && row.omsType"
-              link
-              type="primary"
-              size="small"
-              @click="openPortalPassword(row)"
-            >
-              {{ row.portalReady ? '重置密码' : '设置密码' }}
-            </el-button>
-            <el-button v-if="app.hasPerm('budget_credit.create') && !row.readOnly && row.statusCode === 1" link type="success" size="small" @click="goManualRecharge(row)">充值</el-button>
-            <el-button v-if="app.hasPerm('budget_credit.view') && !row.readOnly" link type="primary" size="small" @click="goRecharge(row)">充值记录</el-button>
+            <RowActionsMenu :row-id="row.id" :items="customerRowActions(row)" />
           </template>
         </el-table-column>
       </el-table>
@@ -1315,8 +1335,7 @@ onMounted(() => {
 .customer-table :deep(.el-table__row:hover > td.el-table-fixed-column--right),
 .customer-table :deep(.el-table__row:hover > td.el-table-fixed-column--left) { background:#f7f9ff !important; }
 .customer-table :deep(td.ops-col.el-table-fixed-column--right .cell) {
-  justify-content: flex-end;
-  min-width: 228px;
+  justify-content: center;
 }
 .identity-cell {
   display:flex;

@@ -11,6 +11,8 @@ import { fmtTime, mapInventory, mapWarehouse } from '@/api/mappers.ts'
 import { useRowActions } from '@/composables/useRowActions'
 import { useAppStore } from '@/stores/app'
 import ListPagination from '@/components/ListPagination.vue'
+import RowActionsMenu from '@/components/RowActionsMenu.vue'
+import type { RowActionItem } from '@/composables/rowActionsMenu'
 import DetailSheet from '@/components/ui/DetailSheet.vue'
 import StockFillBar from '@/components/ui/StockFillBar.vue'
 
@@ -180,6 +182,27 @@ function goCreateInbound(row?: any) {
   if (row?.warehouse) q.wh = row.warehouse
   if (row?.sku) q.sku = row.sku
   router.push({ path: '/inbound/create', query: q })
+}
+
+function inventoryRowActions(row: any): RowActionItem[] {
+  const items: RowActionItem[] = [
+    { key: 'detail', label: '详情', onClick: () => detail(row) },
+    { key: 'logs', label: '流水', onClick: () => openLogs(row) },
+  ]
+  if (canTransferRow(row)) {
+    const blocked = !!(pendingTransfer.value || transferBlocked.value || transferring.value)
+    items.push({
+      key: 'transfer',
+      label: '调拨',
+      disabled: blocked,
+      disabledReason: '请先核对原调拨，勿创建重复操作',
+      onClick: () => openTransfer(row),
+    })
+  }
+  if (row.available > 0) {
+    items.push({ key: 'ship', label: '发运', onClick: () => goCreateInbound(row) })
+  }
+  return items
 }
 
 function openTransfer(row: any) {
@@ -366,12 +389,9 @@ onMounted(async () => {
             <div class="mono sub">{{ row.referenceNo || '无关联单' }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="操作" width="96" fixed="right" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="detail(row)">详情</el-button>
-            <el-button link type="primary" size="small" @click="openLogs(row)">流水</el-button>
-            <el-button v-if="canTransferRow(row)" link type="primary" size="small" @click="openTransfer(row)">调拨</el-button>
-            <el-button v-if="row.available > 0" link type="primary" size="small" @click="goCreateInbound(row)">发运</el-button>
+            <RowActionsMenu :row-id="`${row.sku}-${row.warehouse}`" :items="inventoryRowActions(row)" />
           </template>
         </el-table-column>
       </el-table>
