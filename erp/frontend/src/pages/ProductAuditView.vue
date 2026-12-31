@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import { userFacingError } from '@erp/shared/user-facing-error'
-
-import { displaySku, displaySkuText } from '@erp/shared/sku-display'
+import { displaySku } from '@erp/shared/sku-display'
 import { ref, computed, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { erpPrompt } from '@/utils/messageBox'
-import { productDevApi, productApi } from '@/api/client.js'
+import { productDevApi } from '@/api/client.js'
 import { mapProductAudit } from '@/api/mappers.ts'
 import { useListLoader, withAction } from '@/composables/useListLoader.ts'
-import { triggerBlobDownload } from '@/composables/useAsyncIo'
+import { recordToSkuLabelItem } from '@/features/labels/skuLabelPrint'
+import { openSkuLabelPrint } from '@/features/labels/skuLabelPrintHost'
 import { useTablePagination } from '@/composables/useTablePagination.ts'
 import { useAppStore } from '@/stores/app'
 import ListPagination from '@/components/ListPagination.vue'
@@ -132,18 +131,12 @@ async function reject() {
   finally { actionSubmitting.value = false }
 }
 
-async function downloadLabel(row: any) {
+function downloadLabel(row: any) {
   if (!row.sku || row.sku === '—' || row.sku === '待分配') {
     ElMessage.warning('该选品尚未生成 SKU，请确认审核已通过')
     return
   }
-  try {
-    const { blob, fileName } = await productApi.downloadSkuLabel(row.sku)
-    triggerBlobDownload(blob, fileName)
-    ElMessage.success(displaySkuText(`已下载 ${displaySku(row)} SKU 标签`))
-  } catch (e: any) {
-    ElMessage.error(userFacingError(displaySkuText(e.message || '标签下载失败')))
-  }
+  openSkuLabelPrint([recordToSkuLabelItem(row)])
 }
 
 function tagType(status: string) {

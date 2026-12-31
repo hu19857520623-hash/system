@@ -16,7 +16,8 @@ import ListPagination from '@/components/ListPagination.vue'
 import DetailSheet from '@/components/ui/DetailSheet.vue'
 import { useAsyncIo } from '@/composables/useAsyncIo'
 import { downloadProductImportTemplate, PRODUCT_IMPORT_FIELDS, requiredImportFields } from '@/constants/importTemplates.ts'
-import { printProductSkuLabels } from '@/features/labels/productLabelPrint.ts'
+import { recordToSkuLabelItem } from '@/features/labels/skuLabelPrint'
+import { openSkuLabelPrint } from '@/features/labels/skuLabelPrintHost'
 import { getAccessToken } from '@/auth/tokenStore'
 
 const app = useAppStore()
@@ -604,17 +605,12 @@ async function enableProduct(row: any) {
   if (ok) load()
 }
 
-function productLabelItem(row: { sku?: string; name?: string; barcode?: string }) {
-  return { sku: row.sku || '', barcode: row.barcode || row.sku || '' }
-}
-
-async function printSkuLabels(items: Array<{ sku?: string; name?: string; barcode?: string }>) {
+function printSkuLabels(items: Array<Record<string, any>>) {
   if (!items.length) {
-    ElMessage.warning('请先勾选要打印条码的商品')
+    ElMessage.warning('请先选择要下载标签的 SKU')
     return
   }
-  const ok = await printProductSkuLabels(items.map(productLabelItem))
-  if (ok) ElMessage.success(`已打开 ${items.length} 个 SKU 标签打印预览`)
+  openSkuLabelPrint(items.map((item, index) => recordToSkuLabelItem(item, index)))
 }
 </script>
 

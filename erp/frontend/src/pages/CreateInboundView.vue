@@ -14,6 +14,8 @@ import { useScopedRead } from '@/composables/useScopedRead'
 import { useTablePagination } from '@/composables/useTablePagination.ts'
 import { useRowActions } from '@/composables/useRowActions'
 import { triggerBlobDownload } from '@/composables/useAsyncIo'
+import { inboundRecordToSkuLabelItems } from '@/features/labels/skuLabelPrint'
+import { openSkuLabelPrint } from '@/features/labels/skuLabelPrintHost'
 import { useAppStore } from '@/stores/app'
 import { getInboundStatusMeta } from '@/constants/index.js'
 import ListPagination from '@/components/ListPagination.vue'
@@ -1404,11 +1406,10 @@ async function downloadLabel(row: any) {
   const id = row._raw?.id
   if (!id) return
   try {
-    const { blob, fileName } = await inboundApi.downloadSkuLabel(id)
-    triggerBlobDownload(blob, fileName)
-    toast(`已下载 ${row.id} SKU 标签`)
+    const detail = row._raw?.cartons?.length ? row : await inboundApi.detail(id)
+    openSkuLabelPrint(inboundRecordToSkuLabelItems(detail))
   } catch (e: any) {
-    ElMessage.error(userFacingError(displaySkuText(e.message || '标签下载失败')))
+    ElMessage.error(userFacingError(displaySkuText(e.message || '加载入库 SKU 失败')))
   }
 }
 

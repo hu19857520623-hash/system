@@ -88,6 +88,7 @@ declare module 'vue' {
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     RowActionsMenu: typeof import('./components/RowActionsMenu.vue')['default']
+    SkuLabelPrintDialog: typeof import('./components/labels/SkuLabelPrintDialog.vue')['default']
     StockFillBar: typeof import('./components/ui/StockFillBar.vue')['default']
     ThemeToggle: typeof import('./components/ThemeToggle.vue')['default']
     WarehouseControlDialog: typeof import('./components/inbound/WarehouseControlDialog.vue')['default']

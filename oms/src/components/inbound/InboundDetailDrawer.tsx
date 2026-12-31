@@ -14,10 +14,11 @@ import {
 } from '../../data/mockData'
 import { useRole } from '../../auth/RoleContext'
 import { useDataScope } from '../../auth/useDataScope'
-import { getCustomerSkuDisplay } from '../../data/skuCode'
 import { isSysAdmin } from '../../data/dataScope'
 import { INBOUND_DOWNLOAD_ITEMS } from '../../data/customerShipFlows'
 import { downloadInboundLabelHtml, type InboundLabelKind } from '../../data/inboundLabelPrint'
+import { inboundOrderToSkuLabelItems } from '../../data/skuLabelItems'
+import { openSkuLabelPrint } from '../labels/skuLabelPrintHost'
 import { downloadInboundReceivingList } from '../../data/inboundReceivingListPrint'
 import { useProducts } from '../../data/inventoryStore'
 import { getInboundOrdersSnapshot, setInboundOrders } from '../../data/entityStore'
@@ -69,14 +70,6 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
   const timeline = order.status === 'shelved' && order.receivedQty === 0 && order.totalQty > 0
     ? ['已提交预约', '零收货结束'] : TIMELINE[order.status] ?? ['已提交预约']
   const customerCode = dataScope.getCustomerCode(order.customerId)
-  const skuLabelOrder = {
-    ...order,
-    skuHint: getCustomerSkuDisplay({ internalSku: order.skuHint ?? '' }, customerCode),
-    lineItems: order.lineItems?.map(line => {
-      const product = products.find(p => p.internalSku === line.sku && p.customerId === order.customerId)
-      return { ...line, sku: getCustomerSkuDisplay(product ?? { internalSku: line.sku }, customerCode) }
-    }),
-  }
 
   const showFeedback = (type: 'ok' | 'err' | 'info', text: string) => {
     setFeedback({ type, text: displaySkuText(type === 'err' ? userFacingError(text) : text) })
@@ -89,9 +82,13 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
 
   const handleDownload = async (kind: InboundLabelKind) => {
     const currentView = captureView()
-    await downloadInboundLabelHtml(kind === 'SKU 标签' ? skuLabelOrder : order, kind)
+    if (kind === 'SKU 标签') {
+      openSkuLabelPrint(inboundOrderToSkuLabelItems(order, products, customerCode))
+      return
+    }
+    await downloadInboundLabelHtml(order, kind)
     if (!currentView()) return
-    showFeedback('ok', kind === '箱唛' ? '已下载 100×100mm 箱唛 PDF' : '已下载 50×30mm SKU 标签 PDF')
+    showFeedback('ok', '已下载 100×100mm 箱唛 PDF')
   }
 
   const handleCancel = async () => {

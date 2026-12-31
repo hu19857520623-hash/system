@@ -24,7 +24,8 @@ import {
   type InventoryAdjustImportRow,
 } from '@/constants/importTemplates.ts'
 import { normalizeImportFileText } from '@/utils/csv'
-import { printProductSkuLabels } from '@/features/labels/productLabelPrint'
+import { recordToSkuLabelItem } from '@/features/labels/skuLabelPrint'
+import { openSkuLabelPrint } from '@/features/labels/skuLabelPrintHost'
 import { createReturnReadGate } from '@/utils/returnReadGate'
 
 const app = useAppStore()
@@ -192,14 +193,8 @@ function resetFilters() {
   load()
 }
 
-async function reprintLabel(row: any) {
-  const printed = await printProductSkuLabels([{
-    sku: row.sku,
-    name: row.productName,
-    barcode: row.barcode || row.ean || row.customerSku,
-    customerCode: row.customerCode,
-  }])
-  if (printed) ElMessage.success(displaySkuText(`${displaySku(row)} 标签已打开打印窗口`))
+function reprintLabel(row: any) {
+  openSkuLabelPrint([recordToSkuLabelItem(row)])
 }
 
 function onSourceChange() {

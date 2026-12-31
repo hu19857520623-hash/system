@@ -10,6 +10,8 @@ import type { InboundOrder, InboundStatus } from '../../data/mockData'
 import { PrintCodeTypeDialog } from '../PrintCodeTypeDialog'
 import { useDataScope } from '../../auth/useDataScope'
 import { getCustomerSkuDisplay } from '../../data/skuCode'
+import { inboundOrderToSkuLabelItems } from '../../data/skuLabelItems'
+import { openSkuLabelPrint } from '../labels/skuLabelPrintHost'
 
 export function canPrintInboundLabels(status: InboundStatus) {
   return !['draft', 'voided'].includes(status)
@@ -60,7 +62,13 @@ export function InboundPrintLabelMenu({ order }: { order: InboundOrder }) {
     },
     ...INBOUND_DOWNLOAD_ITEMS.map(label => ({
       label,
-      run: () => { setPrintKind(label as InboundLabelKind) },
+      run: () => {
+        if (label === 'SKU 标签') {
+          openSkuLabelPrint(inboundOrderToSkuLabelItems(order, products, dataScope.getCustomerCode(order.customerId)))
+          return
+        }
+        setPrintKind(label as InboundLabelKind)
+      },
     })),
   ]
 

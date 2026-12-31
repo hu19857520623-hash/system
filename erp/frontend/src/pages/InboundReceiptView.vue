@@ -15,6 +15,8 @@ import RowActionsMenu from '@/components/RowActionsMenu.vue'
 import type { RowActionItem } from '@/composables/rowActionsMenu'
 import DetailSheet from '@/components/ui/DetailSheet.vue'
 import { inboundCustomerSku } from '@erp/shared/inbound-customer-sku'
+import { inboundRecordToSkuLabelItems } from '@/features/labels/skuLabelPrint'
+import { openSkuLabelPrint } from '@/features/labels/skuLabelPrintHost'
 import WarehouseControlDialog from '@/components/inbound/WarehouseControlDialog.vue'
 import { warehouseControlOptions, type WarehouseControlKind } from '@/utils/warehouseControl'
 import { MANUAL_ARRIVAL_STATUSES, recordedReceivedCartonCount } from '@/utils/manual-inbound-receive'
@@ -323,19 +325,12 @@ const printingSkuId = ref<number | string | null>(null)
 async function printSkuLabels(row: any) {
   const id = row?._raw?.id ?? row?.id
   if (!id || row.readOnly || String(id).startsWith('oms-') || printingSkuId.value != null) return
-  const printWindow = window.open('', '_blank')
-  if (!printWindow) return ElMessage.warning('请允许弹窗后再打印 SKU 标签')
-  printWindow.document.body.textContent = '正在生成 SKU 标签…'
   printingSkuId.value = id
   try {
-    const { blob } = await inboundApi.downloadSkuLabel(id)
-    const url = URL.createObjectURL(blob)
-    printWindow.location.href = url
-    window.setTimeout(() => URL.revokeObjectURL(url), 5 * 60 * 1000)
-    ElMessage.success('已打开 SKU 标签 PDF，请在预览窗口打印')
+    const source = row._raw?.cartons?.length || row.cartons?.length ? row : await inboundApi.detail(id)
+    openSkuLabelPrint(inboundRecordToSkuLabelItems(source))
   } catch (e: any) {
-    printWindow.close()
-    ElMessage.error(userFacingError(e?.message || '生成 SKU 标签失败'))
+    ElMessage.error(userFacingError(e?.message || '加载入库 SKU 失败'))
   } finally {
     printingSkuId.value = null
   }

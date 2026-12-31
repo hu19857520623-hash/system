@@ -16,6 +16,7 @@ import { isSysAdmin } from '../../data/dataScope'
 import RoleSwitcher from '../auth/RoleSwitcher'
 import { startErpAutoSync } from '../../data/erpAutoSync'
 import { ToastHost } from '../ui/ToastHost'
+import { SkuLabelPrintHost } from '../labels/skuLabelPrintHost'
 
 interface NavItem {
   to: string
@@ -449,6 +450,7 @@ export default function Layout() {
         </main>
       </div>
       <ToastHost />
+      <SkuLabelPrintHost />
     </div>
   )
 }

@@ -18,8 +18,8 @@ import {
   useProducts,
 } from '../data/inventoryStore'
 import { useInboundOrders } from '../data/entityStore'
-import { printBarcodeLabels, type BarcodeLabelInput } from '../data/barcodeLabelTemplate'
-import { PrintCodeTypeDialog } from '../components/PrintCodeTypeDialog'
+import { productToSkuLabelItem } from '../data/skuLabelItems'
+import { openSkuLabelPrint } from '../components/labels/skuLabelPrintHost'
 import { getCustomerSkuDisplay } from '../data/skuCode'
 import { useDataScope } from '../auth/useDataScope'
 import { AdminCustomerFilter, AdminCustomerCell } from '../components/admin/AdminCustomerFilter'
@@ -98,7 +98,6 @@ function applyProductFilters(list: Product[], f: ProductFilters, tab: string) {
 }
 
 export default function Products() {
-  const [printInputs, setPrintInputs] = useState<BarcodeLabelInput[] | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [actionIntent, setActionIntent] = useState<ProductActionIntent | null>(null)
   const { can, authToken, customerId, user } = useRole()
@@ -114,7 +113,7 @@ export default function Products() {
   const [applied, setApplied] = useState<ProductFilters>(defaultFilters)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
-  useEffect(() => { setSelected(new Set()); setPrintInputs(null); setApproving(false); setActionIntent(null) }, [authToken, customerId, canWrite])
+  useEffect(() => { setSelected(new Set()); setApproving(false); setActionIntent(null) }, [authToken, customerId, canWrite])
   const myProducts = useMemo(
     () => dataScope.scopeProducts(products),
     [dataScope, products],
@@ -195,14 +194,10 @@ export default function Products() {
 
   const printBarcodes = async (items = selectedProducts) => {
     if (items.length === 0) {
-      pageNotice('请先勾选要打印条码的产品')
+      pageNotice('请先选择要下载标签的 SKU')
       return
     }
-    const inputs = items.map(product => ({
-      code: getCustomerSkuDisplay(product, dataScope.getCustomerCode(product.customerId)),
-      copies: 1,
-    })).filter(item => item.code)
-    setPrintInputs(inputs)
+    openSkuLabelPrint(items.map(product => productToSkuLabelItem(product, dataScope.getCustomerCode(product.customerId))))
   }
 
   const permanentDeleteBlockReason = (product: Product): string | undefined => {
@@ -411,7 +406,6 @@ export default function Products() {
             ))}
           </tbody>
         </Table>
-        {printInputs && <PrintCodeTypeDialog title="SKU 标签" onClose={() => setPrintInputs(null)} onConfirm={type => printBarcodeLabels(printInputs, 'SKU 标签', type)} />}
         <TableFooter
           total={filtered.length}
           page={page}

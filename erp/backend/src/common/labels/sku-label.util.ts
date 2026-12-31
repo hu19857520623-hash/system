@@ -7,7 +7,8 @@ import {
   resolveBarcodeLabelCode,
   type BarcodeLabelInput,
 } from '@erp/shared/barcode-label'
-import { qrModules, qrSvg } from './qr-code'
+import { code128Widths } from '@erp/shared/code128'
+import { qrSvg } from './qr-code'
 
 export type SkuLabelLine = {
   sku: string
@@ -54,6 +55,27 @@ function mm(value: number) {
   return value * PT_PER_MM
 }
 
+function drawCode128(page: PDFPage, text: string, x: number, y: number, width: number, height: number) {
+  const widths = code128Widths(text)
+  const quiet = 10
+  const modules = widths.reduce((sum, item) => sum + item, 0) + quiet * 2 || 1
+  const unit = width / modules
+  let cursor = x + quiet * unit
+  widths.forEach((item, index) => {
+    const barWidth = item * unit
+    if (index % 2 === 0) {
+      page.drawRectangle({
+        x: cursor,
+        y,
+        width: Math.max(barWidth, 0.3),
+        height,
+        color: rgb(0, 0, 0),
+      })
+    }
+    cursor += barWidth
+  })
+}
+
 function expandSkuLabelCodes(lines: SkuLabelLine[], customerCode?: string | null) {
   const codes: string[] = []
   for (const item of buildSkuLabelInputs(lines, customerCode)) {
@@ -63,46 +85,22 @@ function expandSkuLabelCodes(lines: SkuLabelLine[], customerCode?: string | null
   return codes
 }
 
-function drawQr(page: PDFPage, text: string, x: number, y: number, size: number) {
-  const modules = qrModules(text)
-  const n = modules.size
-  const quiet = 1
-  const dim = n + quiet * 2
-  const cell = size / dim
-  for (let row = 0; row < n; row += 1) {
-    for (let col = 0; col < n; col += 1) {
-      if (!modules.get(row, col)) continue
-      page.drawRectangle({
-        x: x + (col + quiet) * cell,
-        y: y + (dim - 1 - (row + quiet)) * cell,
-        width: cell,
-        height: cell,
-        color: rgb(0, 0, 0),
-      })
-    }
-  }
-}
-
-function drawSkuLabelPage(page: PDFPage, code: string, fontBold: PDFFont) {
+function drawSkuLabelPage(page: PDFPage, code: string, font: PDFFont) {
   const padX = mm(2)
-  const padBottom = mm(1)
-  const textSize = 7
-  const textReserve = mm(5)
-  const qrSize = Math.min(mm(22), PAGE_W - padX * 2, PAGE_H - mm(1.5) - padBottom - textReserve)
-  const qrX = (PAGE_W - qrSize) / 2
-  const qrY = padBottom + textReserve
-  drawQr(page, code, qrX, qrY, qrSize)
+  const barcodeY = mm(8)
+  const barcodeH = mm(16)
+  drawCode128(page, code, padX, barcodeY, PAGE_W - padX * 2, barcodeH)
 
-  let size = textSize
+  let size = 9
   const maxWidth = PAGE_W - padX * 2
-  const natural = fontBold.widthOfTextAtSize(code, size)
+  const natural = font.widthOfTextAtSize(code, size)
   if (natural > maxWidth) size = size * (maxWidth / natural)
-  const textW = fontBold.widthOfTextAtSize(code, size)
+  const textW = font.widthOfTextAtSize(code, size)
   page.drawText(code, {
     x: Math.max(padX, (PAGE_W - textW) / 2),
-    y: padBottom + mm(1),
+    y: mm(2.4),
     size,
-    font: fontBold,
+    font,
     color: rgb(0, 0, 0),
   })
 }
@@ -115,10 +113,10 @@ export async function buildSkuLabelsPdfBuffer(
   if (!codes.length) throw new BadRequestException('没有可打印的 SKU 标签')
 
   const doc = await PDFDocument.create()
-  const fontBold = await doc.embedFont(StandardFonts.HelveticaBold)
+  const font = await doc.embedFont(StandardFonts.Helvetica)
   for (const code of codes) {
     const page = doc.addPage([PAGE_W, PAGE_H])
-    drawSkuLabelPage(page, code, fontBold)
+    drawSkuLabelPage(page, code, font)
   }
   return Buffer.from(await doc.save({ useObjectStreams: true }))
 }

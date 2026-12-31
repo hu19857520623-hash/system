@@ -126,6 +126,8 @@ export function mapProduct(row: any) {
     totalCost: String(totalCost ?? ''),
     marketPrice: row.marketPrice != null && Number(row.marketPrice) > 0 ? String(row.marketPrice) : '',
     barcode: row.barcode || '',
+    category: row.category || '',
+    declaredNameEn: row.declaredNameEn || '',
     imageUrl: imageUrls[0] || '',
     imageUrls,
     images,

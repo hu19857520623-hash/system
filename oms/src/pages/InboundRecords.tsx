@@ -16,8 +16,9 @@ import InboundSaveRecovery from '../components/inbound/InboundSaveRecovery'
 import { useInboundConfirmation } from '../components/inbound/useInboundConfirmation'
 import { INBOUND_DOWNLOAD_ITEMS } from '../data/customerShipFlows'
 import { downloadInboundLabelHtml, type InboundLabelKind } from '../data/inboundLabelPrint'
+import { inboundOrderToSkuLabelItems } from '../data/skuLabelItems'
+import { openSkuLabelPrint } from '../components/labels/skuLabelPrintHost'
 import { downloadInboundReceivingList } from '../data/inboundReceivingListPrint'
-import { getCustomerSkuDisplay } from '../data/skuCode'
 import {
   SearchField, FilterActions, DropdownBtn, inputCls, matchText,
 } from '../components/ui/filters'
@@ -229,20 +230,13 @@ export default function InboundRecords() {
   const handleDownloadLabel = async (order: InboundOrder, kind: InboundLabelKind) => {
     const currentView = captureView()
     try {
-      const customerCode = dataScope.getCustomerCode(order.customerId)
-      const targetOrder = kind === 'SKU 标签'
-        ? {
-            ...order,
-            skuHint: getCustomerSkuDisplay({ internalSku: order.skuHint ?? '' }, customerCode),
-            lineItems: order.lineItems?.map(line => {
-              const product = products.find(p => p.internalSku === line.sku && p.customerId === order.customerId)
-              return { ...line, sku: getCustomerSkuDisplay(product ?? { internalSku: line.sku }, customerCode) }
-            }),
-          }
-        : order
-      await downloadInboundLabelHtml(targetOrder, kind)
+      if (kind === 'SKU 标签') {
+        openSkuLabelPrint(inboundOrderToSkuLabelItems(order, products, dataScope.getCustomerCode(order.customerId)))
+        return
+      }
+      await downloadInboundLabelHtml(order, kind)
       if (!currentView()) return
-      notifySuccess(kind === '箱唛' ? '已下载 100×100mm 箱唛 PDF' : '已下载 50×30mm SKU 标签 PDF')
+      notifySuccess('已下载 100×100mm 箱唛 PDF')
     } catch (error) {
       if (currentView()) notifyIfUserError(error, `下载${kind}失败`)
     }
