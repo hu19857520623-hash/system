@@ -75,9 +75,13 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
     setFeedback({ type, text: displaySkuText(type === 'err' ? userFacingError(text) : text) })
   }
 
-  const handleDownloadReceivingList = () => {
-    downloadInboundReceivingList(order, products)
-    showFeedback('ok', '已下载入库清单')
+  const handleDownloadReceivingList = async () => {
+    try {
+      await downloadInboundReceivingList(order, products)
+      showFeedback('ok', '已下载入库清单 PDF')
+    } catch (error) {
+      showFeedback('err', error instanceof Error ? error.message : '下载入库清单失败')
+    }
   }
 
   const handleDownload = async (kind: InboundLabelKind) => {

@@ -4,7 +4,6 @@ import { getStoredAuthSession } from '../../api/client'
 import {
   DEFAULT_SKU_LABEL_OPTIONS,
   SKU_LABEL_ENCODINGS,
-  SKU_LABEL_INFOS,
   SKU_LABEL_SIZES,
   encodeSkuLabel,
   loadSkuLabelDefaults,
@@ -56,13 +55,6 @@ export function SkuLabelPrintDialog({ items, onClose, onDone }: {
       encodings: current.encodings.includes(id) ? current.encodings.filter(item => item !== id) : [...current.encodings, id],
     }))
   }
-  const toggleInfo = (id: SkuLabelPrintOptions['infos'][number]) => {
-    setOptions(current => ({
-      ...current,
-      infos: current.infos.includes(id) ? current.infos.filter(item => item !== id) : [...current.infos, id],
-    }))
-  }
-
   const confirm = async () => {
     const message = validateSkuLabelPrint(visibleRows, options)
     if (message) { setError(message); return }
@@ -151,12 +143,6 @@ export function SkuLabelPrintDialog({ items, onClose, onDone }: {
             <span>打印编码:</span>
             {SKU_LABEL_ENCODINGS.map(item => (
               <label key={item.id} className="flex items-center gap-1"><input type="checkbox" checked={options.encodings.includes(item.id)} onChange={() => toggleEncoding(item.id)} />{item.label}</label>
-            ))}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-3">
-            <span>产品信息链接:</span>
-            {SKU_LABEL_INFOS.map(item => (
-              <label key={item.id} className="flex items-center gap-1"><input type="checkbox" checked={options.infos.includes(item.id)} onChange={() => toggleInfo(item.id)} />{item.label}</label>
             ))}
           </div>
           <p className="mt-2 text-xs text-red-600">备注：SKU名称和打印条码数量,适合批量打印多个SKU条码使用</p>

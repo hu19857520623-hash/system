@@ -218,10 +218,10 @@ export default function InboundRecords() {
     setWithdrawingId(null); setImporting(false); setImportFeedback(null)
   }, [listScope])
 
-  const handleDownloadReceivingList = (order: InboundOrder) => {
+  const handleDownloadReceivingList = async (order: InboundOrder) => {
     try {
-      downloadInboundReceivingList(order, products)
-      notifySuccess('已下载入库清单')
+      await downloadInboundReceivingList(order, products)
+      notifySuccess('已下载入库清单 PDF')
     } catch (error) {
       notifyIfUserError(error, '下载入库清单失败')
     }

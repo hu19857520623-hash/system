@@ -18,10 +18,11 @@ const item: SkuLabelItem = {
 }
 
 describe('sku label print rules', () => {
-  it('joins product code and warehouse code by default', () => {
-    expect(encodeSkuLabel(item, DEFAULT_SKU_LABEL_OPTIONS.encodings)).toBe('AEUD001 0002207EE8267')
+  it('uses product code by default', () => {
+    expect(DEFAULT_SKU_LABEL_OPTIONS.encodings).toEqual(['productCode'])
+    expect(encodeSkuLabel(item, DEFAULT_SKU_LABEL_OPTIONS.encodings)).toBe('AEUD001')
   })
   it('rejects a single code longer than the selected size limit', () => {
-    expect(validateSkuLabelPrint([{ ...item, warehouseCode: '1234567890123456' }], DEFAULT_SKU_LABEL_OPTIONS)).toContain('超过 70x30 允许的 15 位')
+    expect(validateSkuLabelPrint([{ ...item, productCode: '1234567890123456' }], DEFAULT_SKU_LABEL_OPTIONS)).toContain('超过 70x30 允许的 15 位')
   })
 })

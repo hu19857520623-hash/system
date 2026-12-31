@@ -9,6 +9,7 @@ import {
   type InboundReceivingListDoc,
 } from './inboundReceivingList'
 import { pageNotice } from '../utils/pageConfirm'
+import { buildInboundReceivingListPdf, inboundReceivingListPdfName } from './inboundReceivingListPdf'
 
 function productBySku(products: Product[], sku: string) {
   const token = String(sku || '').trim().toUpperCase()
@@ -82,15 +83,14 @@ export function printInboundReceivingList(order: InboundOrder, products: Product
   return true
 }
 
-export function downloadInboundReceivingList(order: InboundOrder, products: Product[]) {
-  const html = buildInboundReceivingListHtml(
+export async function downloadInboundReceivingList(order: InboundOrder, products: Product[]) {
+  const bytes = await buildInboundReceivingListPdf(
     buildOmsReceivingListDoc(order, products, getInboundOrdersSnapshot()),
   )
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }))
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = `入库清单_${order.inboundNo}.html`
+  anchor.download = inboundReceivingListPdfName(order.inboundNo)
   anchor.click()
-  URL.revokeObjectURL(url)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

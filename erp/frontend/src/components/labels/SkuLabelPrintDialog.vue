@@ -4,14 +4,12 @@ import { ElMessage } from 'element-plus'
 import { useAppStore } from '@/stores/app'
 import {
   SKU_LABEL_ENCODINGS,
-  SKU_LABEL_INFOS,
   SKU_LABEL_SIZES,
   encodeSkuLabel,
   loadSkuLabelDefaults,
   saveSkuLabelDefaults,
   validateSkuLabelPrint,
   type SkuLabelEncoding,
-  type SkuLabelInfoKey,
   type SkuLabelItem,
   type SkuLabelPrintOptions,
 } from '@/features/labels/skuLabelPrint'
@@ -58,12 +56,6 @@ function toggleEncoding(id: SkuLabelEncoding) {
     ? options.value.encodings.filter(item => item !== id)
     : [...options.value.encodings, id]
 }
-function toggleInfo(id: SkuLabelInfoKey) {
-  options.value.infos = options.value.infos.includes(id)
-    ? options.value.infos.filter(item => item !== id)
-    : [...options.value.infos, id]
-}
-
 async function confirm() {
   const message = validateSkuLabelPrint(visibleRows.value, options.value)
   if (message) {
@@ -153,12 +145,6 @@ async function confirm() {
         <span>打印编码:</span>
         <label v-for="item in SKU_LABEL_ENCODINGS" :key="item.id">
           <input type="checkbox" :checked="options.encodings.includes(item.id)" @change="toggleEncoding(item.id)" /> {{ item.label }}
-        </label>
-      </div>
-      <div class="option-row">
-        <span>产品信息链接:</span>
-        <label v-for="item in SKU_LABEL_INFOS" :key="item.id">
-          <input type="checkbox" :checked="options.infos.includes(item.id)" @change="toggleInfo(item.id)" /> {{ item.label }}
         </label>
       </div>
       <p class="remark">备注：SKU名称和打印条码数量,适合批量打印多个SKU条码使用</p>

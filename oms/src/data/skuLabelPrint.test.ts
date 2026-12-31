@@ -23,16 +23,17 @@ const item: SkuLabelItem = {
   description: '',
 }
 
-test('default encoding joins product code and warehouse code', () => {
-  assert.equal(encodeSkuLabel(item, DEFAULT_SKU_LABEL_OPTIONS.encodings), 'AEUD001 0002207EE8267')
+test('default encoding uses product code only', () => {
+  assert.deepEqual(DEFAULT_SKU_LABEL_OPTIONS.encodings, ['productCode'])
+  assert.equal(encodeSkuLabel(item, DEFAULT_SKU_LABEL_OPTIONS.encodings), 'AEUD001')
 })
 
-test('default combined encoding stays within the 70x30 preview example', () => {
+test('default product code stays within the 70x30 limit', () => {
   assert.equal(validateSkuLabelPrint([item], DEFAULT_SKU_LABEL_OPTIONS), '')
 })
 
 test('70x30 rejects a single code longer than 15 characters', () => {
-  const message = validateSkuLabelPrint([{ ...item, warehouseCode: '1234567890123456' }], DEFAULT_SKU_LABEL_OPTIONS)
+  const message = validateSkuLabelPrint([{ ...item, productCode: '1234567890123456' }], DEFAULT_SKU_LABEL_OPTIONS)
   assert.match(message, /超过 70x30 允许的 15 位/)
 })
 

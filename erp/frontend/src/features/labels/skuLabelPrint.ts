@@ -61,11 +61,11 @@ export const DEFAULT_SKU_LABEL_OPTIONS: SkuLabelPrintOptions = {
   fontSize: 12,
   action: 'exportPdf',
   size: '70x30',
-  encodings: ['productCodeWarehouse'],
+  encodings: ['productCode'],
   infos: [],
 }
 
-const STORAGE_PREFIX = 'sku-label-print-defaults:'
+const STORAGE_PREFIX = 'sku-label-print-defaults-v2:'
 
 export function skuLabelSizeMm(size: SkuLabelSize): { width: number; height: number; perPage: number } {
   if (size === '100x100') return { width: 100, height: 100, perPage: 1 }
@@ -147,8 +147,8 @@ export function loadSkuLabelDefaults(userKey: string): SkuLabelPrintOptions {
       fontSize: Number.isInteger(parsed.fontSize) ? Number(parsed.fontSize) : 12,
       action: parsed.action && ['print', 'exportPdf', 'printQr', 'exportQr'].includes(parsed.action) ? parsed.action : 'exportPdf',
       size: parsed.size && SKU_LABEL_SIZES.includes(parsed.size) ? parsed.size : '70x30',
-      encodings: Array.isArray(parsed.encodings) && parsed.encodings.length ? parsed.encodings : ['productCodeWarehouse'],
-      infos: Array.isArray(parsed.infos) ? parsed.infos : [],
+      encodings: Array.isArray(parsed.encodings) && parsed.encodings.length ? parsed.encodings : ['productCode'],
+      infos: [],
     }
   } catch {
     return { ...DEFAULT_SKU_LABEL_OPTIONS, encodings: [...DEFAULT_SKU_LABEL_OPTIONS.encodings], infos: [] }
@@ -161,7 +161,7 @@ export function saveSkuLabelDefaults(userKey: string, options: SkuLabelPrintOpti
     action: options.action,
     size: options.size,
     encodings: options.encodings,
-    infos: options.infos,
+    infos: [],
   }))
 }
 

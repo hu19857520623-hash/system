@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildInboundReceivingListHtml } from './inboundReceivingList'
+import { inboundReceivingListPdfName } from './inboundReceivingListPdf'
 
 test('inbound receiving list prints only the merged-SKU sheet', () => {
   const html = buildInboundReceivingListHtml({
@@ -24,4 +25,8 @@ test('inbound receiving list prints only the merged-SKU sheet', () => {
   assert.doesNotMatch(html, /Packing List/)
   assert.equal((html.match(/<section class="sheet">/g) || []).length, 1)
   assert.match(html, /总箱数: 2</)
+})
+
+test('inbound receiving list download uses a pdf filename', () => {
+  assert.equal(inboundReceivingListPdfName('IN-20260707001'), '入库清单_IN-20260707001.pdf')
 })
