@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-  <title>仓库 PDA 界面预览</title>
+  <title>仓库 PDA 入库重构界面预览（5 大独立作业入口）</title>
   <style>
     :root {
       --bg: #111418;
@@ -28,32 +28,42 @@
       background: #0b0d10;
       color: var(--text);
       display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 16px 40px;
+      gap: 18px;
+    }
+    .nav-bar {
+      display: flex;
       flex-wrap: wrap;
-      gap: 28px;
+      gap: 8px;
       justify-content: center;
-      align-items: flex-start;
-      padding: 28px 16px 48px;
     }
-    .hint {
-      width: 100%;
-      max-width: 420px;
-      color: var(--muted);
+    .nav-bar button {
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid rgba(255,255,255,.12);
+      border-radius: 8px;
+      padding: 8px 14px;
       font-size: 13px;
-      line-height: 1.6;
-      text-align: center;
+      cursor: pointer;
     }
-    .hint strong { color: var(--text); }
+    .nav-bar button.active {
+      background: var(--inbound);
+      color: #09131f;
+      font-weight: 700;
+      border-color: var(--inbound);
+    }
     .phone {
       width: 360px;
-      height: 720px;
+      height: 740px;
       background: var(--bg);
       border: 10px solid #2a3038;
       border-radius: 28px;
       overflow: hidden;
-      box-shadow: 0 24px 60px rgba(0,0,0,.45);
+      box-shadow: 0 24px 60px rgba(0,0,0,.55);
       display: flex;
       flex-direction: column;
-      position: relative;
     }
     .status-bar {
       height: 28px;
@@ -63,375 +73,340 @@
       display: flex;
       justify-content: space-between;
     }
-    .screen { flex: 1; overflow: auto; padding: 12px 16px 16px; }
-    .screen.hidden { display: none; }
-    h1 { font-size: 22px; margin: 0 0 4px; }
-    h2 { font-size: 20px; margin: 0; }
-    .sub { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
-    label { display: block; color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
-    input, select {
+    .screen { flex: 1; overflow-y: auto; padding: 12px 16px 20px; display: none; flex-direction: column; gap: 14px; }
+    .screen.active { display: flex; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 36px;
+    }
+    .topbar .back { color: var(--accent); font-size: 16px; background: none; border: 0; cursor: pointer; padding: 0; }
+    .topbar .title { color: var(--inbound); font-size: 21px; font-weight: 700; }
+    .topbar .action { color: var(--accent); font-size: 15px; font-weight: 600; background: none; border: 0; cursor: pointer; padding: 0; }
+    .topbar .action.err { color: var(--err); }
+    .lbl { color: var(--muted); font-size: 14px; font-weight: 600; margin-bottom: -6px; }
+    .lbl.strong { color: var(--text); font-size: 15px; }
+    .input-box {
       width: 100%;
-      background: transparent;
-      border: 1px solid #4a5563;
-      border-radius: 8px;
+      background: var(--surface);
+      border: 2px solid var(--accent);
+      border-radius: 10px;
       color: var(--text);
-      padding: 12px 10px;
-      font-size: 15px;
+      padding: 14px 12px;
+      font-size: 17px;
+      font-family: Consolas, monospace;
       outline: none;
     }
-    input:focus { border-color: var(--accent); }
-    .btn {
-      width: 100%;
-      height: 48px;
+    .input-box.idle { border-color: #4a5563; }
+    .input-box.disabled { background: var(--surface2); border-color: rgba(139,148,158,.2); color: var(--muted); }
+    .input-box.center { text-align: center; font-size: 24px; font-weight: 700; padding: 12px; }
+    .qty-row { display: flex; gap: 10px; align-items: center; }
+    .qty-btn {
+      width: 64px;
+      height: 54px;
       border: 0;
       border-radius: 10px;
-      background: var(--accent);
-      color: #1a1204;
-      font-size: 16px;
-      font-weight: 600;
-      margin-top: 12px;
+      background: var(--surface2);
+      color: var(--text);
+      font-size: 24px;
+      font-weight: 700;
       cursor: pointer;
     }
-    .btn.ok { background: var(--ok); }
-    .btn.ghost { background: var(--surface2); color: var(--text); }
-    .btn.warn { background: var(--warn); }
-    .lang-row { display:flex; gap:8px; margin: 8px 0 4px; }
-    .lang-btn {
-      flex:1; height:40px; border:0; border-radius:10px;
-      background: var(--surface2); color: var(--text); font-size:13px; cursor:pointer;
-    }
-    .lang-btn.on { background: var(--accent); color:#1a1204; font-weight:600; }
-    .mode-btn {
-      flex: 1; height: 32px; border: 0; border-radius: 8px;
-      background: var(--surface2); color: var(--muted); font-size: 13px; cursor: pointer;
-    }
-    .mode-btn.on { background: var(--accent); color:#1a1204; font-weight:600; }
-    .link { background: none; border: 0; color: var(--accent); font-size: 14px; cursor: pointer; }
-    .tile, .card, .line {
+    .card {
       background: var(--surface);
-      border-radius: 12px;
-      padding: 12px 14px;
-      margin-bottom: 8px;
+      border: 1px solid rgba(103,212,232,.35);
+      border-radius: 14px;
+      padding: 16px;
     }
-    .tile { cursor: pointer; }
-    .tile:hover, .line.sel { background: var(--surface2); }
-    .tile .t { font-size: 17px; font-weight: 600; }
-    .tile .d { font-size: 12px; color: var(--muted); margin-top: 2px; }
-    .tile.inbound { border: 1px solid rgba(77,163,255,.28); border-left: 5px solid var(--inbound); }
-    .tile.outbound { border: 1px solid rgba(255,159,67,.28); border-left: 5px solid var(--outbound); }
-    .tile.stocktake { border: 1px solid rgba(94,234,212,.28); border-left: 5px solid var(--stocktake); }
-    .tile.inbound .t { color: var(--inbound); }
-    .tile.outbound .t { color: var(--outbound); }
-    .tile.stocktake .t { color: var(--stocktake); }
-    .sec { color: var(--muted); font-size: 12px; margin: 14px 0 6px; }
-    .sec.inbound { color: var(--inbound); font-weight: 700; letter-spacing: .08em; }
-    .sec.outbound { color: var(--outbound); font-weight: 700; letter-spacing: .08em; }
-    .sec.stocktake { color: var(--stocktake); font-weight: 700; letter-spacing: .08em; }
-    .chip {
-      font-size: 12px;
-      padding: 3px 8px;
-      border-radius: 6px;
-      background: rgba(245, 197, 66, .2);
-      color: var(--warn);
+    .sku-big {
+      color: var(--sku);
+      font-size: 23px;
+      font-weight: 700;
+      font-family: Consolas, monospace;
+      letter-spacing: .5px;
     }
-    .chip.ok { background: rgba(61,220,151,.2); color: var(--ok); }
-    .kv { display: flex; justify-content: space-between; font-size: 13px; margin: 4px 0; }
-    .kv span { color: var(--muted); }
-    .banner {
-      background: rgba(61,220,151,.18);
-      color: var(--ok);
-      border-radius: 8px;
-      padding: 10px 12px;
-      font-size: 14px;
-      margin: 10px 0;
-    }
-    .device-status {
+    .prod-name { color: var(--text); font-size: 18px; font-weight: 600; margin-bottom: 6px; }
+    .counters {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      padding: 10px;
-      margin: 12px 0;
+      background: var(--surface2);
+      border-radius: 10px;
+      padding: 12px;
+      margin-top: 12px;
+      text-align: center;
+    }
+    .counters .k { color: var(--muted); font-size: 13px; }
+    .counters .v { font-size: 28px; font-weight: 700; margin-top: 2px; }
+    .counters .v.ok { color: var(--ok); }
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
       background: var(--surface);
-      border: 1px solid rgba(139,148,158,.25);
       border-radius: 12px;
+      padding: 14px 16px;
     }
-    .status-item { background: var(--surface2); border-radius: 8px; padding: 8px 10px; }
-    .status-item span { display:block; color:var(--muted); font-size:11px; }
-    .status-item b { display:block; color:var(--ok); font-size:13px; margin-top:2px; }
-    .qty { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
-    .qty button {
-      flex: 1; height: 40px; border: 0; border-radius: 8px;
-      background: var(--surface2); color: var(--text); font-size: 18px; cursor: pointer;
+    .kv-row .k { color: var(--muted); font-size: 15px; }
+    .kv-row .v { color: var(--text); font-size: 22px; font-weight: 700; }
+    .kv-row .v.ok { color: var(--ok); }
+    .dim-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    .dim-col { text-align: center; }
+    .dim-col span { display: block; color: var(--muted); font-size: 13px; margin-bottom: 4px; }
+    .hist-box {
+      background: var(--surface);
+      border: 1px solid rgba(61,220,151,.45);
+      border-radius: 12px;
+      padding: 14px;
     }
-    .qty .n { flex: 1.2; text-align: center; }
-    .qty .n b { font-size: 20px; display: block; }
-    .doc-card { position: relative; overflow: hidden; padding-left: 18px; border: 1px solid transparent; }
-    .doc-card::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 5px; background: currentColor; }
-    .doc-card.inbound { color: var(--inbound); border-color: rgba(77,163,255,.35); }
-    .doc-card.outbound { color: var(--outbound); border-color: rgba(255,159,67,.35); }
-    .doc-card.stocktake { color: var(--stocktake); border-color: rgba(94,234,212,.35); }
-    .entity-type { color: currentColor; font-size: 10px; font-weight: 800; letter-spacing: .12em; margin-bottom: 2px; }
-    .doc-number { color: var(--text); font-size: 17px; font-weight: 700; letter-spacing: .01em; }
-    .doc-card .kv { color: var(--text); }
-    .sku-card { background: var(--surface); border: 1px solid rgba(103,212,232,.25); border-radius: 10px; padding: 11px 12px; margin-bottom: 8px; }
-    .sku-card.sel { background: var(--surface2); border: 2px solid var(--sku); }
-    .sku-type { color: var(--sku); font-size: 10px; font-weight: 800; letter-spacing: .12em; }
-    .sku-code { color: var(--text); font-size: 17px; font-weight: 700; }
-    .location-row { display:flex; justify-content:space-between; align-items:center; margin-top:6px; font-size:12px; color:var(--muted); }
-    .location-row b { color:var(--text); font-size:14px; }
+    .hist-box .ok-lbl { color: var(--ok); font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+    .hist-box .row { display: flex; justify-content: space-between; align-items: center; }
+    .hist-box .dims { font-family: Consolas, monospace; font-size: 18px; font-weight: 700; }
+    .hist-box .re-btn {
+      background: transparent;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .btn-big {
+      width: 100%;
+      height: 54px;
+      border: 0;
+      border-radius: 12px;
+      background: var(--ok);
+      color: #062115;
+      font-size: 18px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .feedback {
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 15px;
+      font-weight: 600;
+      text-align: center;
+    }
+    .feedback.ok { background: rgba(61,220,151,.18); color: var(--ok); border: 1px solid rgba(61,220,151,.4); }
+    .feedback.err { background: rgba(255,107,107,.18); color: var(--err); border: 1px solid rgba(255,107,107,.4); }
+    .sec { color: var(--inbound); font-size: 13px; font-weight: 700; margin-top: 2px; }
+    .tile {
+      background: var(--surface);
+      border: 1px solid rgba(77,163,255,.3);
+      border-left: 4px solid var(--inbound);
+      border-radius: 12px;
+      padding: 13px 16px;
+      cursor: pointer;
+    }
+    .tile .t { color: var(--inbound); font-size: 18px; font-weight: 700; }
+    .tile .d { color: var(--muted); font-size: 12px; margin-top: 3px; }
+    .resume-chip {
+      background: rgba(61,220,151,.14);
+      color: var(--ok);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
-  <p class="hint">
-    这是 <strong>仓库 PDA</strong> 的界面预览，布局与 Android App 一致。<br />
-    点按钮可在登录 / 首页 / 入库 / 出库 / 盘点之间切换。要跑真机请用 Android Studio 打开 <code>pda/</code>。
-  </p>
+  <div class="nav-bar" id="navBar">
+    <button onclick="show('home')" data-id="home">入库首页（5入口）</button>
+    <button onclick="show('pallet_receive')" data-id="pallet_receive">1. 货盘入库</button>
+    <button onclick="show('pallet_putaway')" data-id="pallet_putaway">2. 货盘上架</button>
+    <button onclick="show('ecom_receive')" data-id="ecom_receive">3. 电商收货</button>
+    <button onclick="show('ecom_count_first')" data-id="ecom_count_first">4A. 电商清点（首次尺寸）</button>
+    <button onclick="show('ecom_count_hist')" data-id="ecom_count_hist">4B. 电商清点（历史尺寸）</button>
+    <button onclick="show('ecom_putaway')" data-id="ecom_putaway">5. 电商上架</button>
+  </div>
 
-  <div class="phone">
-    <div class="status-bar"><span>9:41</span><span>PDA · 仓库</span></div>
+  <div class="phone" id="phone">
+    <div class="status-bar"><span>PDA · WMS-JHB-01</span><span>15:46 · 100%</span></div>
 
-    <div id="login" class="screen">
-      <div class="lang-row">
-        <button class="lang-btn on" data-lang="zh">中文</button>
-        <button class="lang-btn" data-lang="en">English</button>
-        <button class="lang-btn" data-lang="af">Afrikaans</button>
+    <!-- 0. 入库管理首页（五大独立入口） -->
+    <section class="screen active" id="screen-home">
+      <div class="topbar">
+        <span style="font-size:20px;font-weight:700;">你好，仓库作业员</span>
+        <span class="action">设置</span>
       </div>
-      <h1 style="margin-top:16px" data-i18n="title">仓库 PDA</h1>
-      <p class="sub" data-i18n="subtitle">入库到仓 / 收货清点 / 上架 / 出库拣货 / 盘点</p>
-      <label data-i18n="user">用户名</label>
-      <input value="warehouse" />
-      <label data-i18n="pass">密码</label>
-      <input type="password" value="******" />
-      <button class="btn" onclick="go('home')" data-i18n="login">登录</button>
-      <p class="sub" style="margin-top:12px">仅仓库职位可登录。运营、销售等办公账号请使用电脑端。</p>
-    </div>
+      <div class="sec">入库 · 货盘业务</div>
+      <div class="tile" onclick="show('pallet_receive')">
+        <div class="t">货盘入库</div>
+        <div class="d">绑定入库单 → 扫 SKU 逐件/批量收货 → 确认收货</div>
+      </div>
+      <div class="tile" onclick="show('pallet_putaway')">
+        <div class="t">货盘上架</div>
+        <div class="d">扫 SKU → 输入数量 → 扫库位分批上架</div>
+      </div>
+      <div class="sec">入库 · 电商业务</div>
+      <div class="tile" onclick="show('ecom_receive')">
+        <div class="t">电商收货</div>
+        <div class="d">扫外箱标自动收货，跨单连续扫描</div>
+      </div>
+      <div class="tile" onclick="show('ecom_count_first')">
+        <div class="t">电商清点</div>
+        <div class="d">扫外箱标 → 填实收与尺寸 → 单箱立即待上架</div>
+      </div>
+      <div class="tile" onclick="show('ecom_putaway')">
+        <div class="t">电商上架</div>
+        <div class="d">扫外箱标 → 扫库位自动整箱上架</div>
+      </div>
+    </section>
 
-    <div id="home" class="screen hidden">
-      <div class="row">
+    <!-- 1. 货盘入库 -->
+    <section class="screen" id="screen-pallet_receive">
+      <div class="topbar">
+        <button class="back" onclick="show('home')">‹ 返回</button>
+        <span class="title">货盘入库</span>
+        <button class="action">换单</button>
+      </div>
+      <div class="lbl">扫描 SKU</div>
+      <input class="input-box" value="" placeholder="请扫描商品条码" readonly />
+      <div class="lbl">批量录入数量</div>
+      <div class="qty-row">
+        <button class="qty-btn">−</button>
+        <input class="input-box idle center" value="1" readonly style="flex:1;" />
+        <button class="qty-btn">＋</button>
+      </div>
+      <div class="card">
+        <div class="prod-name">黑色多功能收纳盒</div>
+        <div class="sku-big">SKU：ABC-001</div>
+        <div class="counters">
+          <div><div class="k">应收</div><div class="v">100</div></div>
+          <div><div class="k">实收</div><div class="v ok">98</div></div>
+        </div>
+      </div>
+      <div class="feedback ok">✓ 已收 ABC-001 +1 件（累计 98 件）</div>
+      <button class="btn-big">确认收货</button>
+    </section>
+
+    <!-- 2. 货盘上架 -->
+    <section class="screen" id="screen-pallet_putaway">
+      <div class="topbar">
+        <button class="back" onclick="show('home')">‹ 返回</button>
+        <span class="title">货盘上架</span>
+        <button class="action">换单</button>
+      </div>
+      <div class="lbl strong">① 扫描 SKU</div>
+      <input class="input-box idle" value="ABC-001" readonly />
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
         <div>
-          <h2>你好，张仓管</h2>
-          <p class="sub" style="margin:0">轻量仓库作业</p>
+          <div style="color:var(--muted);font-size:12px;">当前 SKU</div>
+          <div class="sku-big" style="font-size:20px;">ABC-001</div>
         </div>
-        <button class="link" onclick="go('settings')">设置</button>
-      </div>
-      <div class="lang-row">
-        <button class="lang-btn on" data-lang="zh">中文</button>
-        <button class="lang-btn" data-lang="en">English</button>
-        <button class="lang-btn" data-lang="af">Afrikaans</button>
-      </div>
-      <div class="device-status">
-        <div class="status-item"><span>仓库</span><b>JHB1</b></div>
-        <div class="status-item"><span>账号</span><b>warehouse</b></div>
-        <div class="status-item"><span>网络</span><b>已连接</b></div>
-        <div class="status-item"><span>扫码枪</span><b>已就绪</b></div>
-        <div class="status-item"><span>工位</span><b>工位A</b></div>
-      </div>
-      <label>作业仓库</label>
-      <select><option>JHB1 约翰内斯堡 (JHB1)</option></select>
-      <div class="sec inbound">入库 · INBOUND</div>
-      <div class="tile inbound" onclick="go('arrival')"><div class="t">到仓扫描</div><div class="d">扫入库单号后自动确认箱数</div></div>
-      <div class="tile inbound" onclick="go('receive')"><div class="t">确认箱数</div><div class="d">扫箱唛和 SKU</div></div>
-      <div class="tile inbound" onclick="go('qc')"><div class="t">清点</div><div class="d">扫 SKU 累加实收</div></div>
-      <div class="tile inbound" onclick="go('putaway')"><div class="t">上架</div><div class="d">扫 SKU 再扫库位</div></div>
-      <div class="sec outbound">出库 · OUTBOUND</div>
-      <div class="tile outbound" onclick="go('pick')"><div class="t">拣货</div><div class="d">仅扫本工位已分配的单，可按箱扫</div></div>
-      <div class="tile outbound" onclick="go('review')"><div class="t">复核</div><div class="d">扫 SKU 核对后提交</div></div>
-      <div class="sec stocktake">在库 · STOCKTAKE</div>
-      <div class="tile stocktake" onclick="go('stocktake')"><div class="t">盘点</div><div class="d">扫盘点单，按库位清点</div></div>
-    </div>
-
-    <div id="arrival" class="screen hidden">
-      <div class="row"><h2>到仓扫描</h2><button class="link" onclick="go('home')">返回</button></div>
-      <label>扫入库单号</label>
-      <input value="IN-20260819-0012" />
-      <button class="btn" onclick="go('receive')">提交扫描</button>
-      <div id="arr-ok" class="banner" style="display:none">IN-20260819-0012 到仓扫描成功，已进入确认箱数</div>
-      <div class="card doc-card inbound">
-        <div class="row"><div><div class="entity-type">入库单</div><div class="doc-number">IN-20260819-0012</div></div><span class="chip">已到仓</span></div>
-        <div class="kv"><span>仓库</span>JHB1</div>
-        <div class="kv"><span>件数</span>0 / 120</div>
-      </div>
-    </div>
-
-    <div id="receive" class="screen hidden">
-      <div class="row"><h2>确认箱数</h2><button class="link" onclick="go('home')">返回</button></div>
-      <label>扫箱唛或 SKU</label>
-      <input placeholder="扫描后自动提交" />
-      <div class="qty">
-        <button>−</button>
-        <div class="n"><span class="sub" style="margin:0">实收箱数 · 点数字可手填</span><b>1</b></div>
-        <button>+</button>
-      </div>
-      <div class="banner">[外箱标] BOX-03 → SKU-A×20（本单累计 60/120）</div>
-      <div class="card doc-card inbound">
-        <div class="row"><div><div class="entity-type">入库单</div><div class="doc-number">IN-20260819-0012</div></div><span class="chip">收货中</span></div>
-        <div class="kv"><span>外箱</span>3 / 6</div>
-      </div>
-      <div class="sku-card"><div class="sku-type">SKU</div><div class="sku-code">SKU-A</div><div class="sub" style="margin:0">应收 80 · 实收 60 · 待上架 60</div></div>
-      <div class="sku-card"><div class="sku-type">SKU</div><div class="sku-code">SKU-B</div><div class="sub" style="margin:0">应收 40 · 实收 0 · 待上架 0</div></div>
-    </div>
-
-    <div id="qc" class="screen hidden">
-      <div class="row"><h2>清点</h2><button class="link" onclick="go('home')">返回</button></div>
-      <label>扫 SKU</label>
-      <input value="SKU-A" />
-      <div class="qty">
-        <button>−</button>
-        <div class="n"><span class="sub" style="margin:0">每次件数</span><b>1</b></div>
-        <button>+</button>
-      </div>
-      <div class="banner">SKU-A +1（实收 61/80）</div>
-      <button class="btn ok">提交清点</button>
-      <div class="sku-card"><div class="sku-type">SKU</div><div class="sku-code">SKU-A</div><div class="sub" style="margin:0">应收 80 · 实收 61</div></div>
-      <div class="sku-card"><div class="sku-type">SKU</div><div class="sku-code">SKU-B</div><div class="sub" style="margin:0">应收 40 · 实收 40</div></div>
-    </div>
-
-    <div id="putaway" class="screen hidden">
-      <div class="row"><h2>上架</h2><button class="link" onclick="go('home')">返回</button></div>
-      <label>扫 SKU 或库位</label>
-      <input placeholder="先扫 SKU，再扫库位" />
-      <div class="card">
-        <strong>SKU-A</strong>
-        <label>库位</label>
-        <input value="A-01-03" />
-        <div class="qty">
-          <button>−</button>
-          <div class="n"><span class="sub" style="margin:0">上架数量</span><b>61</b></div>
-          <button>+</button>
+        <div style="text-align:right;">
+          <div style="color:var(--muted);font-size:12px;">待上架</div>
+          <div style="color:var(--ok);font-size:24px;font-weight:700;">98 件</div>
         </div>
-        <button class="btn ok">确认上架</button>
       </div>
-      <div class="sku-card sel"><div class="sku-type">SKU · 当前</div><div class="sku-code">SKU-A</div><div class="sub" style="margin:0">待上架 61</div></div>
-      <div class="sku-card"><div class="sku-type">SKU</div><div class="sku-code">SKU-B</div><div class="sub" style="margin:0">待上架 40</div></div>
-    </div>
+      <div class="lbl strong">② 输入上架数量</div>
+      <input class="input-box idle center" value="50" readonly />
+      <div class="lbl strong">③ 扫描库位</div>
+      <input class="input-box" value="" placeholder="请扫描库位（扫完自动上架）" readonly />
+      <div class="feedback ok">✓ 已识别 SKU ABC-001，待上架 98 件</div>
+    </section>
 
-    <div id="pick" class="screen hidden">
-      <div class="row"><h2>拣货</h2><button class="link" onclick="go('home')">返回</button></div>
-      <label>扫 SKU 或库位</label>
-      <input placeholder="扫已分配给出库单号，或扫 SKU / 库位" />
-      <div class="card doc-card outbound">
-        <div class="row"><div><div class="entity-type">拣货单</div><div class="doc-number">OUT-20260819-0088</div></div><span class="chip">拣货中</span></div>
-        <div class="kv"><span>客户</span>Acme</div>
-        <div class="kv"><span>仓库</span>JHB1</div>
-        <div class="kv"><span>工位</span>工位A · 张仓管</div>
+    <!-- 3. 电商收货 -->
+    <section class="screen" id="screen-ecom_receive">
+      <div class="topbar">
+        <button class="back" onclick="show('home')">‹ 返回</button>
+        <span class="title">电商收货</span>
+        <span style="width:42px;"></span>
       </div>
-      <div class="lang-row" style="margin:8px 0">
-        <button class="mode-btn on">按箱扫</button>
-        <button class="mode-btn">逐件扫</button>
+      <div class="lbl strong">请扫描外箱标</div>
+      <input class="input-box" value="" placeholder="扫描或输入外箱标" readonly />
+      <div class="card" style="padding:22px 18px;">
+        <div style="color:var(--muted);font-size:13px;margin-bottom:6px;">SKU 编码（自动识别 · 只读）</div>
+        <div class="sku-big" style="font-size:26px;">SKU：ABC-001</div>
       </div>
-      <p class="sub" style="margin:0 0 8px">扫一次 SKU 记本库位剩余件数，不必逐件</p>
-      <div class="sku-card sel">
-        <div class="row"><div><div class="sku-type">SKU · 当前</div><div class="sku-code">SKU-A</div></div><span class="chip ok">2/2</span></div>
-        <div class="location-row"><span>拣货库位</span><b>A-01-03</b></div>
-        <p class="sub" style="margin:6px 0 0">先扫库位，再扫 SKU；按箱一次记满 2</p>
-      </div>
-      <div class="sku-card">
-        <div class="row"><div><div class="sku-type">SKU</div><div class="sku-code">SKU-B</div></div><span class="chip">0/4</span></div>
-        <div class="location-row"><span>拣货库位</span><b>B-02-11</b></div>
-      </div>
-      <button class="btn ok">提交拣货</button>
-    </div>
+      <div class="feedback ok">✓ 收货成功</div>
+    </section>
 
-    <div id="review" class="screen hidden">
-      <div class="row"><h2>复核</h2><button class="link" onclick="go('home')">返回</button></div>
-      <label>扫 SKU 复核</label>
-      <input />
-      <div class="card doc-card outbound">
-        <div class="row"><div><div class="entity-type">复核单</div><div class="doc-number">OUT-20260819-0088</div></div><span class="chip">复核中</span></div>
+    <!-- 4A. 电商清点（首次无历史尺寸） -->
+    <section class="screen" id="screen-ecom_count_first">
+      <div class="topbar">
+        <button class="back" onclick="show('home')">‹ 返回</button>
+        <span class="title">电商清点</span>
+        <button class="action err">异常登记</button>
       </div>
-      <div class="sku-card"><div class="row"><div><div class="sku-type">SKU</div><div class="sku-code">SKU-A</div></div><span class="chip ok">2/2</span></div></div>
-      <div class="sku-card"><div class="row"><div><div class="sku-type">SKU</div><div class="sku-code">SKU-B</div></div><span class="chip">0/4</span></div></div>
-      <button class="btn ok">提交复核</button>
-    </div>
+      <div class="card" style="padding:14px 16px;">
+        <div class="sku-big" style="font-size:24px;">SKU：ABC-001</div>
+      </div>
+      <div class="kv-row">
+        <span class="k">预报数量</span>
+        <span class="v">100 件</span>
+      </div>
+      <div class="lbl strong">实收数量</div>
+      <input class="input-box center" value="98" readonly />
+      <div class="lbl strong">SKU 实测尺寸（cm）</div>
+      <div class="dim-grid">
+        <div class="dim-col"><span>长</span><input class="input-box idle center" style="font-size:19px;" value="20" readonly /></div>
+        <div class="dim-col"><span>宽</span><input class="input-box idle center" style="font-size:19px;" value="15" readonly /></div>
+        <div class="dim-col"><span>高</span><input class="input-box idle center" style="font-size:19px;" value="10" readonly /></div>
+      </div>
+      <button class="btn-big">确认清点</button>
+    </section>
 
-    <div id="stocktake" class="screen hidden">
-      <div class="row"><h2>盘点</h2><button class="link" onclick="go('home')">返回</button></div>
-      <label>扫盘点单号 / 库位 / SKU</label>
-      <input value="PD-20260903-0012" />
-      <div class="card doc-card stocktake">
-        <div class="row"><div><div class="entity-type">盘点单</div><div class="doc-number">PD-20260903-0012</div></div><span class="chip">盘点中</span></div>
-        <div class="kv"><span>仓库</span>JHB1</div>
-        <div class="kv"><span>范围</span>客户 ACME · 入库 2026-09-01 ~ 2026-09-03</div>
-        <div class="kv"><span>待盘</span>1 / 2</div>
+    <!-- 4B. 电商清点（已有历史尺寸 + 断点续作） -->
+    <section class="screen" id="screen-ecom_count_hist">
+      <div class="topbar">
+        <button class="back" onclick="show('home')">‹ 返回</button>
+        <span class="title">电商清点</span>
+        <button class="action err">异常登记</button>
       </div>
-      <div class="sku-card sel">
-        <div class="row"><div><div class="sku-type">SKU · 当前</div><div class="sku-code">SKU-A</div></div><span class="chip">待盘</span></div>
-        <div class="location-row"><span>库位</span><b>A-01-03</b></div>
+      <div class="card" style="padding:14px 16px;">
+        <div class="sku-big" style="font-size:24px;">SKU：ABC-001</div>
       </div>
-      <div class="sku-card">
-        <div class="row"><div><div class="sku-type">SKU</div><div class="sku-code">SKU-B</div></div><span class="chip ok">已盘</span></div>
-        <div class="location-row"><span>库位</span><b>B-02-11</b></div>
+      <div class="resume-chip">✓ 已恢复上次清点进度</div>
+      <div class="kv-row">
+        <span class="k">预报数量</span>
+        <span class="v">100 件</span>
       </div>
-      <div class="qty">
-        <button>−</button>
-        <div class="n"><span class="sub" style="margin:0">实盘数量</span><b>12</b></div>
-        <button>+</button>
+      <div class="lbl strong">实收数量</div>
+      <input class="input-box center" value="98" readonly />
+      <div class="hist-box">
+        <div class="ok-lbl">✓ 已有历史实测尺寸</div>
+        <div class="row">
+          <span class="dims">20 × 15 × 10 cm</span>
+          <span class="re-btn">重新测量</span>
+        </div>
       </div>
-      <button class="btn ok">提交实盘</button>
-    </div>
+      <button class="btn-big">确认清点</button>
+    </section>
 
-    <div id="settings" class="screen hidden">
-      <h2>设置</h2>
-      <div class="lang-row">
-        <button class="lang-btn on" data-lang="zh">中文</button>
-        <button class="lang-btn" data-lang="en">English</button>
-        <button class="lang-btn" data-lang="af">Afrikaans</button>
+    <!-- 5. 电商上架 -->
+    <section class="screen" id="screen-ecom_putaway">
+      <div class="topbar">
+        <button class="back" onclick="show('home')">‹ 返回</button>
+        <span class="title">电商上架</span>
+        <span style="width:42px;"></span>
       </div>
-      <div class="card">
-        <div class="kv"><span>账号</span>张仓管</div>
-        <div class="kv"><span>用户名</span>warehouse</div>
-        <div class="kv"><span>账号工位</span>工位A</div>
+      <div class="lbl strong">① 扫描外箱标</div>
+      <input class="input-box idle" value="RVTKL0001-261231-0001-1" readonly />
+      <div class="card" style="padding:18px 16px;">
+        <div class="sku-big" style="font-size:24px;">SKU：ABC-001</div>
       </div>
-      <div class="card">
-        <strong>本机工位</strong>
-        <label>设备工位</label>
-        <input value="工位A" maxlength="30" />
-        <p class="sub" style="margin:8px 0 0">共享 PDA 可在此标注。账号已绑工位时以账号为准。</p>
-      </div>
-      <div class="card">
-        <strong>主管设置</strong>
-        <label>服务器</label>
-        <input value="http://10.0.2.2:3000/api" />
-        <p class="sub" style="margin:8px 0 0">服务器配置仅主管可查看和修改。</p>
-      </div>
-      <button class="btn" onclick="go('home')">保存</button>
-      <button class="btn" style="background:#ff6b6b;color:#fff" onclick="go('login')">退出登录</button>
-      <button class="btn ghost" onclick="go('home')">返回</button>
-    </div>
+      <div class="lbl strong">② 扫描库位</div>
+      <input class="input-box" value="" placeholder="请扫描库位（自动整箱上架）" readonly />
+      <div class="feedback ok">✓ 上架成功（JHB-A-01-01 · 98 件）</div>
+    </section>
   </div>
 
   <script>
-    const i18n = {
-      zh: { title: '仓库 PDA', subtitle: '入库到仓 / 收货清点 / 上架 / 出库拣货 / 盘点', user: '用户名', pass: '密码', login: '登录' },
-      en: { title: 'Warehouse PDA', subtitle: 'Arrival / receiving / putaway / picking / stocktake', user: 'Username', pass: 'Password', login: 'Sign in' },
-      af: { title: 'Pakhuis PDA', subtitle: 'Aankoms / ontvangs / wegpak / pluk / telling', user: 'Gebruikersnaam', pass: 'Wagwoord', login: 'Meld aan' },
-    };
-    function setLang(code) {
-      document.querySelectorAll('.lang-btn').forEach((btn) => {
-        btn.classList.toggle('on', btn.getAttribute('data-lang') === code);
+    function show(id) {
+      document.querySelectorAll('.screen').forEach(el => el.classList.remove('active'));
+      const target = document.getElementById('screen-' + id) || document.getElementById('screen-home');
+      target.classList.add('active');
+      document.querySelectorAll('#navBar button').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.id === id);
       });
-      const t = i18n[code] || i18n.zh;
-      document.querySelectorAll('[data-i18n]').forEach((el) => {
-        const key = el.getAttribute('data-i18n');
-        if (t[key]) el.textContent = t[key];
-      });
+      location.hash = id;
     }
-    document.querySelectorAll('.lang-btn').forEach((btn) => {
-      btn.addEventListener('click', () => setLang(btn.getAttribute('data-lang')));
-    });
-    function go(id) {
-      document.querySelectorAll('.screen').forEach((el) => el.classList.add('hidden'));
-      document.getElementById(id).classList.remove('hidden');
-      if (location.hash !== '#' + id) location.hash = id;
-    }
-    window.addEventListener('hashchange', () => {
-      const id = location.hash.slice(1);
-      if (id && document.getElementById(id)) go(id);
-    });
-    if (location.hash) {
-      const id = location.hash.slice(1);
-      if (id && document.getElementById(id)) go(id);
-    }
+    const initial = location.hash.replace('#', '') || 'home';
+    show(initial);
   </script>
 </body>
 </html>

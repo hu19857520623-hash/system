@@ -361,9 +361,9 @@ fun KeyValue(label: String, value: String) {
 }
 
 @Composable
-fun RowScope.QtyButton(label: String, onClick: () -> Unit) {
+fun RowScope.QtyButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     Button(
-        onClick = onClick, modifier = Modifier.weight(1f).height(44.dp).focusProperties { canFocus = false },
+        onClick = onClick, enabled = enabled, modifier = Modifier.weight(1f).height(44.dp).focusProperties { canFocus = false },
         colors = ButtonDefaults.buttonColors(containerColor = PdaSurface2, contentColor = PdaText),
         shape = RoundedCornerShape(8.dp),
     ) { Text(label, fontSize = 18.sp) }

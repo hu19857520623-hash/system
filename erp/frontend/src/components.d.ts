@@ -21,6 +21,8 @@ declare module 'vue' {
     DashboardTrendChart: typeof import('./components/ui/DashboardTrendChart.vue')['default']
     DealServiceSelect: typeof import('./components/DealServiceSelect.vue')['default']
     DetailSheet: typeof import('./components/ui/DetailSheet.vue')['default']
+    EcomInboundPanels: typeof import('./components/inbound/EcomInboundPanels.vue')['default']
+    EcomOrderDetailTabs: typeof import('./components/inbound/EcomOrderDetailTabs.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
     ElAutocomplete: typeof import('element-plus/es')['ElAutocomplete']
     ElBadge: typeof import('element-plus/es')['ElBadge']

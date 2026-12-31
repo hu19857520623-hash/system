@@ -4,6 +4,7 @@ import { createHash } from 'crypto'
 import type { PrismaService } from '../../common/prisma/prisma.service'
 import type { InventoryMutationService } from '../../common/inventory/inventory-mutation.service'
 import { inboundMeasurementVersion } from './inbound-receiving-version.util'
+import { isCatalogPurchaseInbound } from './catalog-inbound.util'
 import { writeInboundActualToCatalog } from '../pricing/catalog-sync.util'
 import type { PutawayInboundDto } from './dto/inbound-putaway.dto'
 import { attachInboundWorkflowRevision, INBOUND_WAREHOUSE_ACTIONS } from './inbound-workflow-revision.util'
@@ -60,6 +61,8 @@ export async function runInboundPutaway(prisma: PrismaService, inventory: Invent
     for (const productId of ids) await tx.$queryRaw`SELECT id FROM product WHERE id = ${productId} FOR UPDATE`
     const products = await tx.product.findMany({ where: { id: { in: ids } } }), byId = new Map(products.map(product => [String(product.id), product]))
     if (inboundMeasurementVersion(order, products) !== request.expectedVersion) throw new ConflictException('实收、已上架数量或实测尺寸已变更，请重新读取最新进度后上架')
+    // 货盘入库全流程取消长宽高填写及强制校验
+    const isPalletOrder = order.businessMode === 'pallet' || await isCatalogPurchaseInbound(order, tx)
     const resolved = request.items.map(group => {
       const item = order.items.find(line => Number(line.id) === group.inboundItemId)
       if (!item) throw new BadRequestException('上架明细不属于本单，请重新读取原单')
@@ -67,7 +70,7 @@ export async function runInboundPutaway(prisma: PrismaService, inventory: Invent
       if (!Number.isSafeInteger(total) || total > remaining) throw new BadRequestException(`${item.sku} 上架数量超出实收剩余 ${Math.max(0, remaining)} 件`)
       const product = byId.get(String(item.productId))
       if (!product || product.sku !== item.sku) throw new BadRequestException('商品档案与入库明细不一致，请联系主管核对')
-      if (![product.measuredLengthCm, product.measuredWidthCm, product.measuredHeightCm].every(value => value != null && Number.isFinite(Number(value)) && Number(value) > 0)) throw new BadRequestException(`${item.sku} 上架前须先保存完整实测尺寸，请返回清点与测量`)
+      if (!isPalletOrder && ![product.measuredLengthCm, product.measuredWidthCm, product.measuredHeightCm].every(value => value != null && Number.isFinite(Number(value)) && Number(value) > 0)) throw new BadRequestException(`${item.sku} 上架前须先保存完整实测尺寸，请返回清点与测量`)
       return { group, item, total }
     })
     const codes = [...new Set(request.items.flatMap(group => group.lines.map(line => line.locationCode)))].sort()

@@ -206,11 +206,13 @@ for (const patch of [{ lineItems: 'broken' }, { lineItems: '{}' }, { attachments
   })
 }
 
-test('草稿计划校验保留原始数据，支持同SKU多箱和多个SKU同箱', () => {
-  const row = { ...data, totalQty: 7, skuCount: 2, boxCount: 2, lineItems: JSON.stringify([{ sku: 'A', qty: 2, boxNo: 1 }, { sku: 'A', qty: 3, boxNo: 2 }, { sku: 'B', name: '合法品名', qty: 2, boxNo: 2 }]), attachments: JSON.stringify([{ kind: '文件', fileName: 'file.pdf', url: 'data:application/pdf;base64,QQ==', uploadedAt: '2026-11-02' }]) }
+test('草稿计划校验保留原始数据，支持同SKU多箱并严格禁止多个SKU混装同箱', () => {
+  const row = { ...data, totalQty: 7, skuCount: 2, boxCount: 3, lineItems: JSON.stringify([{ sku: 'A', qty: 2, boxNo: 1 }, { sku: 'A', qty: 3, boxNo: 2 }, { sku: 'B', name: '合法品名', qty: 2, boxNo: 3 }]), attachments: JSON.stringify([{ kind: '文件', fileName: 'file.pdf', url: 'data:application/pdf;base64,QQ==', uploadedAt: '2026-11-02' }]) }
   const before = structuredClone(row), decoded = readInboundPlan(row)
   assert.equal(decoded.lineItems.length, 3); assert.equal(decoded.attachments.length, 1); assert.deepEqual(row, before)
   assert.deepEqual(readInboundPlan({ ...data, totalQty: 0, skuCount: 0, boxCount: 1, lineItems: null }), { lineItems: [], attachments: [] })
+  const mixed = { ...data, totalQty: 7, skuCount: 2, boxCount: 2, lineItems: JSON.stringify([{ sku: 'A', qty: 2, boxNo: 1 }, { sku: 'A', qty: 3, boxNo: 2 }, { sku: 'B', name: '合法品名', qty: 2, boxNo: 2 }]) }
+  assert.throws(() => readInboundPlan(mixed), /严禁混装箱/)
 })
 
 for (const patch of [

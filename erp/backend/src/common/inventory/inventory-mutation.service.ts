@@ -223,6 +223,30 @@ export class InventoryMutationService {
     if (stocks[0]) {
       await this.refreshAvgCost(tx, stocks[0].productId, stocks[0].warehouseCode)
     }
+    // 同步扣减该库位对应的按箱库存（FIFO），保留箱码与历史记录
+    if ((tx as any).inventoryBox && typeof (tx as any).inventoryBox.findMany === 'function') {
+      let boxRem = params.qty
+      const boxes = await tx.inventoryBox.findMany({
+        where: { locationId: params.locationId, sku: params.sku, remainingQty: { gt: 0 } },
+        orderBy: [{ putawayAt: 'asc' }, { id: 'asc' }],
+      })
+      for (const box of boxes) {
+        if (boxRem <= 0) break
+        const deduct = Math.min(boxRem, box.remainingQty)
+        const nextRem = box.remainingQty - deduct
+        const nextOut = box.outboundQty + deduct
+        const nextStatus = nextRem === 0 ? 'empty' : 'partial_out'
+        await tx.inventoryBox.update({
+          where: { id: box.id },
+          data: { remainingQty: nextRem, outboundQty: nextOut, inventoryStatus: nextStatus },
+        })
+        await tx.inboundCarton.updateMany({
+          where: { id: box.cartonId },
+          data: { remainingQty: nextRem, inventoryStatus: nextStatus },
+        })
+        boxRem -= deduct
+      }
+    }
     return lines
   }
 
@@ -341,6 +365,30 @@ export class InventoryMutationService {
           qty: params.qty,
         },
       })
+    }
+    // 同步回补该库位对应的按箱库存（LIFO回补最近扣减的箱）
+    if ((tx as any).inventoryBox && typeof (tx as any).inventoryBox.findMany === 'function') {
+      let restoreRem = params.qty
+      const boxes = await tx.inventoryBox.findMany({
+        where: { locationId: params.locationId, sku: params.sku, outboundQty: { gt: 0 } },
+        orderBy: [{ putawayAt: 'desc' }, { id: 'desc' }],
+      })
+      for (const box of boxes) {
+        if (restoreRem <= 0) break
+        const add = Math.min(restoreRem, box.outboundQty)
+        const nextRem = box.remainingQty + add
+        const nextOut = box.outboundQty - add
+        const nextStatus = nextOut === 0 ? 'in_stock' : 'partial_out'
+        await tx.inventoryBox.update({
+          where: { id: box.id },
+          data: { remainingQty: nextRem, outboundQty: nextOut, inventoryStatus: nextStatus },
+        })
+        await tx.inboundCarton.updateMany({
+          where: { id: box.cartonId },
+          data: { remainingQty: nextRem, inventoryStatus: nextStatus },
+        })
+        restoreRem -= add
+      }
     }
   }
 }

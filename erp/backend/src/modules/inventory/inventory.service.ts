@@ -1245,29 +1245,147 @@ export class InventoryService {
     })
 
     const productIds = [...new Set(rows.map((r) => r.productId))]
+    const locationIds = [...new Set(rows.map((r) => r.locationId))]
+    const [products, invBoxes] = await Promise.all([
+      productIds.length
+        ? this.prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, productName: true } })
+        : [],
+      locationIds.length && this.prisma.inventoryBox
+        ? this.prisma.inventoryBox.findMany({
+            where: {
+              locationId: { in: locationIds },
+              ...(q.sku ? { sku: q.sku } : {}),
+              ...(q.warehouseCode ? { warehouseCode: q.warehouseCode } : {}),
+            },
+            orderBy: [{ putawayAt: 'asc' }, { id: 'asc' }],
+          })
+        : [],
+    ])
+    const prodMap = new Map(products.map((p) => [Number(p.id), p.productName] as [number, string]))
+    const boxesByLocSku = new Map<string, any[]>()
+    for (const box of invBoxes) {
+      const key = `${box.locationId.toString()}::${box.sku}::${box.inboundNo || ''}`
+      const list = boxesByLocSku.get(key) || []
+      list.push({
+        id: Number(box.id),
+        boxCode: box.boxCode,
+        cartonId: Number(box.cartonId),
+        inboundId: Number(box.inboundId),
+        inboundNo: box.inboundNo,
+        customerCode: box.customerCode,
+        sku: box.sku,
+        locationCode: box.locationCode,
+        putawayQty: box.putawayQty,
+        outboundQty: box.outboundQty,
+        remainingQty: box.remainingQty,
+        inventoryStatus: box.inventoryStatus,
+        putawayAt: box.putawayAt,
+      })
+      boxesByLocSku.set(key, list)
+    }
+
+    return rows.map((r) => {
+      const key = `${r.locationId.toString()}::${r.sku}::${r.inboundNo || ''}`
+      const boxes = boxesByLocSku.get(key) || []
+      return {
+        id: Number(r.id),
+        productId: Number(r.productId),
+        sku: r.sku,
+        productName: prodMap.get(Number(r.productId)) || '',
+        warehouseCode: r.warehouseCode,
+        locationId: Number(r.locationId),
+        locationCode: r.locationCode,
+        qty: r.qty,
+        batchNo: r.batchNo,
+        inboundNo: r.inboundNo,
+        costRmb: r.costRmb != null ? Number(r.costRmb) : null,
+        seaFreightPerUnit: r.seaFreightPerUnit != null ? Number(r.seaFreightPerUnit) : null,
+        domesticFeePerUnit: r.domesticFeePerUnit != null ? Number(r.domesticFeePerUnit) : null,
+        unitCostRmb: r.unitCostRmb != null ? Number(r.unitCostRmb) : null,
+        receivedAt: r.receivedAt,
+        updatedAt: r.updatedAt,
+        boxCount: boxes.length,
+        boxes,
+      }
+    })
+  }
+
+  /** 按箱库存追踪与永久历史查询（包含已清空/历史归档箱） */
+  async queryBoxes(
+    q: PaginationDto & {
+      boxCode?: string
+      sku?: string
+      locationCode?: string
+      warehouseCode?: string
+      customerCode?: string
+      inboundNo?: string
+      inventoryStatus?: string
+      includeEmpty?: string
+      keyword?: string
+    },
+  ) {
+    const { page, pageSize } = getPagination(q)
+    const where: any = {}
+    if (q.boxCode?.trim()) where.boxCode = { contains: q.boxCode.trim().toUpperCase() }
+    if (q.sku?.trim()) where.sku = { contains: q.sku.trim() }
+    if (q.locationCode?.trim()) where.locationCode = { contains: q.locationCode.trim().toUpperCase() }
+    if (q.warehouseCode?.trim() && q.warehouseCode !== 'all') where.warehouseCode = q.warehouseCode.trim()
+    if (q.customerCode?.trim()) where.customerCode = { contains: q.customerCode.trim() }
+    if (q.inboundNo?.trim()) where.inboundNo = { contains: q.inboundNo.trim() }
+    if (q.inventoryStatus?.trim() && q.inventoryStatus !== 'all') {
+      where.inventoryStatus = q.inventoryStatus.trim()
+    } else if (q.includeEmpty === 'false' || q.includeEmpty === '0') {
+      where.remainingQty = { gt: 0 }
+    }
+    if (q.keyword?.trim()) {
+      const kw = q.keyword.trim()
+      where.OR = [
+        { boxCode: { contains: kw.toUpperCase() } },
+        { sku: { contains: kw } },
+        { locationCode: { contains: kw.toUpperCase() } },
+        { inboundNo: { contains: kw } },
+        { customerCode: { contains: kw } },
+      ]
+    }
+    const [rows, total] = await Promise.all([
+      this.prisma.inventoryBox.findMany({
+        where,
+        orderBy: [{ putawayAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      this.prisma.inventoryBox.count({ where }),
+    ])
+    const productIds = [...new Set(rows.map((r) => r.productId))]
     const products = productIds.length
       ? await this.prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, productName: true } })
       : []
     const prodMap = new Map(products.map((p) => [Number(p.id), p.productName] as [number, string]))
-
-    return rows.map((r) => ({
-      id: Number(r.id),
-      productId: Number(r.productId),
-      sku: r.sku,
-      productName: prodMap.get(Number(r.productId)) || '',
-      warehouseCode: r.warehouseCode,
-      locationId: Number(r.locationId),
-      locationCode: r.locationCode,
-      qty: r.qty,
-      batchNo: r.batchNo,
-      inboundNo: r.inboundNo,
-      costRmb: r.costRmb != null ? Number(r.costRmb) : null,
-      seaFreightPerUnit: r.seaFreightPerUnit != null ? Number(r.seaFreightPerUnit) : null,
-      domesticFeePerUnit: r.domesticFeePerUnit != null ? Number(r.domesticFeePerUnit) : null,
-      unitCostRmb: r.unitCostRmb != null ? Number(r.unitCostRmb) : null,
-      receivedAt: r.receivedAt,
-      updatedAt: r.updatedAt,
-    }))
+    return {
+      items: rows.map((b) => ({
+        id: Number(b.id),
+        boxCode: b.boxCode,
+        cartonId: Number(b.cartonId),
+        inboundId: Number(b.inboundId),
+        inboundNo: b.inboundNo,
+        customerCode: b.customerCode,
+        warehouseCode: b.warehouseCode,
+        locationId: Number(b.locationId),
+        locationCode: b.locationCode,
+        productId: Number(b.productId),
+        sku: b.sku,
+        productName: prodMap.get(Number(b.productId)) || '',
+        putawayQty: b.putawayQty,
+        outboundQty: b.outboundQty,
+        remainingQty: b.remainingQty,
+        inventoryStatus: b.inventoryStatus,
+        putawayAt: b.putawayAt,
+        updatedAt: b.updatedAt,
+      })),
+      total,
+      page,
+      pageSize,
+    }
   }
 
   private applyWarehouseQtyDelta(

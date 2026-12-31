@@ -198,6 +198,154 @@ class ErpClient(
                 .requireInboundSyncAcknowledged().requireExceptionReleaseReceipt(order.id, order.no)
         }
 
+    // ───────────── 电商按外箱独立作业接口 ─────────────
+
+    suspend fun ecomReceiveBox(
+        boxCode: String,
+        warehouseCode: String,
+        clientRequestId: String = UUID.randomUUID().toString(),
+    ): EcomReceiveBoxResult = withContext(Dispatchers.IO) {
+        val el = postJson(
+            "/inbound/ecom/boxes/receive",
+            mapOf(
+                "boxCode" to boxCode.trim().uppercase(),
+                "warehouseCode" to warehouseCode.trim(),
+                "clientRequestId" to clientRequestId,
+            ),
+        )
+        gson.fromJson(el, EcomReceiveBoxResult::class.java)
+    }
+
+    suspend fun ecomScanCount(
+        boxCode: String,
+        warehouseCode: String,
+        deviceId: String,
+        takeover: Boolean = false,
+    ): EcomScanCountResult = withContext(Dispatchers.IO) {
+        val el = postJson(
+            "/inbound/ecom/boxes/scan-count",
+            mapOf(
+                "boxCode" to boxCode.trim().uppercase(),
+                "warehouseCode" to warehouseCode.trim(),
+                "deviceId" to deviceId,
+                "takeover" to takeover,
+            ),
+        )
+        gson.fromJson(el, EcomScanCountResult::class.java)
+    }
+
+    suspend fun ecomSaveCountDraft(
+        boxCode: String,
+        warehouseCode: String,
+        countedQty: Int?,
+        lengthCm: Double?,
+        widthCm: Double?,
+        heightCm: Double?,
+        remeasure: Boolean,
+        currentStep: String,
+        deviceId: String,
+        expectedCartonVersion: Int?,
+        expectedDraftVersion: Int?,
+    ): EcomSaveDraftResult = withContext(Dispatchers.IO) {
+        val body = linkedMapOf<String, Any?>(
+            "warehouseCode" to warehouseCode.trim(),
+            "remeasure" to remeasure,
+            "currentStep" to currentStep,
+            "deviceId" to deviceId,
+        )
+        if (countedQty != null) body["countedQty"] = countedQty
+        if (lengthCm != null && lengthCm > 0) body["lengthCm"] = lengthCm
+        if (widthCm != null && widthCm > 0) body["widthCm"] = widthCm
+        if (heightCm != null && heightCm > 0) body["heightCm"] = heightCm
+        if (expectedCartonVersion != null) body["expectedCartonVersion"] = expectedCartonVersion
+        if (expectedDraftVersion != null) body["expectedDraftVersion"] = expectedDraftVersion
+        val el = postJson("/inbound/ecom/boxes/${boxCode.trim().uppercase().encodeUrl()}/count-draft", body)
+        gson.fromJson(el, EcomSaveDraftResult::class.java)
+    }
+
+    suspend fun ecomConfirmCount(
+        boxCode: String,
+        warehouseCode: String,
+        actualQty: Int,
+        lengthCm: Double?,
+        widthCm: Double?,
+        heightCm: Double?,
+        remeasure: Boolean,
+        expectedVersion: Int?,
+        deviceId: String,
+        clientRequestId: String = UUID.randomUUID().toString(),
+    ): EcomConfirmCountResult = withContext(Dispatchers.IO) {
+        val body = linkedMapOf<String, Any?>(
+            "warehouseCode" to warehouseCode.trim(),
+            "actualQty" to actualQty,
+            "remeasure" to remeasure,
+            "deviceId" to deviceId,
+            "clientRequestId" to clientRequestId,
+        )
+        if (lengthCm != null && lengthCm > 0) body["lengthCm"] = lengthCm
+        if (widthCm != null && widthCm > 0) body["widthCm"] = widthCm
+        if (heightCm != null && heightCm > 0) body["heightCm"] = heightCm
+        if (expectedVersion != null) body["expectedVersion"] = expectedVersion
+        val el = postJson("/inbound/ecom/boxes/${boxCode.trim().uppercase().encodeUrl()}/confirm-count", body)
+        gson.fromJson(el, EcomConfirmCountResult::class.java)
+    }
+
+    suspend fun ecomScanPutaway(
+        boxCode: String,
+        warehouseCode: String,
+    ): EcomScanPutawayResult = withContext(Dispatchers.IO) {
+        val el = postJson(
+            "/inbound/ecom/boxes/scan-putaway",
+            mapOf(
+                "boxCode" to boxCode.trim().uppercase(),
+                "warehouseCode" to warehouseCode.trim(),
+            ),
+        )
+        gson.fromJson(el, EcomScanPutawayResult::class.java)
+    }
+
+    suspend fun ecomPutawayBox(
+        boxCode: String,
+        locationCode: String,
+        warehouseCode: String,
+        expectedVersion: Int?,
+        clientRequestId: String = UUID.randomUUID().toString(),
+    ): EcomPutawayBoxResult = withContext(Dispatchers.IO) {
+        val body = linkedMapOf<String, Any?>(
+            "boxCode" to boxCode.trim().uppercase(),
+            "locationCode" to locationCode.trim().uppercase(),
+            "warehouseCode" to warehouseCode.trim(),
+            "clientRequestId" to clientRequestId,
+        )
+        if (expectedVersion != null) body["expectedVersion"] = expectedVersion
+        val el = postJson("/inbound/ecom/boxes/putaway", body)
+        gson.fromJson(el, EcomPutawayBoxResult::class.java)
+    }
+
+    suspend fun ecomGetBoxStatus(boxCode: String): EcomBoxStatusResult = withContext(Dispatchers.IO) {
+        val el = get("/inbound/ecom/boxes/${boxCode.trim().uppercase().encodeUrl()}/status")
+        gson.fromJson(el, EcomBoxStatusResult::class.java)
+    }
+
+    suspend fun ecomReportBoxException(
+        boxCode: String,
+        warehouseCode: String,
+        exceptionType: String,
+        description: String,
+        clientRequestId: String = UUID.randomUUID().toString(),
+    ): EcomReportExceptionResult = withContext(Dispatchers.IO) {
+        val el = postJson(
+            "/inbound/ecom/boxes/${boxCode.trim().uppercase().encodeUrl()}/exception",
+            mapOf(
+                "warehouseCode" to warehouseCode.trim(),
+                "exceptionType" to exceptionType,
+                "description" to description.trim(),
+                "clientRequestId" to clientRequestId,
+            ),
+        )
+        gson.fromJson(el, EcomReportExceptionResult::class.java)
+    }
+
     suspend fun outboundList(
         keyword: String? = null, status: String? = null, pickerId: Int? = null,
         warehouseCode: String? = null, pageSize: Int = 50, page: Int = 1,

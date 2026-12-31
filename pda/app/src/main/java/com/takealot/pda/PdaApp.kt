@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.takealot.pda.data.EcomCountDraftStore
 import com.takealot.pda.data.ErpClient
 import com.takealot.pda.data.LanguageStore
 import com.takealot.pda.data.PdaWorkJournal
@@ -18,6 +19,8 @@ class PdaApp : Application() {
         private set
     lateinit var language: LanguageStore
         private set
+    lateinit var ecomStore: EcomCountDraftStore
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -26,6 +29,7 @@ class PdaApp : Application() {
         workJournal = PdaWorkJournal(this, session)
         api = ErpClient(session, workJournal, isNetworkOnline = ::checkNetworkOnline)
         language = LanguageStore(this)
+        ecomStore = EcomCountDraftStore(this)
     }
 
     private fun checkNetworkOnline(): Boolean {

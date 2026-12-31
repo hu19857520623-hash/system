@@ -11,10 +11,24 @@ import { ApplyShipmentFreightDto, CreateErpShipmentDto, SaveInboundDraftDto, Shi
 import { MeasureInboundDto, RecordInboundCartonsDto, ScanInboundCartonDto, ScanInboundQcDto, SubmitInboundQcDto } from './dto/inbound-receiving.dto'
 import { PutawayInboundDto } from './dto/inbound-putaway.dto'
 import { InboundControlDto } from './dto/inbound-control.dto'
+import { EcomInboundService } from './ecom-inbound.service'
+import {
+  EcomConfirmCountDto,
+  EcomPutawayBoxDto,
+  EcomReceiveBoxDto,
+  EcomReportExceptionDto,
+  EcomResolveExceptionDto,
+  EcomSaveCountDraftDto,
+  EcomScanCountDto,
+  EcomScanPutawayDto,
+} from './dto/ecom-inbound.dto'
 
 @Controller('inbound')
 export class InboundController {
-  constructor(private readonly service: InboundService) {}
+  constructor(
+    private readonly service: InboundService,
+    private readonly ecom: EcomInboundService,
+  ) {}
 
   /** OMS P1：客户预约入库 ASN */
   @OmsBridge()
@@ -172,6 +186,152 @@ export class InboundController {
   @Post('catalog-bind')
   bindCatalogInbound(@Body() body: { scanCode: string; warehouseCode: string }, @CurrentUser('userId') userId: number) {
     return this.service.bindCatalogInbound(body, userId)
+  }
+
+  // ───────────── 电商按外箱独立作业流程（收货 / 清点 / 断点续作 / 上架 / 异常 / 差异 / 追溯） ─────────────
+
+  @RequireAnyPerm('inbound.receive', 'inbound.arrival_scan')
+  @Post('ecom/boxes/receive')
+  ecomReceiveBox(@Body() body: EcomReceiveBoxDto, @CurrentUser('userId') userId: number) {
+    return this.ecom.receiveBox(body, userId)
+  }
+
+  @RequirePerms('inbound.qc')
+  @Post('ecom/boxes/scan-count')
+  ecomScanCountBox(@Body() body: EcomScanCountDto, @CurrentUser('userId') userId: number) {
+    return this.ecom.scanCountBox(body, userId)
+  }
+
+  @RequirePerms('inbound.qc')
+  @Post('ecom/boxes/:boxCode/count-draft')
+  ecomSaveCountDraft(
+    @Param('boxCode') boxCode: string,
+    @Body() body: EcomSaveCountDraftDto,
+    @CurrentUser('userId') userId: number,
+  ) {
+    return this.ecom.saveCountDraft(boxCode, body, userId)
+  }
+
+  @RequirePerms('inbound.qc')
+  @Post('ecom/boxes/:boxCode/confirm-count')
+  ecomConfirmCount(
+    @Param('boxCode') boxCode: string,
+    @Body() body: EcomConfirmCountDto,
+    @CurrentUser('userId') userId: number,
+  ) {
+    return this.ecom.confirmCount(boxCode, body, userId)
+  }
+
+  @RequirePerms('inbound.putaway')
+  @Post('ecom/boxes/scan-putaway')
+  ecomScanPutawayBox(@Body() body: EcomScanPutawayDto) {
+    return this.ecom.scanPutawayBox(body)
+  }
+
+  @RequirePerms('inbound.putaway')
+  @Post('ecom/boxes/putaway')
+  ecomPutawayBox(
+    @Body() body: EcomPutawayBoxDto,
+    @CurrentUser('userId') userId: number,
+    @Headers('x-erp-client-ip') forwardedIp?: string,
+    @Ip() peerIp?: string,
+  ) {
+    return this.ecom.putawayBox(body, userId, auditClientIp(forwardedIp, peerIp))
+  }
+
+  @RequireAnyPerm('inbound.view', 'create_inbound.view', 'inventory_query.view', 'inbound.receive', 'inbound.qc', 'inbound.putaway')
+  @Get('ecom/boxes/search')
+  ecomSearchBoxes(
+    @Query()
+    q: PaginationDto & {
+      boxCode?: string
+      inboundNo?: string
+      sku?: string
+      customerCode?: string
+      warehouseCode?: string
+      workStatus?: string
+      keyword?: string
+    },
+  ) {
+    return this.ecom.searchBoxes(q)
+  }
+
+  @RequireAnyPerm('inbound.view', 'inbound.receive', 'inbound.qc', 'inbound.putaway', 'inbound.handle_exception', 'inventory_query.view')
+  @Get('ecom/boxes/:boxCode/status')
+  ecomGetBoxStatus(@Param('boxCode') boxCode: string) {
+    return this.ecom.getBoxStatus(boxCode)
+  }
+
+  @RequireAnyPerm('inbound.receive', 'inbound.qc', 'inbound.putaway', 'inbound.handle_exception')
+  @Post('ecom/boxes/:boxCode/exception')
+  ecomReportBoxException(
+    @Param('boxCode') boxCode: string,
+    @Body() body: EcomReportExceptionDto,
+    @CurrentUser('userId') userId: number,
+  ) {
+    return this.ecom.reportBoxException(boxCode, body, userId)
+  }
+
+  @RequireAnyPerm('create_inbound.label', 'inbound.view', 'inbound.receive', 'inbound.qc', 'inbound.putaway', 'inbound.handle_exception')
+  @Get('ecom/boxes/:boxCode/label')
+  @Header('Content-Type', 'application/pdf')
+  async ecomReprintBoxLabel(@Param('boxCode') boxCode: string, @Res() res: Response) {
+    const file = await this.ecom.reprintSingleBoxLabel(boxCode)
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(file.fileName)}"`)
+    res.send(file.content)
+  }
+
+  @RequireAnyPerm('inbound.view', 'inbound.handle_exception', 'inbound.qc', 'inbound.receive')
+  @Get('ecom/exceptions')
+  ecomListExceptions(
+    @Query()
+    q: PaginationDto & {
+      warehouseCode?: string
+      status?: string
+      exceptionType?: string
+      inboundNo?: string
+      boxCode?: string
+      keyword?: string
+    },
+  ) {
+    return this.ecom.listExceptions(q)
+  }
+
+  @RequirePerms('inbound.handle_exception')
+  @Post('ecom/exceptions/:exceptionId/resolve')
+  ecomResolveException(
+    @Param('exceptionId', ParseIntPipe) exceptionId: number,
+    @Body() body: EcomResolveExceptionDto,
+    @CurrentUser('userId') userId: number,
+  ) {
+    return this.ecom.resolveBoxException(exceptionId, body, userId)
+  }
+
+  @RequireAnyPerm('inbound.view', 'inbound.confirm_diff', 'inbound.handle_exception', 'create_inbound.view')
+  @Get('ecom/discrepancies')
+  ecomListDiscrepancies(
+    @Query()
+    q: PaginationDto & {
+      warehouseCode?: string
+      inboundNo?: string
+      boxCode?: string
+      customerCode?: string
+      sku?: string
+      discrepancyType?: string
+      acknowledged?: string
+      keyword?: string
+    },
+  ) {
+    return this.ecom.listDiscrepancies(q)
+  }
+
+  @RequireAnyPerm('inbound.view', 'inbound.confirm_diff', 'inbound.handle_exception')
+  @Post('ecom/discrepancies/:id/acknowledge')
+  ecomAcknowledgeDiscrepancy(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('userId') userId: number,
+  ) {
+    return this.ecom.acknowledgeDiscrepancy(id, userId)
   }
 
   @RequirePerms('create_inbound.label')

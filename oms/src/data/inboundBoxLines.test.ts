@@ -47,17 +47,20 @@ test('rejects missing SKU and invalid box counts or per-box quantities', () => {
   }
 })
 
-test('validates edited rows and permits different SKUs in one box', () => {
+test('validates edited rows and rejects mixed SKUs in one box', () => {
   const lines = buildInboundBoxLines([], input)
   lines[1] = { ...lines[1], boxNo: 1, sku: 'SKU-2', qty: 8 }
   lines[2].boxNo = 2
+  assert.match(validateInboundBoxLines(lines)!, /严禁混装箱/)
+  lines[1] = { ...lines[1], boxNo: 2, sku: 'SKU-2', qty: 8 }
+  lines[2].boxNo = 3
   assert.equal(validateInboundBoxLines(lines), undefined)
   lines[1].qty = 0
   assert.match(validateInboundBoxLines(lines)!, /第 2 行数量/)
   lines[1].qty = 8
   lines[1].boxNo = 1.5
   assert.match(validateInboundBoxLines(lines)!, /第 2 行箱号/)
-  lines[1].boxNo = 1
+  lines[1].boxNo = 2
   lines[1].sku = ''
   assert.match(validateInboundBoxLines(lines)!, /第 2 行.*SKU/)
 })

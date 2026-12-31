@@ -57,6 +57,7 @@ export const INBOUND_STATUS = {
   pending_receipt: { label: '在途', type: 'info' },
   arrived: { label: '已到仓', type: 'warning' },
   receiving: { label: '收货中', type: 'warning' },
+  partial_putaway: { label: '部分上架', type: 'warning' },
   pending_putaway: { label: '待上架', type: 'warning' },
   completed: { label: '已入库', type: 'success' },
   exception: { label: '异常', type: 'danger' },

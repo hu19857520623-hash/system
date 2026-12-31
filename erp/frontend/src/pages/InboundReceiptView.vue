@@ -18,6 +18,8 @@ import { inboundCustomerSku } from '@erp/shared/inbound-customer-sku'
 import { inboundRecordToSkuLabelItems } from '@/features/labels/skuLabelPrint'
 import { openSkuLabelPrint } from '@/features/labels/skuLabelPrintHost'
 import WarehouseControlDialog from '@/components/inbound/WarehouseControlDialog.vue'
+import EcomInboundPanels from '@/components/inbound/EcomInboundPanels.vue'
+import EcomOrderDetailTabs from '@/components/inbound/EcomOrderDetailTabs.vue'
 import { warehouseControlOptions, type WarehouseControlKind } from '@/utils/warehouseControl'
 import { MANUAL_ARRIVAL_STATUSES, recordedReceivedCartonCount } from '@/utils/manual-inbound-receive'
 import { readWarehouseAttempts, saveWarehouseAttempt, clearWarehouseAttempt, runWarehouseAttempt, recoverWarehouseAttemptFailure, type WarehouseAttempt } from '@/utils/warehouseOperation'
@@ -81,7 +83,12 @@ function endWarehouseAttempt(attempt: WarehouseAttempt) {
   warehouseNotice.value = '已结束这次未能入账的仓库作业。请先核对入库记录；若没有入账，可以重新填写后再提交。'
 }
 
-type StatusFilter = 'all' | 'in_transit' | 'arrived' | 'receiving' | 'putaway' | 'completed' | 'exception' | 'cancelled'
+type StatusFilter = 'all' | 'in_transit' | 'arrived' | 'receiving' | 'partial_putaway' | 'putaway' | 'completed' | 'exception' | 'cancelled'
+type PageTab = 'orders' | 'boxes' | 'discrepancies' | 'exceptions'
+
+const pageTab = ref<PageTab>('orders')
+const unreadDiscrepancies = ref(0)
+const pendingExceptions = ref(0)
 
 const filter = ref<StatusFilter>('all')
 const source = ref<InboundSourceFilter>('all')
@@ -100,6 +107,7 @@ const statusCounts = ref({
   in_transit: 0,
   arrived: 0,
   receiving: 0,
+  partial_putaway: 0,
   putaway: 0,
   completed: 0,
   exception: 0,
@@ -110,6 +118,7 @@ const STATUS_FILTER_QUERY: Record<Exclude<StatusFilter, 'all'>, string> = {
   in_transit: 'pending_receipt',
   arrived: 'arrived',
   receiving: 'receiving',
+  partial_putaway: 'partial_putaway',
   putaway: 'pending_putaway',
   completed: 'completed',
   exception: 'exception',
@@ -130,18 +139,12 @@ function parseCustomerRemark(remark?: string | null) {
   return userRemark
 }
 
-function qcStatusLabel(status?: string | null) {
-  if (status === 'pass') return '通过'
-  if (status === 'fail') return '异常'
-  if (status === 'pending') return '待检'
-  return status ? '待核对' : '—'
-}
-
 const filterTabs = computed(() => [
   { value: 'all' as const, label: '全部', count: statusCounts.value.all },
   { value: 'in_transit' as const, label: '在途', count: statusCounts.value.in_transit },
   { value: 'arrived' as const, label: '已到仓', count: statusCounts.value.arrived },
   { value: 'receiving' as const, label: '收货中', count: statusCounts.value.receiving },
+  { value: 'partial_putaway' as const, label: '部分上架', count: statusCounts.value.partial_putaway },
   { value: 'putaway' as const, label: '待上架', count: statusCounts.value.putaway },
   { value: 'completed' as const, label: '已入库', count: statusCounts.value.completed },
   { value: 'exception' as const, label: '异常', count: statusCounts.value.exception },
@@ -152,7 +155,7 @@ function statusTagType(status: string, displayStatus?: string) {
   const key = displayStatus || status
   if (key === 'exception') return 'danger'
   if (key === 'arrived') return 'warning'
-  if (key === 'receiving') return 'warning'
+  if (key === 'receiving' || key === 'partial_putaway') return 'warning'
   if (key === 'pending_putaway') return 'warning'
   if (key === 'completed') return 'success'
   return 'info'
@@ -167,6 +170,7 @@ const orderRows = computed(() =>
       : raw.items?.length ? `${inboundCustomerSku(raw.items[0], raw.omsCustomerCode)} 等 ${raw.items.length} SKU` : '—'
     const displayStatus = raw.displayStatus || raw.status
     const customerRemark = parseCustomerRemark(raw.remark)
+    const bs = raw.boxSummary || {}
     return {
       id: raw.id,
       inboundNo: raw.inboundNo,
@@ -174,6 +178,14 @@ const orderRows = computed(() =>
       warehouseNo: raw.warehouseNo || '',
       sku: skuLabel,
       qty,
+      businessMode: raw.businessMode || (raw.sourceKind === 'oms_customer' ? 'ecommerce' : 'pallet'),
+      forecastBoxCount: bs.forecastBoxCount ?? 0,
+      receivedBoxCount: bs.receivedBoxCount ?? 0,
+      countedBoxCount: bs.countedBoxCount ?? 0,
+      shelvedBoxCount: bs.shelvedBoxCount ?? 0,
+      exceptionBoxCount: bs.exceptionBoxCount ?? 0,
+      actualQty: bs.actualQty ?? (raw.items || []).reduce((s: number, i: any) => s + (i.actualQty ?? 0), 0),
+      putawayQty: bs.putawayQty ?? (raw.items || []).reduce((s: number, i: any) => s + (i.putawayQty ?? 0), 0),
       customerCode: raw.omsCustomerCode || '',
       source: inboundListSource(raw.sourceKind),
       readOnly: Boolean(raw.readOnly),
@@ -197,19 +209,26 @@ async function refreshCounts() {
     ['in_transit', 'pending_receipt'],
     ['arrived', 'arrived'],
     ['receiving', 'receiving'],
+    ['partial_putaway', 'partial_putaway'],
     ['putaway', 'pending_putaway'],
     ['completed', 'completed'],
     ['exception', 'exception'],
     ['cancelled', 'cancelled'],
   ]
   try {
-    const results = await Promise.all(
-      entries.map(([, status]) => inboundApi.list({ pageSize: 1, source: source.value, ...(keyword ? { keyword } : {}), ...(status ? { status } : {}) })),
-    )
+    const [results, diffMeta, excMeta] = await Promise.all([
+      Promise.all(
+        entries.map(([, status]) => inboundApi.list({ pageSize: 1, source: source.value, ...(keyword ? { keyword } : {}), ...(status ? { status } : {}) })),
+      ),
+      inboundApi.ecomListDiscrepancies({ pageSize: 1 }).catch(() => ({ unreadCount: 0 })),
+      inboundApi.ecomListExceptions({ pageSize: 1, status: 'pending' }).catch(() => ({ pendingCount: 0 })),
+    ])
     if (version !== countsReadVersion) return
     entries.forEach(([key], i) => {
       statusCounts.value[key] = results[i]?.total ?? 0
     })
+    unreadDiscrepancies.value = diffMeta?.unreadCount ?? 0
+    pendingExceptions.value = excMeta?.pendingCount ?? 0
   } catch (error) {
     if (version === countsReadVersion) countsReadError.value = `状态数量未能刷新，请重试后核对。${userFacingError(error)}`
   }
@@ -654,9 +673,24 @@ onMounted(async () => {
     </template>
 
     <div class="callout info">
-      <div class="callout-title">已到仓收货 · 清点 → 待上架</div>
-      <div class="callout-body">OMS 电商入库单同步到 ERP 后可收货上架，待同步的单据可查看。</div>
+      <div class="callout-title">货盘按 SKU 分批上架 · 电商按外箱独立流转（一箱一码，收一箱、清点一箱、上架一箱）</div>
+      <div class="callout-body">电商入库单按各箱实际状态自动汇总进度；异常箱独立隔离处理，不阻塞正常箱上架。</div>
     </div>
+
+    <el-tabs v-model="pageTab" style="margin-bottom: 12px">
+      <el-tab-pane :label="`入库单列表 (${statusCounts.all})`" name="orders" />
+      <el-tab-pane label="外箱追溯查询" name="boxes" />
+      <el-tab-pane :label="unreadDiscrepancies ? `数量差异通知 (${unreadDiscrepancies})` : '数量差异通知'" name="discrepancies" />
+      <el-tab-pane :label="pendingExceptions ? `异常箱管理 (${pendingExceptions})` : '异常箱管理'" name="exceptions" />
+    </el-tabs>
+
+    <EcomInboundPanels
+      v-if="pageTab !== 'orders'"
+      :mode="pageTab"
+      @counts-updated="(p) => { if (p.unreadDiscrepancies != null) unreadDiscrepancies = p.unreadDiscrepancies; if (p.pendingExceptions != null) pendingExceptions = p.pendingExceptions }"
+    />
+
+    <template v-else>
 
     <el-alert v-if="warehouseStorageError" :title="warehouseStorageError" type="error" :closable="false"><el-button @click="readPendingOperations">重新读取核对信息</el-button></el-alert>
     <el-alert v-if="listReadError" :title="listReadError" type="error" :closable="false"><el-button @click="load">重新读取列表</el-button></el-alert>
@@ -707,8 +741,16 @@ onMounted(async () => {
         <template #default="{ row }">{{ row.warehouseNo || '—' }}</template>
       </el-table-column>
       <el-table-column prop="sku" label="SKU" min-width="120" />
-      <el-table-column label="预期数量" width="90" align="right">
-        <template #default="{ row }">{{ row.qty.toLocaleString() }}</template>
+      <el-table-column label="预报/实收/上架件数" width="142" align="right">
+        <template #default="{ row }">{{ row.qty.toLocaleString() }} / {{ row.actualQty.toLocaleString() }} / {{ row.putawayQty.toLocaleString() }}</template>
+      </el-table-column>
+      <el-table-column label="外箱进度（收/点/上/异）" width="175" align="center">
+        <template #default="{ row }">
+          <span v-if="row.forecastBoxCount > 0" class="mono">
+            {{ row.forecastBoxCount }}箱 · {{ row.receivedBoxCount }}/{{ row.countedBoxCount }}/{{ row.shelvedBoxCount }}<span v-if="row.exceptionBoxCount" style="color:var(--el-color-danger);font-weight:700">/{{ row.exceptionBoxCount }}异</span>
+          </span>
+          <span v-else>—</span>
+        </template>
       </el-table-column>
       <el-table-column prop="customerRemark" label="客户备注" min-width="140" show-overflow-tooltip />
       <el-table-column prop="createdAt" label="创建时间" width="130" />
@@ -725,10 +767,11 @@ onMounted(async () => {
     </el-table>
     <el-empty v-if="!loading && !orderRows.length" description="暂无入库单" />
     <ListPagination v-model:page="page" v-model:page-size="pageSize" :total="listTotal" />
+    </template>
 
     <WarehouseControlDialog v-model="controlVisible" :inbound-id="controlInboundId" :initial-kind="controlKind" :busy="warehouseBusy" :attempt="controlAttempt" :error-text="warehouseNotice || warehouseStorageError" :submit-action="submitControl" :retry-action="retryControl" :end-action="endControl" />
 
-    <el-dialog v-model="detailVisible" :title="`入库详情 · ${detailOrder?.inboundNo || ''}`" width="760px" class="inbound-detail-dialog erp-detail" destroy-on-close>
+    <el-dialog v-model="detailVisible" :title="`入库详情 · ${detailOrder?.inboundNo || ''}`" width="980px" class="inbound-detail-dialog erp-detail" destroy-on-close>
       <div v-loading="detailLoading">
         <template v-if="detailOrder">
           <DetailSheet
@@ -766,35 +809,7 @@ onMounted(async () => {
             </el-descriptions-item>
           </el-descriptions>
 
-          <div class="detail-section-title">明细</div>
-          <el-table :data="detailOrder.items || []" border size="small">
-            <el-table-column prop="sku" label="SKU" min-width="150">
-              <template #default="{ row }">
-                <div class="sku-cell">
-                  <span class="mono">{{ inboundCustomerSku(row, detailOrder.omsCustomerCode) }}</span>
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column prop="productName" label="品名" min-width="140" show-overflow-tooltip />
-            <el-table-column prop="spec" label="规格" width="88" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.spec || '—' }}</template>
-            </el-table-column>
-            <el-table-column label="预期" width="80" align="right">
-              <template #default="{ row }">{{ row.expectedQty ?? 0 }}</template>
-            </el-table-column>
-            <el-table-column label="实收" width="80" align="right">
-              <template #default="{ row }">{{ row.actualQty ?? '—' }}</template>
-            </el-table-column>
-            <el-table-column label="差异" width="70" align="right">
-              <template #default="{ row }">{{ row.diffQty ?? 0 }}</template>
-            </el-table-column>
-            <el-table-column label="QC" width="80">
-              <template #default="{ row }">{{ qcStatusLabel(row.qcStatus) }}</template>
-            </el-table-column>
-            <el-table-column label="行备注" min-width="100" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.remark || row.qcRemark || '—' }}</template>
-            </el-table-column>
-          </el-table>
+          <EcomOrderDetailTabs :order="detailOrder" @refresh="openDetail(detailOrder)" />
 
           <template v-if="detailOrder.omsAttachments?.length">
             <div class="detail-section-title">OMS 上传附件</div>

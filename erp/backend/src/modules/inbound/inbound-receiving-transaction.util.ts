@@ -175,11 +175,17 @@ export async function runInboundReceiving(prisma: PrismaService, id: number, kin
           await tx.operationLog.create({ data: { operatorId: BigInt(operatorId), module: 'product', action: 'dimension_measure', targetType: 'product', targetId: item.sku, detail: { inboundNo: order.inboundNo, lengthCm: line.lengthCm, widthCm: line.widthCm, heightCm: line.heightCm } } })
         }
       }
-      const abnormal = resolved.some(({ line, item }) => line.qcStatus === 'fail' || line.actualQty !== item.expectedQty)
+      const totalActual = resolved.reduce((s, { line }) => s + line.actualQty, 0)
+      const hasFail = resolved.some(({ line }) => line.qcStatus === 'fail')
+      const hasQtyDiff = resolved.some(({ line, item }) => line.actualQty !== item.expectedQty)
+      // 货盘入库确认收货后直接进入待上架状态（支持按实收分批上架，保留差异数，无需尺寸）
+      const abnormal = catalogCount
+        ? hasFail || totalActual <= 0
+        : hasFail || hasQtyDiff
       const nextStatus = abnormal ? 'exception' : 'pending_putaway'
       await tx.inboundOrder.update({ where: { id: order.id }, data: { status: nextStatus, qcAt: new Date(), qcBy: BigInt(operatorId) } }); order.status = nextStatus
       response = { id, inboundNo: order.inboundNo, status: nextStatus, measuredCount: kind === 'qc-measure-submit' ? resolved.filter(({ line }) => line.actualQty > 0).length : 0,
-        message: abnormal ? '清点已保存，存在质检或数量差异，请核对后处理异常' : kind === 'qc-measure-submit' ? '清点与测量已保存，请继续上架' : '清点已提交，请由测量与上架岗位继续', order: summary(order), items: order.items.map(line => ({ id: Number(line.id), sku: line.sku, expectedQty: line.expectedQty, actualQty: line.actualQty, putawayQty: line.putawayQty, qcStatus: line.qcStatus })) }
+        message: abnormal ? '清点已保存，存在质检或数量差异，请核对后处理异常' : catalogCount ? '货盘收货确认成功，已进入待上架状态' : kind === 'qc-measure-submit' ? '清点与测量已保存，请继续上架' : '清点已提交，请由测量与上架岗位继续', order: summary(order), items: order.items.map(line => ({ id: Number(line.id), sku: line.sku, expectedQty: line.expectedQty, actualQty: line.actualQty, putawayQty: line.putawayQty, qcStatus: line.qcStatus })) }
     } else if (kind === 'measure') {
       const body = request as Extract<typeof request, { measureItems: unknown }>
       const resolved = body.measureItems.map(line => {

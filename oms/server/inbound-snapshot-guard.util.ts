@@ -69,9 +69,10 @@ export async function assertInboundSnapshot(tx: Pick<Prisma.TransactionClient, '
   const expected = items.reduce((sum, row) => sum + row.expectedQty, 0), received = items.reduce((sum, row) => sum + (row.actualQty || 0), 0)
   const status = ['pending_receipt', 'pending_push', 'push_failed', 'pushed'].includes(order.status) ? 'on_the_way'
     : ['arrived', 'receiving'].includes(order.status) ? 'receiving'
-      : order.status === 'pending_putaway' ? 'completed'
-        : ['completed', 'confirmed'].includes(order.status) ? 'shelved'
-          : order.status === 'cancelled' ? 'voided' : order.status
+      : order.status === 'partial_putaway' ? 'partial'
+        : order.status === 'pending_putaway' ? 'completed'
+          : ['completed', 'confirmed'].includes(order.status) ? 'shelved'
+            : order.status === 'cancelled' ? 'voided' : order.status
   if (data.status !== status || data.totalQty !== expected || data.receivedQty !== received || data.skuCount !== items.length || warehouse(data.warehouse) !== warehouse(order.warehouseCode)) throw conflict()
   const cartons = await tx.$queryRaw<{ id: bigint; boxSeq: number }[]>`SELECT id, box_seq AS boxSeq FROM inbound_carton WHERE inbound_id = ${order.id} ORDER BY box_seq`
   const cartonLines = await tx.$queryRaw<{ sku: string; qty: number; boxNo: number }[]>`SELECT i.sku, i.qty, c.box_seq AS boxNo FROM inbound_carton c JOIN inbound_carton_item i ON i.carton_id=c.id WHERE c.inbound_id = ${order.id} ORDER BY c.box_seq, i.id`

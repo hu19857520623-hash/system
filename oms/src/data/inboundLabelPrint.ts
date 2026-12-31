@@ -64,8 +64,10 @@ export function buildBoxLabelData(order: InboundOrder, customerCode?: string): B
           .map(line => ({ ...line, qty: splitQty(Math.max(0, Number(line.qty) || 0), boxTotal)[i] }))
           .filter(line => line.qty > 0)
       : byBox.get(boxNo)!
+    const persistedBoxCode = boxLines.find((line: any) => typeof line.boxCode === 'string' && line.boxCode.trim())?.boxCode?.trim()
     return {
       referenceNo,
+      cartonCode: persistedBoxCode || undefined,
       boxNo,
       warehouseCode,
       boxIndex: i + 1,

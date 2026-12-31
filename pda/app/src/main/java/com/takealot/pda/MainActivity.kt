@@ -24,7 +24,12 @@ import androidx.navigation.navArgument
 import com.takealot.pda.scan.ScanBroadcastReceiver
 import com.takealot.pda.scan.ScanBus
 import com.takealot.pda.ui.home.HomeScreen
+import com.takealot.pda.ui.inbound.EcomCountScreen
+import com.takealot.pda.ui.inbound.EcomPutawayScreen
+import com.takealot.pda.ui.inbound.EcomReceiveScreen
 import com.takealot.pda.ui.inbound.InboundScreen
+import com.takealot.pda.ui.inbound.PalletPutawayScreen
+import com.takealot.pda.ui.inbound.PalletReceiveScreen
 import com.takealot.pda.ui.login.LoginScreen
 import com.takealot.pda.ui.outbound.OutboundScreen
 import com.takealot.pda.ui.settings.SettingsScreen
@@ -81,7 +86,14 @@ private fun PdaNav(onLogout: () -> Unit) {
             )
         }
         composable("inbound/{mode}", arguments = listOf(navArgument("mode") { type = NavType.StringType })) {
-            InboundScreen(modeKey = it.arguments?.getString("mode") ?: "arrival", onBack = { nav.popBackStack() })
+            when (val mode = it.arguments?.getString("mode") ?: "ecom_receive") {
+                "pallet_receive" -> PalletReceiveScreen(onBack = { nav.popBackStack() })
+                "pallet_putaway" -> PalletPutawayScreen(onBack = { nav.popBackStack() })
+                "ecom_receive" -> EcomReceiveScreen(onBack = { nav.popBackStack() })
+                "ecom_count" -> EcomCountScreen(onBack = { nav.popBackStack() })
+                "ecom_putaway" -> EcomPutawayScreen(onBack = { nav.popBackStack() })
+                else -> InboundScreen(modeKey = mode, onBack = { nav.popBackStack() })
+            }
         }
         composable("outbound/{mode}", arguments = listOf(navArgument("mode") { type = NavType.StringType })) {
             OutboundScreen(modeKey = it.arguments?.getString("mode") ?: "pick", onBack = { nav.popBackStack() })

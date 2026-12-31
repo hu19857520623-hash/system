@@ -94,6 +94,7 @@ export interface InboundLineItem {
   name: string
   qty: number
   boxNo: number
+  boxCode?: string
   packType?: string
   stockType?: string
 }

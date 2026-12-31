@@ -341,6 +341,21 @@ export const inboundApi = {
   applySeaFreight: (id, data) => api.post(`/inbound/${id}/sea-freight`, data),
   clearSeaFreight: (id, data) => api.delete(`/inbound/${id}/sea-freight`, data),
   remove: (id) => api.delete(`/inbound/${id}`),
+  // 电商按箱作业与追溯接口
+  ecomReceiveBox: (data) => api.post('/inbound/ecom/boxes/receive', data),
+  ecomScanCount: (data) => api.post('/inbound/ecom/boxes/scan-count', data),
+  ecomSaveCountDraft: (boxCode, data) => api.post(`/inbound/ecom/boxes/${encodeURIComponent(boxCode)}/count-draft`, data),
+  ecomConfirmCount: (boxCode, data) => api.post(`/inbound/ecom/boxes/${encodeURIComponent(boxCode)}/confirm-count`, data),
+  ecomScanPutaway: (data) => api.post('/inbound/ecom/boxes/scan-putaway', data),
+  ecomPutawayBox: (data) => api.post('/inbound/ecom/boxes/putaway', data),
+  ecomSearchBoxes: (params) => api.get('/inbound/ecom/boxes/search', params),
+  ecomGetBoxStatus: (boxCode) => api.get(`/inbound/ecom/boxes/${encodeURIComponent(boxCode)}/status`),
+  ecomReportException: (boxCode, data) => api.post(`/inbound/ecom/boxes/${encodeURIComponent(boxCode)}/exception`, data),
+  ecomReprintBoxLabel: (boxCode) => downloadRequest(`/inbound/ecom/boxes/${encodeURIComponent(boxCode)}/label`),
+  ecomListExceptions: (params) => api.get('/inbound/ecom/exceptions', params),
+  ecomResolveException: (id, data) => api.post(`/inbound/ecom/exceptions/${id}/resolve`, data),
+  ecomListDiscrepancies: (params) => api.get('/inbound/ecom/discrepancies', params),
+  ecomAcknowledgeDiscrepancy: (id) => api.post(`/inbound/ecom/discrepancies/${id}/acknowledge`),
 }
 
 // ── 退件 ──
@@ -376,6 +391,7 @@ export const inventoryApi = {
   updateSkuCatalog: (id, data) => api.patch(`/inventory/sku-query/${id}`, data),
   skuHistory: (sku, params) => api.get(`/inventory/sku-query/${encodeURIComponent(sku)}/history`, params),
   byLocation: (params) => api.get('/inventory/by-location', params),
+  boxes: (params) => api.get('/inventory/boxes', params),
   addLocationStock: (data) => api.post('/inventory/by-location', data),
   changeLocationStock: (data) => api.post('/inventory/location-change', data),
   batchChangeLocationStock: (data) => api.post('/inventory/location-change/batch', data),

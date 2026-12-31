@@ -14,13 +14,21 @@ function array(raw: string | null | undefined, label: string): Record<string, un
 /** Decode without changing persisted bytes or silently turning bad plans into empty plans. */
 export function readInboundPlan(data: Plan, draftTotals = true) {
   const lineItems = array(data.lineItems, '入库货品'), attachments = array(data.attachments, '入库附件')
-  const boxes = new Set<number>(), skus = new Set<string>()
+  const boxes = new Set<number>(), skus = new Set<string>(), boxSkuMap = new Map<number, string>()
   let total = 0
   for (const [index, line] of lineItems.entries()) {
     if (typeof line.sku !== 'string' || !line.sku.trim() || !count(line.qty, 1)) throw bad(`第 ${index + 1} 行 SKU 和数量须有效，数量须为支持范围内的正整数`)
     const boxNo = line.boxNo ?? index + 1
     if (!count(boxNo, 1)) throw bad(`第 ${index + 1} 行箱号须为支持范围内的正整数`)
-    for (const field of ['name', 'packType', 'stockType']) if (line[field] != null && typeof line[field] !== 'string') throw bad(`第 ${index + 1} 行品名、包装和库存类型须为文本`)
+    for (const field of ['name', 'packType', 'stockType', 'boxCode']) if (line[field] != null && typeof line[field] !== 'string') throw bad(`第 ${index + 1} 行品名、包装、箱码和库存类型须为文本`)
+    const skuKey = line.sku.trim().toUpperCase()
+    if (draftTotals) {
+      const prevSku = boxSkuMap.get(boxNo)
+      if (prevSku && prevSku !== skuKey) {
+        throw bad(`第 ${boxNo} 箱包含多个不同 SKU，电商入库严禁混装箱，每箱只能装一种 SKU`)
+      }
+      boxSkuMap.set(boxNo, skuKey)
+    }
     boxes.add(boxNo); skus.add(line.sku.trim()); total += line.qty
   }
   if (!count(total)) throw bad('货品合计数量超出支持范围，请核对后保存')

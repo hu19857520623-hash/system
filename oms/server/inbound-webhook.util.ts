@@ -34,7 +34,7 @@ export async function receiveInboundStatus(db: { $transaction: any }, code: stri
     // A cancellation describes the last submission, not a subsequently saved plan.
     if (header.status === 'cancelled' && canonical.totalReceivedQty === 0 && items.every(row => !row.actualQty) && existing?.status === 'draft') return { skipped: '已取消预报的客户草稿已保留' }
     const lineItems = canonical.cartons?.some(box => box.items?.length)
-      ? canonical.cartons.flatMap(box => (box.items || []).map(item => ({ sku: item.sku, name: canonical.items.find(row => row.sku === item.sku)?.productName || item.sku, qty: item.qty, boxNo: box.boxSeq, packType: '自带包装', stockType: '以仓库为准' })))
+      ? canonical.cartons.flatMap(box => (box.items || []).map(item => ({ sku: item.sku, name: canonical.items.find(row => row.sku === item.sku)?.productName || item.sku, qty: item.qty, boxNo: box.boxSeq, boxCode: box.boxCode, packType: '自带包装', stockType: '以仓库为准' })))
       : canonical.items.map((item, index) => ({ sku: item.sku, name: item.productName || item.sku, qty: item.expectedQty, boxNo: index + 1, packType: '自带包装', stockType: '以仓库为准' }))
     const status = ['cancelled', 'voided'].includes(canonical.omsStatus) ? 'voided' : canonical.omsStatus
     const data = { customerId: customer.id, inboundNo: no, source: canonical.source || 'ERP回传', inboundType: ['自发头程', '中转入库', '退货入库'].includes(canonical.inboundType || '') ? canonical.inboundType! : '自发头程',

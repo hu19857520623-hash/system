@@ -81,6 +81,16 @@ const checks = [
   { table: 'erp_storage_rent_template', columns: ['id', 'name', 'billing_unit', 'price_per_cbm_per_day', 'price_per_piece_per_day', 'min_charge_per_day', 'free_storage_days'] },
   { table: 'erp_region_dispatch_rule', columns: ['id', 'code', 'label', 'shipping_method', 'enabled'] },
   { table: 'erp_customer_price_template_binding', columns: ['customer_id', 'region_code', 'template_id'] },
+  { table: 'inbound_order', columns: ['business_mode'] },
+  { table: 'product', columns: ['owner_customer_code'] },
+  { table: 'inbound_carton', columns: ['warehouse_code', 'customer_code', 'product_id', 'sku', 'forecast_qty', 'actual_qty', 'diff_qty', 'putaway_qty', 'remaining_qty', 'work_status', 'inventory_status', 'version'] },
+  { table: 'inbound_putaway_item', columns: ['carton_id', 'box_code'] },
+  { table: 'inbound_box_code_registry', columns: ['box_code', 'inbound_no', 'warehouse_code', 'status'] },
+  { table: 'inbound_carton_count_draft', columns: ['carton_id', 'box_code', 'counted_qty', 'draft_version'] },
+  { table: 'inbound_carton_discrepancy', columns: ['inbound_no', 'box_code', 'sku', 'forecast_qty', 'actual_qty', 'diff_qty', 'discrepancy_type'] },
+  { table: 'inbound_carton_exception', columns: ['inbound_no', 'box_code', 'exception_type', 'blocking', 'status'] },
+  { table: 'product_dimension_log', columns: ['product_id', 'sku', 'new_length_cm', 'new_width_cm', 'new_height_cm', 'change_type'] },
+  { table: 'inventory_box', columns: ['box_code', 'carton_id', 'inbound_no', 'location_code', 'sku', 'putaway_qty', 'remaining_qty', 'inventory_status'] },
 ]
 
 const prisma = new PrismaClient()

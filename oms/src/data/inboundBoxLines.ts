@@ -4,6 +4,7 @@ export interface InboundBoxLine {
   name: string
   qty: number
   boxNo: number
+  boxCode?: string
   packType: string
   stockType: string
 }
@@ -19,7 +20,7 @@ export function sortInboundBoxLines<T extends { boxNo: number }>(lines: readonly
 export function validateInboundBoxSequence(lines: readonly { boxNo: number }[]): string | undefined {
   const boxNos = [...new Set(lines.map(line => line.boxNo))].sort((a, b) => a - b)
   const missingIndex = boxNos.findIndex((boxNo, index) => boxNo !== index + 1)
-  if (missingIndex >= 0) return `箱号须从 1 连续编号，缺少 ${missingIndex + 1} 号箱。同箱多个 SKU 可使用相同箱号`
+  if (missingIndex >= 0) return `箱号须从 1 连续编号，缺少 ${missingIndex + 1} 号箱（每箱仅允许装一种 SKU，严禁混装箱）`
 }
 
 export function buildInboundBoxLines(
@@ -46,10 +47,17 @@ export function buildInboundBoxLines(
 }
 
 export function validateInboundBoxLines(lines: InboundBoxLine[]): string | undefined {
+  const boxSkuMap = new Map<number, string>()
   for (const [index, line] of lines.entries()) {
     if (!line.sku.trim()) return `第 ${index + 1} 行请输入 SKU`
     if (!positiveInteger(line.boxNo)) return `第 ${index + 1} 行箱号必须为正整数`
     if (!positiveInteger(line.qty)) return `第 ${index + 1} 行数量必须为正整数`
+    const skuKey = line.sku.trim().toUpperCase()
+    const existingSku = boxSkuMap.get(line.boxNo)
+    if (existingSku && existingSku !== skuKey) {
+      return `第 ${line.boxNo} 箱包含多个不同 SKU（${existingSku}、${skuKey}），电商入库严禁混装箱，每箱只能装一种 SKU`
+    }
+    boxSkuMap.set(line.boxNo, skuKey)
   }
   if (!Number.isSafeInteger(lines.reduce((total, line) => total + line.qty, 0))) return '货品总数量超出支持范围'
   return validateInboundBoxSequence(lines)

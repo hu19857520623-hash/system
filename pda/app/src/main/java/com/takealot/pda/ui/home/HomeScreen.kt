@@ -63,12 +63,20 @@ fun HomeScreen(onInbound: (String) -> Unit, onOutbound: (String) -> Unit, onStoc
     val scannerReady by ScanBus.receiverActive.collectAsState()
     val scannerHealth by ScanBus.health.collectAsState()
     val scanRecords by PdaApp.instance.workJournal.scanRecords.collectAsState()
+    val ecomDrafts by PdaApp.instance.ecomStore.drafts.collectAsState()
     val visibleRecords = scanRecords.filter(PdaApp.instance.workJournal::canSeeRecord)
-    val pendingSync = visibleRecords.count { it.state == "pending" }
-    val failedScans = visibleRecords.count { it.state == "failed" }
+    val pendingSync = visibleRecords.count { it.state == "pending" } + ecomDrafts.count { it.syncState == "pending" }
+    val failedScans = visibleRecords.count { it.state == "failed" } + ecomDrafts.count { it.syncState == "conflict" }
     var warehouseRequest by remember { mutableStateOf(0) }
     var warehouseLoading by remember { mutableStateOf(true) }
     var warehouseError by remember { mutableStateOf(false) }
+
+    // 网络恢复后自动同步电商清点本地待同步草稿
+    LaunchedEffect(networkOnline, warehouseCode) {
+        if (networkOnline && warehouseCode.isNotBlank() && ecomDrafts.any { it.syncState == "pending" }) {
+            PdaApp.instance.ecomStore.syncPendingDrafts(api, warehouseCode, session.userId)
+        }
+    }
 
     LaunchedEffect(warehouseRequest) {
         warehouseLoading = true
@@ -175,12 +183,44 @@ fun HomeScreen(onInbound: (String) -> Unit, onOutbound: (String) -> Unit, onStoc
                 }
             }
         }
-        Text("${tr("inbound")} · INBOUND", color = PdaInbound, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
-        WorkTile(tr("catalog_inbound"), tr("catalog_inbound_hint"), PdaInbound, session.hasPerm("inbound.arrival_scan") && session.hasPerm("inbound.qc") && warehouseCode.isNotBlank(), warehouseCode.isBlank()) { onInbound("catalog") }
-        WorkTile(tr("arrival"), tr("arrival_hint"), PdaInbound, session.hasPerm("inbound.arrival_scan") && warehouseCode.isNotBlank(), warehouseCode.isBlank()) { onInbound("arrival") }
-        WorkTile(tr("receive"), tr("receive_hint"), PdaInbound, session.hasPerm("inbound.receive") && warehouseCode.isNotBlank(), warehouseCode.isBlank()) { onInbound("receive") }
-        WorkTile(tr("qc"), tr("qc_hint"), PdaInbound, session.hasPerm("inbound.qc") && warehouseCode.isNotBlank(), warehouseCode.isBlank()) { onInbound("qc") }
-        WorkTile(tr("putaway"), tr("putaway_hint"), PdaInbound, session.hasPerm("inbound.putaway") && warehouseCode.isNotBlank(), warehouseCode.isBlank()) { onInbound("putaway") }
+        Text("${tr("inbound")} · 货盘业务", color = PdaInbound, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+        WorkTile(
+            tr("pallet_receive"),
+            tr("pallet_receive_hint"),
+            PdaInbound,
+            (session.hasPerm("inbound.arrival_scan") || session.hasPerm("inbound.qc")) && warehouseCode.isNotBlank(),
+            warehouseCode.isBlank(),
+        ) { onInbound("pallet_receive") }
+        WorkTile(
+            tr("pallet_putaway"),
+            tr("pallet_putaway_hint"),
+            PdaInbound,
+            session.hasPerm("inbound.putaway") && warehouseCode.isNotBlank(),
+            warehouseCode.isBlank(),
+        ) { onInbound("pallet_putaway") }
+
+        Text("${tr("inbound")} · 电商业务", color = PdaInbound, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+        WorkTile(
+            tr("ecom_receive"),
+            tr("ecom_receive_hint"),
+            PdaInbound,
+            (session.hasPerm("inbound.receive") || session.hasPerm("inbound.arrival_scan")) && warehouseCode.isNotBlank(),
+            warehouseCode.isBlank(),
+        ) { onInbound("ecom_receive") }
+        WorkTile(
+            tr("ecom_count"),
+            tr("ecom_count_hint"),
+            PdaInbound,
+            session.hasPerm("inbound.qc") && warehouseCode.isNotBlank(),
+            warehouseCode.isBlank(),
+        ) { onInbound("ecom_count") }
+        WorkTile(
+            tr("ecom_putaway"),
+            tr("ecom_putaway_hint"),
+            PdaInbound,
+            session.hasPerm("inbound.putaway") && warehouseCode.isNotBlank(),
+            warehouseCode.isBlank(),
+        ) { onInbound("ecom_putaway") }
         Text("${tr("outbound")} · OUTBOUND", color = PdaOutbound, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
         WorkTile(tr("pick"), tr("pick_hint"), PdaOutbound, session.hasPerm("outbound.pick") && warehouseCode.isNotBlank(), warehouseCode.isBlank()) { onOutbound("pick") }
         WorkTile(tr("review"), tr("review_hint"), PdaOutbound, session.hasPerm("outbound.pack") && warehouseCode.isNotBlank(), warehouseCode.isBlank()) { onOutbound("review") }

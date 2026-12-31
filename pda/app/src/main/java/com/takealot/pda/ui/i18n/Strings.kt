@@ -10,7 +10,12 @@ fun tr(key: String, vararg args: Any): String {
 
 private val translations = mapOf(
     "zh" to mapOf(
-        "catalog_inbound" to "货盘入库", "catalog_inbound_hint" to "扫入库单绑定 → 输入件数扫 SKU → 上架",
+        "catalog_inbound" to "货盘入库", "catalog_inbound_hint" to "绑定入库单 → 扫 SKU 累计实收 → 确认收货",
+        "pallet_receive" to "货盘入库", "pallet_receive_hint" to "绑定入库单 → 扫 SKU 逐件/批量收货 → 确认收货",
+        "pallet_putaway" to "货盘上架", "pallet_putaway_hint" to "扫 SKU → 输入数量 → 扫库位分批上架",
+        "ecom_receive" to "电商收货", "ecom_receive_hint" to "扫外箱标自动收货，跨单连续扫描",
+        "ecom_count" to "电商清点", "ecom_count_hint" to "扫外箱标 → 填实收与尺寸 → 单箱立即待上架",
+        "ecom_putaway" to "电商上架", "ecom_putaway_hint" to "扫外箱标 → 扫库位自动整箱上架",
         "settings" to "设置", "language" to "语言", "greeting" to "你好，%s", "light_work" to "轻量仓库作业",
         "work_warehouse" to "作业仓库", "no_warehouse" to "未选择仓库", "resume" to "继续未完成作业",
         "inbound" to "入库", "outbound" to "出库", "arrival" to "电商入库", "arrival_hint" to "扫入库单号后自动确认箱数",
@@ -25,7 +30,12 @@ private val translations = mapOf(
         "scan_inbound" to "扫入库单号", "scan_carton" to "扫箱唛", "scan_carton_or_sku" to "扫箱唛或 SKU", "scan_sku" to "扫 SKU 或条码", "scan_sku_location" to "扫 SKU / 条码或库位", "scan_outbound" to "扫出库单号",
     ),
     "en" to mapOf(
-        "catalog_inbound" to "Catalog inbound", "catalog_inbound_hint" to "Bind order → enter quantity and scan SKU → putaway",
+        "catalog_inbound" to "Pallet inbound", "catalog_inbound_hint" to "Bind order → scan SKU → confirm receipt",
+        "pallet_receive" to "Pallet inbound", "pallet_receive_hint" to "Bind order → scan SKU (single/batch) → confirm",
+        "pallet_putaway" to "Pallet putaway", "pallet_putaway_hint" to "Scan SKU → enter qty → scan bin",
+        "ecom_receive" to "E-com receive", "ecom_receive_hint" to "Scan box label to receive continuously",
+        "ecom_count" to "E-com count", "ecom_count_hint" to "Scan box → count qty & dims → ready for putaway",
+        "ecom_putaway" to "E-com putaway", "ecom_putaway_hint" to "Scan box → scan bin for full-box putaway",
         "settings" to "Settings", "language" to "Language", "greeting" to "Hello, %s", "light_work" to "Warehouse operations",
         "work_warehouse" to "Working warehouse", "no_warehouse" to "No warehouse selected", "resume" to "Resume unfinished work",
         "inbound" to "Inbound", "outbound" to "Outbound", "arrival" to "Arrival scan", "arrival_hint" to "Scan inbound no., then confirm cartons",

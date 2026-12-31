@@ -251,6 +251,7 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
                   <thead className="bg-surface-muted text-text-muted">
                     <tr>
                       <th className="px-2 py-1.5 text-left font-medium">箱号</th>
+                      <th className="px-2 py-1.5 text-left font-medium">外箱标（系统生成）</th>
                       <th className="px-2 py-1.5 text-left font-medium">SKU</th>
                       <th className="px-2 py-1.5 text-left font-medium">产品</th>
                       <th className="px-2 py-1.5 text-right font-medium">数量</th>
@@ -261,6 +262,9 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
                     {sortInboundBoxLines(order.lineItems).map((line, index) => (
                       <tr key={`${line.sku}-${line.boxNo}-${index}`} className="border-t border-border-light">
                         <td className="px-2 py-1.5 text-text-secondary">{line.boxNo}</td>
+                        <td className="px-2 py-1.5 text-text-secondary">
+                          {line.boxCode ? <MonoCode>{line.boxCode}</MonoCode> : <span className="text-[11px] text-text-muted">提交后自动生成</span>}
+                        </td>
                         <td className="px-2 py-1.5"><MonoCode>{displaySku(line.sku, order.customerId)}</MonoCode></td>
                         <td className="px-2 py-1.5 text-text-primary">{line.name}</td>
                         <td className="px-2 py-1.5 text-right font-semibold text-text-primary">{line.qty}</td>

@@ -98,6 +98,25 @@ export class InventoryController {
     return this.service.queryByLocation(q)
   }
 
+  @RequireAnyPerm('inventory_query.view', 'inventory_query.detail', 'outbound.view', 'inbound.view')
+  @Get('boxes')
+  queryBoxes(
+    @Query()
+    q: PaginationDto & {
+      boxCode?: string
+      sku?: string
+      locationCode?: string
+      warehouseCode?: string
+      customerCode?: string
+      inboundNo?: string
+      inventoryStatus?: string
+      includeEmpty?: string
+      keyword?: string
+    },
+  ) {
+    return this.service.queryBoxes(q)
+  }
+
   @RequirePerms('inventory_query.adjust')
   @Post('by-location')
   addLocationStock(

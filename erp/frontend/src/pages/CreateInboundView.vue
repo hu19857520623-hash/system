@@ -1259,16 +1259,6 @@ async function submitCreate() {
     ElMessage.warning(displaySkuText(`SKU「${displaySku(badPack)}」请填写入库箱数与每箱数量`))
     return
   }
-  const missingDim = validLines.find((l) => ![l.lengthCm, l.widthCm, l.heightCm].every(v => Number.isFinite(v) && v > 0))
-  if (missingDim) {
-    ElMessage.warning(displaySkuText(`请填写 SKU「${displaySku(missingDim)}」的单件长、宽、高（cm）`))
-    return
-  }
-  const missingWeight = validLines.find((l) => !Number.isFinite(l.weightKg) || l.weightKg <= 0)
-  if (missingWeight) {
-    ElMessage.warning(displaySkuText(`请填写 SKU「${displaySku(missingWeight)}」的单件重量（kg）`))
-    return
-  }
   const skuTotals = new Map<string, number>()
   for (const l of validLines) {
     skuTotals.set(l.sku, (skuTotals.get(l.sku) || 0) + lineTotalQty(l))
@@ -1299,8 +1289,14 @@ async function submitCreate() {
     warehouseCode: createForm.value.destWarehouseCode,
     warehouseNo: createForm.value.warehouseNo.trim(),
     remark: buildRemark(),
-    items: validLines.map(l => ({ productId: l.productId, sku: l.sku, productName: l.productName, expectedQty: lineTotalQty(l), remark: l.remark || undefined,
-      lengthCm: Number(l.lengthCm), widthCm: Number(l.widthCm), heightCm: Number(l.heightCm), weightKg: Number(l.weightKg) })),
+    items: validLines.map(l => {
+      const hasFullDims = [l.lengthCm, l.widthCm, l.heightCm].every(v => Number.isFinite(Number(v)) && Number(v) > 0)
+      return {
+        productId: l.productId, sku: l.sku, productName: l.productName, expectedQty: lineTotalQty(l), remark: l.remark || undefined,
+        ...(hasFullDims ? { lengthCm: Number(l.lengthCm), widthCm: Number(l.widthCm), heightCm: Number(l.heightCm) } : {}),
+        ...(Number.isFinite(Number(l.weightKg)) && Number(l.weightKg) > 0 ? { weightKg: Number(l.weightKg) } : {}),
+      }
+    }),
     cartons: cartonsPayload,
     freightLines: [...skuTotals.entries()].map(([sku, qty]) => ({ sku, inboundQty: qty, seaFreightPerUnit: Math.round((freightBySku.get(sku) || 0) * 100) / 100,
       costRmb: validLines.find(l => l.sku === sku)?.unitPrice || undefined })),

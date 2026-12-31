@@ -362,6 +362,18 @@ jobs:
           test -f "$outbound_pricing_sql" || { echo "Missing $outbound_pricing_sql"; exit 1; }
           cat "$outbound_pricing_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
 
+          echo '=== Pre-check historical inbound box codes and mixed cartons ==='
+          docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp -e "
+            SELECT COUNT(*) AS total_cartons, COUNT(DISTINCT box_code) AS distinct_box_codes FROM inbound_carton;
+            SELECT COUNT(*) AS duplicate_box_code_groups FROM (SELECT box_code FROM inbound_carton GROUP BY box_code HAVING COUNT(*) > 1) t;
+            SELECT COUNT(*) AS legacy_mixed_cartons FROM (SELECT carton_id FROM inbound_carton_item GROUP BY carton_id HAVING COUNT(DISTINCT sku) > 1) m;
+          " </dev/null
+
+          echo '=== Apply pallet & ecommerce inbound refactor v2 schema ==='
+          inbound_v2_sql="${PWD}/backend/prisma/scripts/migrate_inbound_refactor_v2.sql"
+          test -f "$inbound_v2_sql" || { echo "Missing $inbound_v2_sql"; exit 1; }
+          cat "$inbound_v2_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
+
           echo '=== Restart OMS and ERP ==='
           cd /opt/system/oms
           if ! docker compose up -d --no-deps oms-api oms-web </dev/null; then

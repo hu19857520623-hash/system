@@ -60,6 +60,7 @@ import {
   matchCartonByScan,
   nextSeqFromNos,
 } from '@erp/shared/wms-doc-no'
+import { summarizeInboundCartons } from './ecom-inbound.service'
 
 type OmsAsnLineInput = {
   sku: string
@@ -91,6 +92,7 @@ function inboundStatusLabel(status: string): string {
   const labels: Record<string, string> = {
     oms_draft: '未提交草稿', pending_receipt: '在途', pending_push: '在途',
     push_failed: '在途', pushed: '在途', arrived: '已到仓', receiving: '收货中',
+    partial_putaway: '部分上架',
     pending_putaway: '待上架', completed: '已入库', confirmed: '已入库',
     exception: '异常', cancelled: '作废',
   }
@@ -234,21 +236,52 @@ export class InboundService {
 
   private async enrichInboundListRows(rows: Array<Prisma.InboundOrderGetPayload<{ include: { items: true } }>>) {
     const productIds = [...new Set(rows.flatMap((r) => r.items.map((i) => i.productId)))]
-    const products = productIds.length
-      ? await this.prisma.product.findMany({ where: { id: { in: productIds } } })
-      : []
-    const prodMap = new Map(products.map((p) => [Number(p.id), p]))
-    return rows.map((order) => ({
-      ...order,
-      id: Number(order.id),
-      displayStatus: normalizeInboundStatus(order.status),
-      dataSource: order.omsCustomerCode ? 'erp_oms' : 'erp',
-      dataSourceLabel: order.omsCustomerCode ? 'ERP·OMS客户' : 'ERP·发运',
-      readOnly: false,
-      sourceKind: order.sourceWarehouseCode ? 'erp_shipment' : order.omsCustomerCode ? 'oms_customer' : 'erp_other',
-      sortKey: order.createdAt.getTime(),
-      items: order.items.map((item: any) => this.enrichInboundItem(item, prodMap)),
-    }))
+    const orderIds = rows.map((r) => r.id)
+    const [products, allCartons] = await Promise.all([
+      productIds.length
+        ? this.prisma.product.findMany({ where: { id: { in: productIds } } })
+        : [],
+      orderIds.length && this.prisma.inboundCarton
+        ? this.prisma.inboundCarton.findMany({
+            where: { inboundId: { in: orderIds } },
+            select: {
+              inboundId: true,
+              status: true,
+              workStatus: true,
+              forecastQty: true,
+              actualQty: true,
+              diffQty: true,
+              putawayQty: true,
+              receivedAt: true,
+            },
+          })
+        : [],
+    ])
+    const prodMap = new Map<number, any>(products.map((p) => [Number(p.id), p] as [number, any]))
+    const cartonsByInbound = new Map<string, typeof allCartons>()
+    for (const c of allCartons) {
+      const key = c.inboundId.toString()
+      const list = cartonsByInbound.get(key) || []
+      list.push(c)
+      cartonsByInbound.set(key, list)
+    }
+    return rows.map((order) => {
+      const orderCartons = cartonsByInbound.get(order.id.toString()) || []
+      const boxSummary = summarizeInboundCartons(order, orderCartons, order.items)
+      return {
+        ...order,
+        id: Number(order.id),
+        businessMode: boxSummary.businessMode,
+        displayStatus: normalizeInboundStatus(order.status),
+        boxSummary,
+        dataSource: order.omsCustomerCode ? 'erp_oms' : 'erp',
+        dataSourceLabel: order.omsCustomerCode ? 'ERP·OMS客户' : 'ERP·发运',
+        readOnly: false,
+        sourceKind: order.sourceWarehouseCode ? 'erp_shipment' : order.omsCustomerCode ? 'oms_customer' : 'erp_other',
+        sortKey: order.createdAt.getTime(),
+        items: order.items.map((item: any) => this.enrichInboundItem(item, prodMap)),
+      }
+    })
   }
 
   async scanLookup(scanCode: string, warehouseCode: string) {
@@ -281,7 +314,7 @@ export class InboundService {
     const products = productIds.length
       ? await this.prisma.product.findMany({ where: { id: { in: productIds } } })
       : []
-    const prodMap = new Map(products.map((p) => [Number(p.id), p]))
+    const prodMap = new Map<number, any>(products.map((p) => [Number(p.id), p] as [number, any]))
 
     const backfillCartons = options?.backfillClosedCartons !== false || !TERMINAL_STATUSES.has(row.status)
     const cartons = await this.loadCartons(Number(row.id), row.inboundNo, row.items, backfillCartons)
@@ -301,16 +334,73 @@ export class InboundService {
       }
     }
 
+    const [discrepancies, exceptions, operationLogs] = await Promise.all([
+      typeof this.prisma.inboundCartonDiscrepancy?.findMany === 'function'
+        ? this.prisma.inboundCartonDiscrepancy.findMany({ where: { inboundId: row.id }, orderBy: { id: 'desc' } })
+        : [],
+      typeof this.prisma.inboundCartonException?.findMany === 'function'
+        ? this.prisma.inboundCartonException.findMany({ where: { inboundId: row.id }, orderBy: { id: 'desc' } })
+        : [],
+      typeof this.prisma.operationLog?.findMany === 'function'
+        ? this.prisma.operationLog.findMany({
+            where: {
+              module: 'inbound',
+              OR: [
+                { targetId: row.inboundNo },
+                ...(cartons.length ? [{ targetId: { in: cartons.map((c) => c.boxCode) } }] : []),
+              ],
+            },
+            orderBy: { id: 'desc' },
+            take: 100,
+          })
+        : [],
+    ])
+    const boxSummary = summarizeInboundCartons(row, cartons, row.items)
+
     return {
       ...row,
       id: Number(row.id),
+      businessMode: boxSummary.businessMode,
       displayStatus: normalizeInboundStatus(row.status),
+      boxSummary,
       seaFreightVersion: shipmentSeaFreightVersion(row, products),
       receivingVersion: inboundReceivingVersion({ ...row, cartons }),
       measurementVersion: inboundMeasurementVersion({ ...row, cartons }, products),
       cartonConfirmation: await inboundCartonReadiness(this.prisma, { ...row, cartons }),
       items: row.items.map((item) => this.enrichInboundItem(item, prodMap)),
       cartons,
+      putawayItems: (row.putawayItems || []).map((p) => ({
+        ...p,
+        id: Number(p.id),
+        inboundId: Number(p.inboundId),
+        inboundItemId: Number(p.inboundItemId),
+        cartonId: p.cartonId != null ? Number(p.cartonId) : null,
+        locationId: Number(p.locationId),
+        operatorId: p.operatorId != null ? Number(p.operatorId) : null,
+      })),
+      discrepancies: discrepancies.map((d) => ({
+        ...d,
+        id: Number(d.id),
+        inboundId: Number(d.inboundId),
+        cartonId: Number(d.cartonId),
+        productId: Number(d.productId),
+      })),
+      exceptions: exceptions.map((e) => ({
+        ...e,
+        id: Number(e.id),
+        inboundId: Number(e.inboundId),
+        cartonId: Number(e.cartonId),
+        productId: e.productId != null ? Number(e.productId) : null,
+      })),
+      operationLogs: operationLogs.map((l) => ({
+        id: Number(l.id),
+        action: l.action,
+        targetType: l.targetType,
+        targetId: l.targetId,
+        operatorName: l.operatorName,
+        detail: l.detail,
+        createdAt: l.createdAt,
+      })),
       omsAttachments: await this.loadOmsAttachments(Number(row.id)),
     }
   }
@@ -371,24 +461,68 @@ export class InboundService {
         orderBy: { boxSeq: 'asc' },
       })
     }
-    return rows.map((c) => ({
-      id: Number(c.id),
-      boxCode: c.boxCode,
-      boxSeq: c.boxSeq,
-      lengthCm: c.lengthCm != null ? Number(c.lengthCm) : null,
-      widthCm: c.widthCm != null ? Number(c.widthCm) : null,
-      heightCm: c.heightCm != null ? Number(c.heightCm) : null,
-      grossWeightKg: c.grossWeightKg != null ? Number(c.grossWeightKg) : null,
-      remark: c.remark ?? null,
-      status: c.status,
-      receivedAt: c.receivedAt,
-      items: c.items.map((i) => ({
-        id: Number(i.id),
-        sku: i.sku,
-        qty: i.qty,
-        inboundItemId: i.inboundItemId ? Number(i.inboundItemId) : undefined,
-      })),
-    }))
+    const invBoxes = rows.length && this.prisma.inventoryBox
+      ? await this.prisma.inventoryBox.findMany({ where: { cartonId: { in: rows.map((r) => r.id) } } })
+      : []
+    const invBoxMap = new Map(invBoxes.map((b) => [b.cartonId.toString(), b]))
+    const opUserIds = [
+      ...new Set(
+        rows
+          .flatMap((c) => [c.receivedBy, c.countedBy, c.putawayBy])
+          .filter(Boolean) as bigint[],
+      ),
+    ]
+    const opUsers = opUserIds.length && this.prisma.sysUser
+      ? await this.prisma.sysUser.findMany({
+          where: { id: { in: opUserIds } },
+          select: { id: true, realName: true, username: true },
+        })
+      : []
+    const uName = (uid?: bigint | null) => {
+      if (!uid) return null
+      const u = opUsers.find((x) => x.id === uid)
+      return u?.realName || u?.username || String(uid)
+    }
+    return rows.map((c) => {
+      const invBox = invBoxMap.get(c.id.toString())
+      return {
+        id: Number(c.id),
+        boxCode: c.boxCode,
+        boxSeq: c.boxSeq,
+        warehouseCode: c.warehouseCode ?? null,
+        customerCode: c.customerCode ?? null,
+        productId: c.productId != null ? Number(c.productId) : null,
+        sku: c.sku || c.items[0]?.sku || '',
+        forecastQty: c.forecastQty || c.items.reduce((s, i) => s + Number(i.qty || 0), 0),
+        actualQty: c.actualQty ?? null,
+        diffQty: c.diffQty ?? 0,
+        putawayQty: c.putawayQty ?? 0,
+        outboundQty: invBox?.outboundQty ?? 0,
+        remainingQty: invBox?.remainingQty ?? c.remainingQty ?? 0,
+        workStatus: c.workStatus || (c.status === 'received' ? 'pending_count' : 'pending_receive'),
+        inventoryStatus: invBox?.inventoryStatus ?? c.inventoryStatus ?? 'none',
+        locationCode: invBox?.locationCode ?? c.locationCode ?? null,
+        isLegacyMixed: Boolean(c.isLegacyMixed),
+        lengthCm: c.lengthCm != null ? Number(c.lengthCm) : null,
+        widthCm: c.widthCm != null ? Number(c.widthCm) : null,
+        heightCm: c.heightCm != null ? Number(c.heightCm) : null,
+        grossWeightKg: c.grossWeightKg != null ? Number(c.grossWeightKg) : null,
+        remark: c.remark ?? null,
+        status: c.status,
+        receivedAt: c.receivedAt,
+        receivedByName: uName(c.receivedBy),
+        countedAt: c.countedAt ?? null,
+        countedByName: uName(c.countedBy),
+        putawayAt: c.putawayAt ?? null,
+        putawayByName: uName(c.putawayBy),
+        items: c.items.map((i) => ({
+          id: Number(i.id),
+          sku: i.sku,
+          qty: i.qty,
+          inboundItemId: i.inboundItemId ? Number(i.inboundItemId) : undefined,
+        })),
+      }
+    })
   }
 
   private enrichInboundItem(
@@ -481,9 +615,15 @@ export class InboundService {
         if (!product || product.sku !== line.sku || product.status !== 'active') throw new BadRequestException(`${line.sku} 不是有效的 ERP 商品主数据，请重新选择商品`)
         const stock = await tx.inventory.findUnique({ where: { productId_warehouseCode: { productId: product.id, warehouseCode: request.sourceWarehouseCode } } })
         if (!stock || stock.availableQty < line.expectedQty || stock.totalQty - stock.lockedQty < line.expectedQty) throw new BadRequestException(`${line.sku} 中转仓可发数量不足，请重新读取库存后修改发运数量`)
-        const dimensions = { lengthCm: line.lengthCm ?? Number(product.lengthCm), widthCm: line.widthCm ?? Number(product.widthCm), heightCm: line.heightCm ?? Number(product.heightCm), weightKg: line.weightKg ?? Number(product.weightKg) }
-        if (!Object.values(dimensions).every(value => Number.isFinite(value) && value > 0)) throw new BadRequestException(`${line.sku} 请补充完整且大于零的单件长、宽、高和重量`)
-        await tx.product.update({ where: { id: product.id }, data: dimensions })
+        // 货盘入库取消长宽高强制填写校验；若本次提供了有效正数尺寸/重量则顺带保存
+        const dimUpdate: Record<string, number> = {}
+        if (line.lengthCm != null && Number.isFinite(line.lengthCm) && line.lengthCm > 0) dimUpdate.lengthCm = line.lengthCm
+        if (line.widthCm != null && Number.isFinite(line.widthCm) && line.widthCm > 0) dimUpdate.widthCm = line.widthCm
+        if (line.heightCm != null && Number.isFinite(line.heightCm) && line.heightCm > 0) dimUpdate.heightCm = line.heightCm
+        if (line.weightKg != null && Number.isFinite(line.weightKg) && line.weightKg > 0) dimUpdate.weightKg = line.weightKg
+        if (Object.keys(dimUpdate).length > 0) {
+          await tx.product.update({ where: { id: product.id }, data: dimUpdate })
+        }
         const freight = freightBySku.get(line.sku)
         resolved.push({ line, product, stock, costRmb: freight?.costRmb ?? Number(product.costRmb ?? 0), seaFreightPerUnit: freight?.seaFreightPerUnit ?? Number(product.seaFreightPerUnit ?? 0), domesticFeePerUnit: freight?.domesticFeePerUnit ?? Number(product.domesticFeePerUnit ?? 0) })
       }
@@ -492,6 +632,7 @@ export class InboundService {
         const inboundNo = request.inboundNo || await this.allocateInboundNo(deriveCustomerCodeFromInternalSku(request.items[0].sku), tx)
         try {
           order = await tx.inboundOrder.create({ data: { inboundNo, sourceWarehouseCode: request.sourceWarehouseCode, warehouseCode: request.warehouseCode,
+            businessMode: 'pallet',
             warehouseNo: request.warehouseNo, trackingNo: request.trackingNo || null, remark: request.remark, status: 'pending_receipt',
             items: { create: resolved.map(row => ({ productId: row.product.id, sku: row.line.sku, expectedQty: row.line.expectedQty, remark: row.line.remark || null,
               costRmb: row.costRmb, seaFreightPerUnit: row.seaFreightPerUnit, domesticFeePerUnit: row.domesticFeePerUnit })) } },
@@ -499,7 +640,7 @@ export class InboundService {
           break
         } catch (error) { if (request.inboundNo || (error as { code?: string })?.code !== 'P2002' || attempt === 4) throw error }
       }
-      await this.persistCartons(tx, order, request.cartons)
+      await this.persistCartons(tx, order, request.cartons, { warehouseCode: request.warehouseCode, customerCode: null, ecommerce: false })
       for (const row of resolved) {
         await tx.inventory.update({ where: { id: row.stock.id }, data: { totalQty: { decrement: row.line.expectedQty }, availableQty: { decrement: row.line.expectedQty } } })
         await tx.inventoryLog.create({ data: { productId: row.product.id, sku: row.line.sku, warehouseCode: request.sourceWarehouseCode, changeType: 'inbound_allocate', changeQty: -row.line.expectedQty,
@@ -536,10 +677,37 @@ export class InboundService {
     catch { return { ...result, refreshRequired: true, warning: '本次海运费操作已经完成，但详情未能读取，请重新读取最新详情，勿重复新建操作' } }
   }
 
-  /** 写入外箱装箱明细（未传则按 SKU 行自动生成一箱） */
+  /** 分配全局唯一外箱码：检查 inbound_box_code_registry 与 inbound_carton，永久禁止复用已作废/归档箱码 */
+  private async allocateUniqueBoxCode(
+    tx: Pick<PrismaService, 'inboundCarton' | 'inboundBoxCodeRegistry'>,
+    inboundNo: string,
+    preferredSeq: number,
+    usedInBatch: Set<string>,
+  ): Promise<{ boxCode: string; boxSeq: number }> {
+    let seq = Math.max(1, Math.floor(Number(preferredSeq) || 1))
+    for (let guard = 0; guard < 10000; guard++) {
+      const candidate = buildCartonCode(inboundNo, seq).toUpperCase()
+      if (!usedInBatch.has(candidate)) {
+        const reg = typeof tx.inboundBoxCodeRegistry?.findUnique === 'function'
+          ? await tx.inboundBoxCodeRegistry.findUnique({ where: { boxCode: candidate } })
+          : null
+        const existingCarton = typeof tx.inboundCarton?.findFirst === 'function'
+          ? await tx.inboundCarton.findFirst({ where: { boxCode: candidate }, select: { id: true } })
+          : null
+        if (!reg && !existingCarton) {
+          usedInBatch.add(candidate)
+          return { boxCode: candidate, boxSeq: seq }
+        }
+      }
+      seq += 1
+    }
+    throw new ConflictException('外箱码分配冲突，请重试')
+  }
+
+  /** 写入外箱装箱明细（未传则按 SKU 行自动生成一箱；电商入库严格禁止混装与手工改码） */
   private async persistCartons(
-    tx: Pick<PrismaService, 'inboundCarton' | 'inboundCartonItem'>,
-    order: { id: bigint; inboundNo: string; items: { id: bigint; productId: bigint; sku: string; expectedQty: number }[] },
+    tx: Pick<PrismaService, 'inboundCarton' | 'inboundCartonItem' | 'inboundBoxCodeRegistry'>,
+    order: { id: bigint; inboundNo: string; warehouseCode?: string; omsCustomerCode?: string | null; items: { id: bigint; productId: bigint; sku: string; expectedQty: number }[] },
     cartonsInput?: {
       boxCode?: string
       boxSeq?: number
@@ -550,11 +718,23 @@ export class InboundService {
       remark?: string
       items: { sku: string; qty: number }[]
     }[],
-    options?: { replace?: boolean },
+    options?: { replace?: boolean; ecommerce?: boolean; warehouseCode?: string; customerCode?: string | null },
   ) {
-    const existing = await tx.inboundCarton.count({ where: { inboundId: order.id } })
-    if (existing > 0) {
+    const existingCartons = typeof tx.inboundCarton?.findMany === 'function'
+      ? await tx.inboundCarton.findMany({ where: { inboundId: order.id }, select: { id: true, boxCode: true } })
+      : (await tx.inboundCarton.count({ where: { inboundId: order.id } })) > 0
+        ? [{ id: BigInt(0), boxCode: '' }]
+        : []
+    if (existingCartons.length > 0) {
       if (!options?.replace) return
+      // 永久作废旧外箱码，绝不回收复用
+      const codesToVoid = existingCartons.map((c) => c.boxCode).filter(Boolean)
+      if (codesToVoid.length && typeof tx.inboundBoxCodeRegistry?.updateMany === 'function') {
+        await tx.inboundBoxCodeRegistry.updateMany({
+          where: { boxCode: { in: codesToVoid } },
+          data: { status: 'voided', voidedAt: new Date() },
+        })
+      }
       await tx.inboundCarton.deleteMany({ where: { inboundId: order.id } })
     }
 
@@ -591,6 +771,11 @@ export class InboundService {
     }
     const packedBySku = new Map<string, number>()
     for (const c of cartonsDef) {
+      // 电商入库严禁混装箱：一箱只能装一种 SKU
+      if (options?.ecommerce && c.items.length > 1) {
+        const skus = c.items.map((i) => i.sku).join('、')
+        throw new BadRequestException(`第 ${c.boxSeq} 箱包含多个不同 SKU（${skus}），电商入库严禁混装箱，每箱只能装一种 SKU`)
+      }
       for (const line of c.items) {
         const key = String(line.sku).trim().toUpperCase()
         if (!itemBySku.has(key)) throw new BadRequestException(`外箱明细 SKU ${line.sku} 不在入库单中`)
@@ -606,11 +791,19 @@ export class InboundService {
       }
     }
 
+    const warehouseCode = String(options?.warehouseCode || order.warehouseCode || '').trim() || 'WMS-JHB-01'
+    const customerCode = options?.customerCode !== undefined ? options.customerCode : order.omsCustomerCode ?? null
+    const usedInBatch = new Set<string>()
     let seq = 0
     for (const c of cartonsDef) {
       seq += 1
-      const boxSeq = c.boxSeq ?? seq
-      const boxCode = String(c.boxCode || '').trim() || buildCartonCode(order.inboundNo, boxSeq)
+      const preferredSeq = c.boxSeq ?? seq
+      // 电商外箱码严格由系统自动生成，禁止手动填写/修改
+      const allocated = await this.allocateUniqueBoxCode(tx, order.inboundNo, preferredSeq, usedInBatch)
+      const boxCode = allocated.boxCode
+      const boxSeq = allocated.boxSeq
+      const primaryItem = itemBySku.get(String(c.items[0].sku).trim().toUpperCase())!
+      const forecastQty = c.items.reduce((s, l) => s + Number(l.qty || 0), 0)
       const lengthCm = Number(c.lengthCm)
       const widthCm = Number(c.widthCm)
       const heightCm = Number(c.heightCm)
@@ -621,6 +814,14 @@ export class InboundService {
           inboundId: order.id,
           boxCode,
           boxSeq,
+          warehouseCode,
+          customerCode,
+          productId: primaryItem.productId,
+          sku: primaryItem.sku,
+          forecastQty,
+          workStatus: 'pending_receive',
+          inventoryStatus: 'none',
+          isLegacyMixed: c.items.length > 1,
           lengthCm: lengthCm > 0 ? lengthCm : null,
           widthCm: widthCm > 0 ? widthCm : null,
           heightCm: heightCm > 0 ? heightCm : null,
@@ -639,6 +840,18 @@ export class InboundService {
           },
         },
       })
+      if (typeof tx.inboundBoxCodeRegistry?.create === 'function') {
+        await tx.inboundBoxCodeRegistry.create({
+          data: {
+            boxCode,
+            inboundId: order.id,
+            inboundNo: order.inboundNo,
+            customerCode,
+            warehouseCode,
+            status: 'active',
+          },
+        })
+      }
     }
   }
 
@@ -1319,6 +1532,8 @@ export class InboundService {
       case 'arrived':
       case 'receiving':
         return 'receiving'
+      case 'partial_putaway':
+        return 'partial'
       case 'pending_putaway':
         return 'completed'
       case 'completed':
@@ -1424,6 +1639,7 @@ export class InboundService {
       data: {
         sku: createSku,
         customerSku: createCustomerSku,
+        ownerCustomerCode: code || null,
         productName: (productName || trimmed).slice(0, 300),
         category: 'OMS',
         status: 'active',
@@ -1675,6 +1891,7 @@ export class InboundService {
             inboundNo,
             sourceWarehouseCode: null,
             warehouseCode,
+            businessMode: 'ecommerce',
             trackingNo: String(data.trackingNo || data.referenceNo || '').trim() || undefined,
             remark: remarkParts,
             omsCustomerCode: customerCode,
@@ -1703,12 +1920,15 @@ export class InboundService {
           {
             id: order.id,
             inboundNo: order.inboundNo,
+            warehouseCode,
+            omsCustomerCode: customerCode,
             items: order.items,
           },
           resolved.map((l) => ({
             boxSeq: l.boxNo,
             items: [{ sku: l.sku, qty: l.qty }],
           })),
+          { ecommerce: true, warehouseCode, customerCode },
         )
 
         await this.saveOmsAsnAttachments(order.id, data.attachments, tx, written)
@@ -1863,12 +2083,20 @@ export class InboundService {
         const inboundItems = this.mergeOmsAsnItemsBySku(resolved)
         const remarkParts = this.buildOmsAsnRemark(data, customerCode)
 
+        // 永久作废旧外箱码（绝不回收复用）
+        if (existing.cartons.length && tx.inboundBoxCodeRegistry) {
+          await tx.inboundBoxCodeRegistry.updateMany({
+            where: { boxCode: { in: existing.cartons.map((c) => c.boxCode) } },
+            data: { status: 'voided', voidedAt: new Date() },
+          })
+        }
         await tx.inboundCarton.deleteMany({ where: { inboundId: existing.id } })
         await tx.inboundOrderItem.deleteMany({ where: { inboundId: existing.id } })
         const updated = await tx.inboundOrder.update({
           where: { id: existing.id },
           data: {
             warehouseCode,
+            businessMode: 'ecommerce',
             trackingNo: String(data.trackingNo || data.referenceNo || '').trim() || null,
             remark: remarkParts,
             inboundType: data.inboundType?.trim() || existing.inboundType,
@@ -1891,17 +2119,19 @@ export class InboundService {
           include: { items: true },
         })
         await this.persistCartons(
-          tx as Pick<PrismaService, 'inboundCarton' | 'inboundCartonItem'>,
+          tx as Pick<PrismaService, 'inboundCarton' | 'inboundCartonItem' | 'inboundBoxCodeRegistry'>,
           {
             id: updated.id,
             inboundNo: updated.inboundNo,
+            warehouseCode,
+            omsCustomerCode: customerCode,
             items: updated.items,
           },
           resolved.map((l) => ({
             boxSeq: l.boxNo,
             items: [{ sku: l.sku, qty: l.qty }],
           })),
-          { replace: true },
+          { replace: true, ecommerce: true, warehouseCode, customerCode },
         )
         await this.saveOmsAsnAttachments(updated.id, data.attachments, tx, written, true)
 
@@ -1962,6 +2192,17 @@ export class InboundService {
         where: { id: existing.id }, data: { status: 'cancelled' },
         include: { items: true, cartons: { include: { items: true }, orderBy: { boxSeq: 'asc' } } },
       })
+      // 永久作废该入库单所有外箱码，禁止再被复用或扫码收货
+      await tx.inboundCarton.updateMany({
+        where: { inboundId: existing.id },
+        data: { workStatus: 'voided' },
+      })
+      if (existing.cartons.length && tx.inboundBoxCodeRegistry) {
+        await tx.inboundBoxCodeRegistry.updateMany({
+          where: { boxCode: { in: existing.cartons.map((c) => c.boxCode) } },
+          data: { status: 'voided', voidedAt: new Date() },
+        })
+      }
       await tx.operationLog.create({ data: {
         module: 'inbound', action: 'oms_asn_cancel', targetType: 'inbound_order', targetId: no, detail: { customerCode, ...request },
       } })

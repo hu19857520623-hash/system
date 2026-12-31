@@ -88,6 +88,7 @@ export const MIGRATION_ORDER = [
   'migrate_vas_work_order.sql',
   'migrate_vas_work_order_idempotency.sql',
   'migrate_outbound_pricing_and_account_merge.sql',
+  'migrate_inbound_refactor_v2.sql',
 ] as const
 
 /**

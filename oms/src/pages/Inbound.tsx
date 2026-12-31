@@ -442,7 +442,7 @@ export default function Inbound() {
             </div>
           }
         >
-          <p className="mb-3 text-xs text-text-muted">新增货品自动生成箱号。箱号从 1 连续编号，同箱多个 SKU 可使用相同箱号。</p>
+          <p className="mb-3 text-xs text-text-muted">新增货品自动生成连续箱号。电商入库一箱一款，严禁混装箱；外箱唯一码在提交后由系统自动生成且不可手动修改。</p>
           {lines.length > 0 && <div className="mb-3 flex justify-end"><Button variant="secondary" size="sm" onClick={() => setLines([])}>清除货品</Button></div>}
 
           <Card className="overflow-hidden">

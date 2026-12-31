@@ -261,6 +261,46 @@ async function showSkuLocations(row: any) {
   locDialogVisible.value = true
 }
 
+const boxInvVisible = ref(false)
+const boxInvLoading = ref(false)
+const boxInvKeyword = ref('')
+const boxInvStatus = ref('all')
+const boxInvRows = ref<any[]>([])
+const boxInvTotal = ref(0)
+const boxInvPage = ref(1)
+const boxInvPageSize = ref(20)
+const BOX_INV_STATUS_LABEL: Record<string, string> = {
+  in_stock: '在库',
+  partial_out: '部分出库',
+  empty: '已清空',
+  archived: '历史归档',
+}
+
+async function loadBoxInventory() {
+  boxInvLoading.value = true
+  try {
+    const res = await inventoryApi.boxes({
+      page: boxInvPage.value,
+      pageSize: boxInvPageSize.value,
+      keyword: boxInvKeyword.value.trim() || undefined,
+      inventoryStatus: boxInvStatus.value !== 'all' ? boxInvStatus.value : undefined,
+      includeEmpty: 'true',
+    })
+    boxInvRows.value = res.items || []
+    boxInvTotal.value = res.total || 0
+  } catch {
+    boxInvRows.value = []
+  } finally {
+    boxInvLoading.value = false
+  }
+}
+
+function openBoxInventory() {
+  boxInvVisible.value = true
+  boxInvPage.value = 1
+  void loadBoxInventory()
+}
+
 function openStockMovements(sku: string, warehouseCode: string) {
   movementSku.value = sku
   movementWarehouse.value = warehouseCode
@@ -562,8 +602,9 @@ watch([page, pageSize], () => load())
         <div class="page-header">
           <div>
             <span class="page-title">库存查询</span>
-            <p class="page-desc">JHB 实收与 OMS 客户库存；售价请在「货盘库存」维护，货盘持有请至同页「货盘持有」查看。</p>
+            <p class="page-desc">JHB 实收与 OMS 客户库存；支持库位汇总展开查看外箱明细及按箱永久库存追溯。</p>
           </div>
+          <el-button type="primary" plain size="small" @click="openBoxInventory">按箱库存查询</el-button>
         </div>
       </template>
 
@@ -715,13 +756,35 @@ watch([page, pageSize], () => load())
       <ListPagination v-model:page="page" v-model:page-size="pageSize" :total="listTotal" />
     </el-card>
 
-    <!-- 库位分布 -->
-    <el-dialog v-model="locDialogVisible" :title="`库位分布 · ${displaySku(locDialogSku)}`" width="720px">
-      <el-table :data="skuLocations" border size="small">
+    <!-- 库位分布（支持展开查看同库位同SKU各箱独立库存明细） -->
+    <el-dialog v-model="locDialogVisible" :title="`库位分布 · ${displaySku(locDialogSku)}`" width="820px">
+      <el-table :data="skuLocations" border size="small" row-key="id">
+        <el-table-column type="expand">
+          <template #default="{ row }">
+            <div v-if="row.boxes?.length" style="padding: 6px 14px; background: #f8fafc;">
+              <div style="font-size: 12px; font-weight: 600; margin-bottom: 6px;">该库位外箱独立库存明细（共 {{ row.boxes.length }} 箱）</div>
+              <el-table :data="row.boxes" border size="small">
+                <el-table-column prop="boxCode" label="外箱标" min-width="155"><template #default="{ row: b }"><span class="mono">{{ b.boxCode }}</span></template></el-table-column>
+                <el-table-column prop="inboundNo" label="入库单号" min-width="135"><template #default="{ row: b }"><span class="mono">{{ b.inboundNo }}</span></template></el-table-column>
+                <el-table-column prop="customerCode" label="客户" width="90" />
+                <el-table-column prop="putawayQty" label="上架件数" width="80" align="right" />
+                <el-table-column prop="outboundQty" label="已出件数" width="80" align="right" />
+                <el-table-column prop="remainingQty" label="剩余件数" width="80" align="right" />
+                <el-table-column label="库存状态" width="86" align="center">
+                  <template #default="{ row: b }">{{ BOX_INV_STATUS_LABEL[b.inventoryStatus] || b.inventoryStatus }}</template>
+                </el-table-column>
+              </el-table>
+            </div>
+            <div v-else style="padding: 8px 14px; font-size: 12px; color: #909399;">该批次为货盘按 SKU 上架或历史记录，无独立外箱明细</div>
+          </template>
+        </el-table-column>
         <el-table-column prop="locationCode" label="库位" width="110">
           <template #default="{ row }"><span class="mono">{{ row.locationCode }}</span></template>
         </el-table-column>
-        <el-table-column prop="qty" label="数量" width="72" align="right" />
+        <el-table-column prop="qty" label="可用数量" width="80" align="right" />
+        <el-table-column label="外箱数" width="72" align="center">
+          <template #default="{ row }">{{ row.boxCount ? `${row.boxCount} 箱` : '—' }}</template>
+        </el-table-column>
         <el-table-column prop="inboundNo" label="发货批次" min-width="130">
           <template #default="{ row }"><span class="mono">{{ row.inboundNo || row.batchNo || '期初' }}</span></template>
         </el-table-column>
@@ -741,6 +804,39 @@ watch([page, pageSize], () => load())
         </el-table-column>
       </el-table>
       <el-empty v-if="!skuLocations.length" description="暂无库位明细" :image-size="64" />
+    </el-dialog>
+
+    <!-- 按箱库存永久追踪查询 -->
+    <el-dialog v-model="boxInvVisible" title="按箱库存追踪查询（永久保留外箱码）" width="min(1060px, 95vw)" destroy-on-close>
+      <div style="display:flex; gap:10px; margin-bottom:12px; flex-wrap:wrap;">
+        <el-input v-model="boxInvKeyword" placeholder="外箱标 / SKU / 库位 / 入库单号 / 客户" clearable size="small" style="width:280px" @keyup.enter="boxInvPage = 1; loadBoxInventory()" />
+        <el-select v-model="boxInvStatus" size="small" style="width:130px" @change="boxInvPage = 1; loadBoxInventory()">
+          <el-option label="全部状态" value="all" />
+          <el-option label="在库" value="in_stock" />
+          <el-option label="部分出库" value="partial_out" />
+          <el-option label="已清空" value="empty" />
+          <el-option label="历史归档" value="archived" />
+        </el-select>
+        <el-button type="primary" size="small" @click="boxInvPage = 1; loadBoxInventory()">查询</el-button>
+      </div>
+      <el-table v-loading="boxInvLoading" :data="boxInvRows" border stripe size="small" max-height="420">
+        <el-table-column prop="boxCode" label="外箱标" min-width="165"><template #default="{ row }"><span class="mono">{{ row.boxCode }}</span></template></el-table-column>
+        <el-table-column prop="sku" label="SKU" min-width="135"><template #default="{ row }"><span class="mono">{{ row.sku }}</span></template></el-table-column>
+        <el-table-column prop="locationCode" label="所在库位" width="105"><template #default="{ row }"><span class="mono">{{ row.locationCode }}</span></template></el-table-column>
+        <el-table-column prop="inboundNo" label="入库单号" min-width="140"><template #default="{ row }"><span class="mono">{{ row.inboundNo }}</span></template></el-table-column>
+        <el-table-column prop="customerCode" label="客户" width="90" />
+        <el-table-column prop="putawayQty" label="上架件数" width="80" align="right" />
+        <el-table-column prop="outboundQty" label="已出件数" width="80" align="right" />
+        <el-table-column prop="remainingQty" label="剩余件数" width="80" align="right" />
+        <el-table-column label="状态" width="90" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.inventoryStatus === 'in_stock' ? 'success' : row.inventoryStatus === 'partial_out' ? 'warning' : 'info'">
+              {{ BOX_INV_STATUS_LABEL[row.inventoryStatus] || row.inventoryStatus }}
+            </el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+      <ListPagination v-model:page="boxInvPage" v-model:page-size="boxInvPageSize" :total="boxInvTotal" @update:page="loadBoxInventory" @update:page-size="loadBoxInventory" />
     </el-dialog>
 
     <el-dialog v-model="movementVisible" :title="`库存变动日志 · ${displaySku(movementSku)}`" width="min(1180px, 96vw)" destroy-on-close>

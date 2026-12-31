@@ -85,6 +85,7 @@ function lineItemsFromErpCartons(erp: ErpInboundOrder) {
         name: matched?.productName || item.sku,
         qty: item.qty,
         boxNo,
+        boxCode: carton.boxCode || undefined,
         packType: '自带包装',
         stockType: '以仓库为准',
       }
