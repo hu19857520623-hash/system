@@ -34,6 +34,7 @@ const BLOCKING_EXCEPTION_TYPES = new Set<EcomExceptionType>([
   'wrong_goods',
   'damaged',
   'empty_box',
+  'voided_arrival',
 ])
 
 const EXCEPTION_LABELS: Record<string, string> = {
@@ -42,6 +43,7 @@ const EXCEPTION_LABELS: Record<string, string> = {
   damaged: '破损',
   empty_box: '空箱',
   label_damaged: '外箱标损坏',
+  voided_arrival: '作废单异常到货',
   short: '少货',
   over: '多货',
   other: '其他异常',
@@ -190,9 +192,18 @@ export class EcomInboundService {
   private async loadCartonLockedByBoxCode(tx: Prisma.TransactionClient, rawBoxCode: string) {
     const boxCode = String(rawBoxCode || '').trim().toUpperCase()
     if (!boxCode) throw new BadRequestException('请扫描有效的外箱标')
-    await tx.$queryRaw`SELECT id FROM inbound_carton WHERE box_code = ${boxCode} FOR UPDATE`
-    const carton = await tx.inboundCarton.findUnique({
+    // 先定位外箱所属入库单，再按全局锁顺序先锁 inbound_order、后锁 inbound_carton，与 OMS 作废严格互斥且避免死锁
+    const found = await tx.inboundCarton.findUnique({
       where: { boxCode },
+      select: { id: true, inboundId: true },
+    })
+    if (!found) {
+      throw new NotFoundException(`无效外箱标：${boxCode}`)
+    }
+    await tx.$queryRaw`SELECT id FROM inbound_order WHERE id = ${found.inboundId} FOR UPDATE`
+    await tx.$queryRaw`SELECT id FROM inbound_carton WHERE id = ${found.id} FOR UPDATE`
+    const carton = await tx.inboundCarton.findUnique({
+      where: { id: found.id },
       include: {
         items: true,
         countDraft: true,
@@ -207,10 +218,17 @@ export class EcomInboundService {
 
   private assertEcommerceCartonScope(
     carton: {
+      id?: bigint
+      inboundId?: bigint
       boxCode: string
+      sku?: string | null
+      forecastQty?: number
       workStatus: string
+      customerCode?: string | null
       warehouseCode: string | null
+      items?: Array<{ sku: string; qty: number }>
       order: {
+        id?: bigint
         inboundNo: string
         warehouseCode: string
         status: string
@@ -220,16 +238,38 @@ export class EcomInboundService {
       }
     },
     warehouseCode: string,
+    opts?: { allowVoided?: boolean },
   ) {
     if (!isEcommerceInboundOrder(carton.order)) {
       throw new BadRequestException(`外箱 ${carton.boxCode} 属于货盘入库单，请使用货盘入库入口`)
     }
-    if (carton.order.status === 'cancelled' || carton.workStatus === 'voided') {
-      throw new BadRequestException(`入库单 ${carton.order.inboundNo} 已作废，禁止操作`)
-    }
     const wh = String(carton.warehouseCode || carton.order.warehouseCode || '').trim()
     if (wh.toUpperCase() !== warehouseCode.trim().toUpperCase()) {
       throw new BadRequestException(`该箱不属于当前仓库（归属仓库：${wh}）`)
+    }
+    if (!opts?.allowVoided && (carton.order.status === 'cancelled' || carton.workStatus === 'voided')) {
+      const sku = String(carton.sku || carton.items?.[0]?.sku || '').trim()
+      const forecastQty =
+        Number(carton.forecastQty || 0) > 0
+          ? Number(carton.forecastQty)
+          : (carton.items || []).reduce((sum, item) => sum + Number(item.qty || 0), 0)
+      throw new ConflictException({
+        message: '该入库单已作废，请联系仓库主管处理',
+        details: {
+          errorCode: 'ORDER_VOIDED',
+          voided: true,
+          cartonId: carton.id != null ? Number(carton.id) : 0,
+          boxCode: carton.boxCode,
+          inboundId: carton.inboundId != null ? Number(carton.inboundId) : Number(carton.order.id || 0),
+          inboundNo: carton.order.inboundNo,
+          customerCode: carton.customerCode || carton.order.omsCustomerCode || null,
+          warehouseCode: wh,
+          sku,
+          forecastQty,
+          workStatus: 'voided',
+          orderStatus: carton.order.status,
+        },
+      })
     }
   }
 
@@ -1761,19 +1801,116 @@ export class EcomInboundService {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 8. 异常箱独立登记与 ERP 异常处理（绝不阻塞整单和其他箱）
+  // 8. 异常箱独立登记与 ERP 异常处理（绝不阻塞整单和其他箱；支持已作废外箱异常到货登记）
   // ═══════════════════════════════════════════════════════════════
   async reportBoxException(rawBoxCode: string, dto: EcomReportExceptionDto, operatorId?: number) {
     const uid = this.requireOperator(operatorId)
     const boxCode = String(rawBoxCode || '').trim().toUpperCase()
     const warehouseCode = dto.warehouseCode.trim()
+    const isVoidedArrival = dto.exceptionType === 'voided_arrival'
     const blocking = BLOCKING_EXCEPTION_TYPES.has(dto.exceptionType)
 
     const result = await withDeadlockRetry(() =>
       this.prisma.$transaction(
         async (tx) => {
+          await tx.$queryRaw`SELECT id FROM sys_user WHERE id = ${BigInt(uid)} FOR UPDATE`
+          if (dto.clientRequestId) {
+            const prevLog = await tx.operationLog.findFirst({
+              where: {
+                operatorId: BigInt(uid),
+                module: 'inbound',
+                action: { in: ['ecom_box_exception', 'ecom_voided_arrival_exception'] },
+                clientRequestId: dto.clientRequestId,
+              },
+            })
+            if (prevLog?.detail && (prevLog.detail as any).response) {
+              return { ...(prevLog.detail as any).response, duplicate: true }
+            }
+          }
+
           await this.assertValidWarehouse(tx, warehouseCode)
           const carton = await this.loadCartonLockedByBoxCode(tx, boxCode)
+          const isOrderOrBoxVoided = carton.order.status === 'cancelled' || carton.workStatus === 'voided'
+
+          if (isVoidedArrival) {
+            this.assertEcommerceCartonScope(carton, warehouseCode, { allowVoided: true })
+            if (!isOrderOrBoxVoided) {
+              throw new BadRequestException('该入库单未作废，请按正常收货流程作业')
+            }
+            const operatorName = await this.getOperatorName(tx, uid)
+            const sku = carton.sku || carton.items[0]?.sku || null
+            const productId = carton.productId ?? carton.items[0]?.productId ?? null
+            const now = new Date()
+
+            const exc = await tx.inboundCartonException.create({
+              data: {
+                inboundId: carton.inboundId,
+                inboundNo: carton.order.inboundNo,
+                cartonId: carton.id,
+                boxCode: carton.boxCode,
+                customerCode: carton.customerCode || carton.order.omsCustomerCode,
+                warehouseCode: carton.warehouseCode || carton.order.warehouseCode,
+                productId,
+                sku,
+                exceptionType: 'voided_arrival',
+                blocking: true,
+                status: 'pending',
+                description:
+                  dto.description?.trim() ||
+                  `已作废入库单外箱异常到货（原单：${carton.order.inboundNo}，SKU：${sku || '—'}），请联系仓库主管处理`,
+                reportedBy: BigInt(uid),
+                reportedByName: operatorName,
+              },
+            })
+
+            const response = {
+              exceptionId: Number(exc.id),
+              boxCode: carton.boxCode,
+              inboundNo: carton.order.inboundNo,
+              customerCode: carton.customerCode || carton.order.omsCustomerCode,
+              warehouseCode: carton.warehouseCode || carton.order.warehouseCode,
+              sku,
+              exceptionType: 'voided_arrival',
+              exceptionTypeLabel: EXCEPTION_LABELS.voided_arrival,
+              blocking: true,
+              workStatus: 'voided',
+              orderStatus: carton.order.status,
+              arrivedAt: now.toISOString(),
+              operatorName,
+              inventoryCreated: false,
+              message: '已登记异常到货并通知 ERP 仓库主管处理（原入库单保持作废，未增加库存）',
+            }
+
+            await tx.operationLog.create({
+              data: {
+                operatorId: BigInt(uid),
+                operatorName,
+                module: 'inbound',
+                action: 'ecom_voided_arrival_exception',
+                targetType: 'inbound_carton',
+                targetId: carton.boxCode,
+                clientRequestId: dto.clientRequestId || null,
+                detail: JSON.parse(
+                  JSON.stringify({
+                    inboundNo: carton.order.inboundNo,
+                    boxCode: carton.boxCode,
+                    sku,
+                    customerCode: carton.customerCode || carton.order.omsCustomerCode,
+                    warehouseCode: carton.warehouseCode || carton.order.warehouseCode,
+                    exceptionId: Number(exc.id),
+                    exceptionType: 'voided_arrival',
+                    exceptionTypeLabel: EXCEPTION_LABELS.voided_arrival,
+                    arrivedAt: now.toISOString(),
+                    description: exc.description,
+                    response,
+                  }),
+                ),
+              },
+            })
+
+            return { ...response, duplicate: false }
+          }
+
           this.assertEcommerceCartonScope(carton, warehouseCode)
           if (carton.workStatus === 'shelved') {
             throw new BadRequestException('该箱已上架，不可登记入库作业异常')
@@ -1899,12 +2036,20 @@ export class EcomInboundService {
             throw new BadRequestException('该异常记录已处理，无需重复操作')
           }
 
+          await tx.$queryRaw`SELECT id FROM inbound_order WHERE id = ${exc.inboundId} FOR UPDATE`
           await tx.$queryRaw`SELECT id FROM inbound_carton WHERE id = ${exc.cartonId} FOR UPDATE`
-          const carton = await tx.inboundCarton.findUniqueOrThrow({ where: { id: exc.cartonId } })
+          const carton = await tx.inboundCarton.findUniqueOrThrow({
+            where: { id: exc.cartonId },
+            include: { order: true },
+          })
           const operatorName = await this.getOperatorName(tx, uid)
           const now = new Date()
 
-          const nextExcStatus = exc.blocking ? 'recount_pending' : 'closed'
+          const isVoidedCase =
+            exc.exceptionType === 'voided_arrival' ||
+            carton.workStatus === 'voided' ||
+            carton.order.status === 'cancelled'
+          const nextExcStatus = isVoidedCase ? 'closed' : exc.blocking ? 'recount_pending' : 'closed'
           await tx.inboundCartonException.update({
             where: { id: exc.id },
             data: {
@@ -1922,7 +2067,7 @@ export class EcomInboundService {
           })
 
           let nextWorkStatus = carton.workStatus
-          if (exc.blocking && remainingBlocking === 0 && carton.workStatus === 'exception_pending') {
+          if (!isVoidedCase && exc.blocking && remainingBlocking === 0 && carton.workStatus === 'exception_pending') {
             // Must go through re-count verification before putaway!
             nextWorkStatus = 'exception_resolved'
             await tx.inboundCarton.update({
@@ -1964,9 +2109,11 @@ export class EcomInboundService {
             exceptionStatus: nextExcStatus,
             workStatus: nextWorkStatus,
             orderSummary: summary,
-            message: exc.blocking
-              ? '异常已解除，请仓库人员重新扫码清点核对后再上架'
-              : '异常处理完成',
+            message: isVoidedCase
+              ? '作废单异常到货已闭环处理（原入库单保持作废，未增加库存）'
+              : exc.blocking
+                ? '异常已解除，请仓库人员重新扫码清点核对后再上架'
+                : '异常处理完成',
           }
         },
         { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 15000 },
@@ -1987,6 +2134,9 @@ export class EcomInboundService {
       include: { items: true, order: { include: { cartons: true } } },
     })
     if (!carton) throw new NotFoundException(`未找到外箱标：${boxCode}`)
+    if (carton.order.status === 'cancelled' || carton.workStatus === 'voided') {
+      throw new BadRequestException('该入库单已作废，原外箱标已永久失效，禁止补打有效作业标签')
+    }
 
     const pdf = await buildBoxLabelsPdfBuffer([
       {
@@ -2235,5 +2385,64 @@ export class EcomInboundService {
       page,
       pageSize,
     }
+  }
+
+  async listVoidLogs(
+    q: PaginationDto & {
+      inboundNo?: string
+      customerCode?: string
+      keyword?: string
+    },
+  ) {
+    const { page, pageSize } = getPagination(q)
+    const where: Prisma.OperationLogWhereInput = {
+      module: 'inbound',
+      action: 'oms_asn_cancel',
+    }
+    if (q.inboundNo?.trim()) {
+      where.targetId = { contains: q.inboundNo.trim() }
+    } else if (q.keyword?.trim()) {
+      const kw = q.keyword.trim()
+      where.OR = [
+        { targetId: { contains: kw } },
+        { operatorName: { contains: kw } },
+      ]
+    }
+    const [rows, total] = await Promise.all([
+      this.prisma.operationLog.findMany({
+        where,
+        orderBy: { id: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      this.prisma.operationLog.count({ where }),
+    ])
+    const items = rows
+      .map((r) => {
+        const d = (r.detail || {}) as Record<string, any>
+        return {
+          id: Number(r.id),
+          inboundNo: r.targetId || d.inboundNo || '',
+          customerCode: d.customerCode || '',
+          warehouseCode: d.warehouseCode || '',
+          operatorAccount: d.operatorAccount || '',
+          operatorName: d.operatorName || r.operatorName || '',
+          operatedAt: d.operatedAt || r.createdAt?.toISOString?.() || null,
+          source: d.source || 'oms_customer_portal',
+          statusBefore: d.statusBefore || 'pending_receipt',
+          statusAfter: d.statusAfter || 'cancelled',
+          forecastBoxCount: Number(d.forecastBoxCount ?? 0),
+          forecastQty: Number(d.forecastQty ?? 0),
+          boxCodes: Array.isArray(d.boxCodes) ? d.boxCodes : [],
+          confirmNotShipped: Boolean(d.confirmNotShipped),
+          confirmedNotShippedAt: d.confirmedNotShippedAt || null,
+          createdAt: r.createdAt,
+        }
+      })
+      .filter((item) =>
+        !q.customerCode?.trim() ||
+        item.customerCode.toUpperCase().includes(q.customerCode.trim().toUpperCase()),
+      )
+    return { items, total, page, pageSize }
   }
 }

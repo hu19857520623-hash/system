@@ -24,16 +24,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takealot.pda.PdaApp
 import com.takealot.pda.data.EcomScanPutawayResult
+import com.takealot.pda.data.EcomVoidedBoxInfo
 import com.takealot.pda.data.PendingEcomPutaway
+import com.takealot.pda.data.asVoidedBoxInfo
 import com.takealot.pda.scan.ScanBus
+import com.takealot.pda.ui.components.BigButton
 import com.takealot.pda.ui.components.Feedback
 import com.takealot.pda.ui.components.FeedbackBar
 import com.takealot.pda.ui.components.ScanField
 import com.takealot.pda.ui.theme.PdaAccent
+import com.takealot.pda.ui.theme.PdaErr
 import com.takealot.pda.ui.theme.PdaInbound
 import com.takealot.pda.ui.theme.PdaMuted
 import com.takealot.pda.ui.theme.PdaSku
@@ -57,6 +62,8 @@ fun EcomPutawayScreen(onBack: () -> Unit) {
     var boxScan by remember { mutableStateOf("") }
     var locationScan by remember { mutableStateOf("") }
     var validatedBox by remember { mutableStateOf<EcomScanPutawayResult?>(null) }
+    var voidedBox by remember { mutableStateOf<EcomVoidedBoxInfo?>(null) }
+    var voidedReportReqId by remember { mutableStateOf<String?>(null) }
     var displaySku by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<Feedback?>(null) }
@@ -83,6 +90,8 @@ fun EcomPutawayScreen(onBack: () -> Unit) {
         }
         // 切换箱子时先清除旧 SKU 和已校验状态，避免误认
         validatedBox = null
+        voidedBox = null
+        voidedReportReqId = null
         displaySku = ""
         locationScan = ""
         scope.launch {
@@ -110,12 +119,47 @@ fun EcomPutawayScreen(onBack: () -> Unit) {
                 locFocusTick++
             } catch (e: Exception) {
                 validatedBox = null
-                displaySku = ""
-                boxScan = ""
-                feedback = Feedback(false, e.message ?: "外箱校验失败")
+                val voidInfo = e.asVoidedBoxInfo()
+                if (voidInfo != null) {
+                    boxScan = voidInfo.boxCode.ifBlank { code }
+                    displaySku = voidInfo.sku
+                    voidedBox = voidInfo.copy(boxCode = voidInfo.boxCode.ifBlank { code })
+                    voidedReportReqId = UUID.randomUUID().toString()
+                    feedback = Feedback(false, "✕ 该入库单已作废，禁止上架，请联系仓库主管处理")
+                } else {
+                    displaySku = ""
+                    boxScan = ""
+                    feedback = Feedback(false, e.message ?: "外箱校验失败")
+                }
                 boxFocusTick++
             } finally {
                 busy = false
+            }
+        }
+    }
+
+    fun reportVoidedArrival() {
+        val info = voidedBox ?: return
+        if (busy) return
+        val reqId = voidedReportReqId ?: UUID.randomUUID().toString().also { voidedReportReqId = it }
+        scope.launch {
+            busy = true
+            feedback = Feedback(true, "正在登记异常到货 ${info.boxCode}…", processing = true)
+            try {
+                val res = api.ecomReportVoidedArrival(
+                    boxCode = info.boxCode,
+                    warehouseCode = warehouseCode,
+                    clientRequestId = reqId,
+                )
+                voidedBox = null
+                voidedReportReqId = null
+                boxScan = ""
+                feedback = Feedback(true, res.message.ifBlank { "✓ 已登记异常到货并通知主管处理（未增加库存）" })
+            } catch (e: Exception) {
+                feedback = Feedback(false, e.message ?: "登记异常到货失败")
+            } finally {
+                busy = false
+                boxFocusTick++
             }
         }
     }
@@ -240,6 +284,27 @@ fun EcomPutawayScreen(onBack: () -> Unit) {
             focusNonce = locFocusTick,
         )
 
-        FeedbackBar(feedback)
+        voidedBox?.let { info ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(PdaErr.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                    .border(1.5.dp, PdaErr, RoundedCornerShape(14.dp))
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("✕ 该入库单已作废", color = PdaErr, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("禁止上架，请联系仓库主管处理（原单：${info.inboundNo}）", color = PdaErr, fontSize = 14.sp, textAlign = TextAlign.Center)
+                BigButton(
+                    text = if (busy) "正在登记…" else "登记异常到货",
+                    enabled = !busy,
+                    color = PdaErr,
+                    onClick = { reportVoidedArrival() },
+                )
+            }
+        }
+
+        if (voidedBox == null) FeedbackBar(feedback)
     }
 }

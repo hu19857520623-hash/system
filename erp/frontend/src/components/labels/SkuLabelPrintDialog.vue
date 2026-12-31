@@ -8,6 +8,7 @@ import {
   encodeSkuLabel,
   loadSkuLabelDefaults,
   saveSkuLabelDefaults,
+  skuLabelLengthWarning,
   validateSkuLabelPrint,
   type SkuLabelEncoding,
   type SkuLabelItem,
@@ -30,6 +31,7 @@ const visibleRows = computed(() => boxes.value.length ? rows.value.filter(row =>
 const previewItem = computed(() => visibleRows.value[0])
 const preview = computed(() => previewItem.value ? renderSkuLabelPreview(previewItem.value, options.value) : '')
 const previewCode = computed(() => previewItem.value ? encodeSkuLabel(previewItem.value, options.value.encodings) : '')
+const lengthWarning = computed(() => skuLabelLengthWarning(visibleRows.value, options.value))
 
 watch(skuLabelPrintItems, (items) => {
   if (!items) return
@@ -154,14 +156,15 @@ async function confirm() {
           <span v-else>暂无预览</span>
         </div>
         <table class="spec">
-          <thead><tr><th>产品编码 尺寸</th><th>产品编码 字符位数</th></tr></thead>
+          <thead><tr><th>产品编码 尺寸</th><th>建议字符位数</th></tr></thead>
           <tbody>
-            <tr><td>50*30</td><td>13 位</td></tr>
-            <tr><td>70*30</td><td>15 位</td></tr>
-            <tr><td>100*30</td><td>20 位</td></tr>
+            <tr><td>50*30</td><td>建议 ≤ 20 位</td></tr>
+            <tr><td>70*30</td><td>建议 ≤ 28 位</td></tr>
+            <tr><td>100*30</td><td>建议 ≤ 40 位</td></tr>
           </tbody>
         </table>
       </div>
+      <p v-if="lengthWarning" class="warn">{{ lengthWarning }}</p>
       <p v-if="error" class="error">{{ error }}</p>
     </div>
     <template #footer>
@@ -188,6 +191,7 @@ thead { position: sticky; top: 0; background: #f8fafc; }
 .preview img { max-height: 110px; }
 .spec { border: 1px solid #cbd5e1; text-align: center; }
 .spec th, .spec td { border: 1px solid #cbd5e1; text-align: center; }
+.warn { color: #b45309; font-size: 12px; margin-top: 8px; }
 .error { color: #dc2626; }
 .mono { font-family: ui-monospace, monospace; }
 </style>

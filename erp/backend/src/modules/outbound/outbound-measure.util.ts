@@ -5,6 +5,10 @@ export type OutboundCartonInput = {
   widthCm: number
   heightCm: number
   grossWeightKg: number
+  packMode?: string
+  specCode?: string
+  specName?: string
+  unitPrice?: number
 }
 
 export type OutboundComputedCarton = OutboundCartonInput & {
@@ -38,6 +42,10 @@ export function computeOutboundCartonMeasures(cartons: OutboundCartonInput[]): O
       heightCm,
       grossWeightKg,
       volumeCbm,
+      packMode: c.packMode,
+      specCode: c.specCode,
+      specName: c.specName,
+      unitPrice: c.unitPrice,
     }
   })
 }

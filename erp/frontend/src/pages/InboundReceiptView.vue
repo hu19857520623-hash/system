@@ -84,7 +84,7 @@ function endWarehouseAttempt(attempt: WarehouseAttempt) {
 }
 
 type StatusFilter = 'all' | 'in_transit' | 'arrived' | 'receiving' | 'partial_putaway' | 'putaway' | 'completed' | 'exception' | 'cancelled'
-type PageTab = 'orders' | 'boxes' | 'discrepancies' | 'exceptions'
+type PageTab = 'orders' | 'boxes' | 'discrepancies' | 'exceptions' | 'void_logs'
 
 const pageTab = ref<PageTab>('orders')
 const unreadDiscrepancies = ref(0)
@@ -682,6 +682,7 @@ onMounted(async () => {
       <el-tab-pane label="外箱追溯查询" name="boxes" />
       <el-tab-pane :label="unreadDiscrepancies ? `数量差异通知 (${unreadDiscrepancies})` : '数量差异通知'" name="discrepancies" />
       <el-tab-pane :label="pendingExceptions ? `异常箱管理 (${pendingExceptions})` : '异常箱管理'" name="exceptions" />
+      <el-tab-pane label="作废记录" name="void_logs" />
     </el-tabs>
 
     <EcomInboundPanels

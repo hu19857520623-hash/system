@@ -24,14 +24,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takealot.pda.PdaApp
+import com.takealot.pda.data.EcomVoidedBoxInfo
+import com.takealot.pda.data.asVoidedBoxInfo
 import com.takealot.pda.scan.ScanBus
+import com.takealot.pda.ui.components.BigButton
 import com.takealot.pda.ui.components.Feedback
 import com.takealot.pda.ui.components.FeedbackBar
 import com.takealot.pda.ui.components.ScanField
 import com.takealot.pda.ui.theme.PdaAccent
+import com.takealot.pda.ui.theme.PdaErr
 import com.takealot.pda.ui.theme.PdaInbound
 import com.takealot.pda.ui.theme.PdaMuted
 import com.takealot.pda.ui.theme.PdaSku
@@ -42,7 +47,7 @@ import java.util.UUID
 
 /**
  * 电商收货：扫外箱标 → 自动识别 SKU → 自动完成收货 → 自动清空并聚焦，支持跨客户/跨单连续扫描。
- * 无需扫入库单号、无需扫 SKU、无需填数量、无需点击确认按钮。
+ * 若扫到已作废入库单外箱标：识别并显示原 SKU，明确提示已作废禁止收货，并支持一键登记异常到货。
  */
 @Composable
 fun EcomReceiveScreen(onBack: () -> Unit) {
@@ -52,6 +57,8 @@ fun EcomReceiveScreen(onBack: () -> Unit) {
 
     var boxScan by remember { mutableStateOf("") }
     var currentSku by remember { mutableStateOf("") }
+    var voidedBox by remember { mutableStateOf<EcomVoidedBoxInfo?>(null) }
+    var voidedReportReqId by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<Feedback?>(null) }
     var focusTick by remember { mutableIntStateOf(0) }
@@ -67,8 +74,10 @@ fun EcomReceiveScreen(onBack: () -> Unit) {
             focusTick++
             return
         }
-        // 切换箱子时先清除上一条 SKU 信息，避免误认
+        // 切换箱子时先清除上一条 SKU 与作废态，避免误认
         currentSku = ""
+        voidedBox = null
+        voidedReportReqId = null
         boxScan = ""
         scope.launch {
             busy = true
@@ -82,8 +91,43 @@ fun EcomReceiveScreen(onBack: () -> Unit) {
                 currentSku = res.sku
                 feedback = Feedback(true, "✓ 收货成功")
             } catch (e: Exception) {
-                currentSku = ""
-                feedback = Feedback(false, e.message ?: "外箱收货失败")
+                val voidInfo = e.asVoidedBoxInfo()
+                if (voidInfo != null) {
+                    boxScan = voidInfo.boxCode.ifBlank { code }
+                    currentSku = voidInfo.sku
+                    voidedBox = voidInfo.copy(boxCode = voidInfo.boxCode.ifBlank { code })
+                    voidedReportReqId = UUID.randomUUID().toString()
+                    feedback = Feedback(false, "✕ 该入库单已作废，请联系仓库主管处理")
+                } else {
+                    currentSku = ""
+                    feedback = Feedback(false, e.message ?: "外箱收货失败")
+                }
+            } finally {
+                busy = false
+                focusTick++
+            }
+        }
+    }
+
+    fun reportVoidedArrival() {
+        val info = voidedBox ?: return
+        if (busy) return
+        val reqId = voidedReportReqId ?: UUID.randomUUID().toString().also { voidedReportReqId = it }
+        scope.launch {
+            busy = true
+            feedback = Feedback(true, "正在登记异常到货 ${info.boxCode}…", processing = true)
+            try {
+                val res = api.ecomReportVoidedArrival(
+                    boxCode = info.boxCode,
+                    warehouseCode = warehouseCode,
+                    clientRequestId = reqId,
+                )
+                voidedBox = null
+                voidedReportReqId = null
+                boxScan = ""
+                feedback = Feedback(true, res.message.ifBlank { "✓ 已登记异常到货并通知主管处理（未增加库存）" })
+            } catch (e: Exception) {
+                feedback = Feedback(false, e.message ?: "登记异常到货失败")
             } finally {
                 busy = false
                 focusTick++
@@ -99,7 +143,7 @@ fun EcomReceiveScreen(onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -111,7 +155,7 @@ fun EcomReceiveScreen(onBack: () -> Unit) {
             Text("", Modifier.width(48.dp))
         }
 
-        // 仅保留：外箱标扫描框 + 只读 SKU 编码 + 操作结果提示
+        // 外箱标扫描框
         Column(
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -139,7 +183,7 @@ fun EcomReceiveScreen(onBack: () -> Unit) {
                 .fillMaxWidth()
                 .background(PdaSurface, RoundedCornerShape(14.dp))
                 .border(1.dp, PdaSku.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                .padding(horizontal = 18.dp, vertical = 20.dp),
+                .padding(horizontal = 18.dp, vertical = 18.dp),
         ) {
             Text("SKU 编码（自动识别 · 只读）", color = PdaMuted, fontSize = 13.sp)
             Text(
@@ -152,6 +196,41 @@ fun EcomReceiveScreen(onBack: () -> Unit) {
             )
         }
 
-        FeedbackBar(feedback)
+        // 扫到已作废外箱标时：明确红字提示 + 登记异常到货按钮（绝不自动恢复或入库）
+        voidedBox?.let { info ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(PdaErr.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                    .border(1.5.dp, PdaErr, RoundedCornerShape(14.dp))
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "✕ 该入库单已作废",
+                    color = PdaErr,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "请联系仓库主管处理（原单：${info.inboundNo}）",
+                    color = PdaErr,
+                    fontSize = 15.sp,
+                    textAlign = TextAlign.Center,
+                )
+                BigButton(
+                    text = if (busy) "正在登记…" else "登记异常到货",
+                    enabled = !busy,
+                    color = PdaErr,
+                    onClick = { reportVoidedArrival() },
+                )
+            }
+        }
+
+        if (voidedBox == null) {
+            FeedbackBar(feedback)
+        }
     }
 }

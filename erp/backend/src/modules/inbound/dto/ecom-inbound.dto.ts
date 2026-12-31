@@ -25,6 +25,7 @@ export const ECOM_EXCEPTION_TYPES = [
   'damaged',
   'empty_box',
   'label_damaged',
+  'voided_arrival',
   'other',
 ] as const
 

@@ -138,6 +138,62 @@ export function isOutboundOrderCodeCandidate(raw: string): boolean {
   return /^(OB|OUT|TKL-OB|CK)[-A-Z0-9]{4,}$/.test(code)
 }
 
+export type PrintJobStatus = 'pending' | 'printing' | 'submitted' | 'failed' | 'awaiting_confirm'
+
+export interface ReviewPrintJob {
+  id: string
+  orderId: number
+  itemId: number
+  sku: string
+  unitIndex: number
+  reprint: boolean
+  status: PrintJobStatus
+  error?: string
+}
+
+export class ReviewPrintQueue {
+  private jobs: ReviewPrintJob[] = []
+  private running = false
+
+  snapshot() {
+    return this.jobs.map(job => ({ ...job }))
+  }
+
+  hasBlockingFailure() {
+    return this.jobs.some(job => job.status === 'failed' || job.status === 'pending' || job.status === 'printing')
+  }
+
+  enqueue(job: Omit<ReviewPrintJob, 'status'>) {
+    const existing = this.jobs.find(row => row.id === job.id && row.status !== 'failed')
+    if (existing) return existing
+    const next: ReviewPrintJob = { ...job, status: 'pending' }
+    this.jobs.push(next)
+    return next
+  }
+
+  async run(worker: (job: ReviewPrintJob) => Promise<void>) {
+    if (this.running) return
+    this.running = true
+    try {
+      for (const job of this.jobs) {
+        if (job.status !== 'pending' && job.status !== 'failed') continue
+        job.status = 'printing'
+        try {
+          await worker(job)
+          job.status = 'submitted'
+          job.error = undefined
+        } catch (error) {
+          job.status = 'failed'
+          job.error = error instanceof Error ? error.message : '打印失败'
+          throw error
+        }
+      }
+    } finally {
+      this.running = false
+    }
+  }
+}
+
 let silentPrintFrame: HTMLIFrameElement | null = null
 
 /**
@@ -173,7 +229,7 @@ export function printPdfBlobUrl(blobUrl: string): Promise<void> {
       if (err) reject(err)
       else resolve()
     }
-    const timer = window.setTimeout(() => finish(), 4000)
+    const timer = window.setTimeout(() => finish(new Error('打印结果待确认：浏览器未能在时限内完成打印提交')), 8000)
     frame.onload = () => {
       window.clearTimeout(timer)
       try {

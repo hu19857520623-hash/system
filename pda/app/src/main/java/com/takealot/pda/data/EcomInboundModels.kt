@@ -150,3 +150,29 @@ data class EcomReportExceptionResult(
     val workStatus: String = "",
     val message: String = "",
 )
+
+data class EcomVoidedBoxInfo(
+    val boxCode: String = "",
+    val inboundNo: String = "",
+    val customerCode: String? = null,
+    val warehouseCode: String = "",
+    val sku: String = "",
+    val forecastQty: Int = 0,
+)
+
+fun Throwable.asVoidedBoxInfo(): EcomVoidedBoxInfo? {
+    val err = this as? ErpException ?: return null
+    val obj = err.errorData ?: return null
+    val isVoided = err.errorCode == "ORDER_VOIDED" ||
+        (obj.get("voided")?.takeIf { it.isJsonPrimitive }?.asBoolean == true)
+    if (!isVoided) return null
+    fun str(key: String) = obj.get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+    return EcomVoidedBoxInfo(
+        boxCode = str("boxCode"),
+        inboundNo = str("inboundNo"),
+        customerCode = str("customerCode").ifBlank { null },
+        warehouseCode = str("warehouseCode"),
+        sku = str("sku"),
+        forecastQty = obj.get("forecastQty")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+    )
+}

@@ -6,7 +6,7 @@ export type PackAttempt = {
   outboundId: number; outboundNo: string; stale?: boolean
   order: { id: number; outboundNo: string; status?: string; needsRelabel?: boolean; omsPreDeduct?: any; omsActualFees?: any }
   payload: { clientRequestId: string; reviewSource: 'pda' | 'pick_list'; isPalletized: boolean; palletInfo: string; skipPack?: boolean;
-    cartons: { lengthCm: number; widthCm: number; heightCm: number; grossWeightKg: number }[] }
+    cartons: { lengthCm: number; widthCm: number; heightCm: number; grossWeightKg: number; packMode?: string; specCode?: string }[] }
 }
 const positive = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0
 const key = (actor: number) => {

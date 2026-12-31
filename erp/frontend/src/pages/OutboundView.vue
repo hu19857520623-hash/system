@@ -100,6 +100,8 @@ const problemVisible = ref(false)
 const exceptionVisible = ref(false)
 const packVisible = ref(false)
 const podUploadVisible = ref(false)
+const podCompleteAfterUpload = ref(false)
+const podOutcome = ref<'delivered' | 'partial_delivered' | 'delivery_failed'>('delivered')
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detailOrder = ref<any>(null)
@@ -174,12 +176,12 @@ const APPOINTMENT_STATUSES = [
 const STATUS_MAP: Record<string, { label: string; tag: string }> = {
   pending_pick: { label: '待拣货', tag: 'warning' },
   picking: { label: '拣货中', tag: 'warning' },
-  pending_relabel: { label: '待换标', tag: 'warning' },
-  picked: { label: '待复核', tag: 'info' },
-  reviewing: { label: '复核中', tag: 'info' },
-  packed: { label: '待发运', tag: 'success' },
-  shipped: { label: '已发运', tag: 'info' },
-  delivered: { label: '已送达', tag: 'success' },
+  pending_relabel: { label: '待验货', tag: 'warning' },
+  picked: { label: '待验货', tag: 'info' },
+  reviewing: { label: '验货中', tag: 'info' },
+  packed: { label: '待发货', tag: 'success' },
+  shipped: { label: '已发货', tag: 'info' },
+  delivered: { label: '已完成', tag: 'success' },
   partial_delivered: { label: '部分签收', tag: 'warning' },
   delivery_failed: { label: '派送失败', tag: 'danger' },
   exception: { label: '异常', tag: 'danger' },
@@ -189,12 +191,12 @@ const STATUS_MAP: Record<string, { label: string; tag: string }> = {
 const filterTabs = computed(() => [
   { value: 'pending_pick' as const, label: '待拣货', count: statusCounts.value.pending_pick },
   { value: 'picking' as const, label: '拣货中', count: statusCounts.value.picking },
-  { value: 'pending_relabel' as const, label: '待换标', count: statusCounts.value.pending_relabel },
-  { value: 'picked' as const, label: '待复核', count: statusCounts.value.picked },
-  { value: 'reviewing' as const, label: '复核中', count: statusCounts.value.reviewing },
-  { value: 'packed' as const, label: '待发运', count: statusCounts.value.packed },
+  { value: 'pending_relabel' as const, label: '待验货', count: statusCounts.value.pending_relabel },
+  { value: 'picked' as const, label: '待验货', count: statusCounts.value.picked },
+  { value: 'reviewing' as const, label: '验货中', count: statusCounts.value.reviewing },
+  { value: 'packed' as const, label: '待发货', count: statusCounts.value.packed },
   { value: 'shipped' as const, label: '已发货', count: statusCounts.value.shipped },
-  { value: 'delivered' as const, label: '已送达', count: statusCounts.value.delivered },
+  { value: 'delivered' as const, label: '已完成', count: statusCounts.value.delivered },
   { value: 'partial_delivered' as const, label: '部分签收', count: statusCounts.value.partial_delivered },
   { value: 'delivery_failed' as const, label: '派送失败', count: statusCounts.value.delivery_failed },
   { value: 'exception' as const, label: '异常', count: statusCounts.value.exception },
@@ -269,6 +271,9 @@ function handleRowCommand(command: string, row: any) {
       break
     case 'uploadPod':
       openPodUpload(row)
+      break
+    case 'uploadPodComplete':
+      openPodComplete(row)
       break
     case 'problem':
       openProblem(row)
@@ -449,8 +454,8 @@ function rowCommands(row: any): RowAction[] {
   if (status === 'reviewing' && !row.reviewedAt && (canPack.value || canRelabel.value)) {
     cmds.push({ key: 'reviewScan', command: 'reviewScan', label: '继续复核换标' })
   }
-  if (['picked', 'reviewing'].includes(status) && canPack.value) {
-    cmds.push({ key: 'pack', command: 'pack', label: row.reviewedAt ? '打包称重' : '直接打包称重' })
+  if (status === 'reviewing' && row.reviewedAt && canPack.value) {
+    cmds.push({ key: 'pack', command: 'pack', label: '装箱称重' })
   }
   if (['shipped', 'delivered', 'partial_delivered', 'delivery_failed'].includes(status) && canShip.value) cmds.push({ key: 'syncShipment', command: 'syncShipment', label: '核对发运同步' })
   if (['shipped', 'delivered', 'partial_delivered', 'delivery_failed', 'exception'].includes(status) && canVerifyPayment.value) cmds.push({ key: 'verifyPayment', command: 'verifyPayment', label: '核对补记支付凭据' })
@@ -458,7 +463,7 @@ function rowCommands(row: any): RowAction[] {
     cmds.push({ key: 'ship', command: 'ship', label: '发运' })
   }
   if (['shipped', 'partial_delivered', 'delivery_failed'].includes(status) && canShip.value) {
-    if (status !== 'delivered') cmds.push({ key: 'deliver', command: 'deliver', label: status === 'partial_delivered' ? '确认全部签收' : '确认送达' })
+    cmds.push({ key: 'uploadPodComplete', command: 'uploadPodComplete', label: '上传 POD 并完成' })
     if (status !== 'partial_delivered') cmds.push({ key: 'partialDeliver', command: 'partialDeliver', label: '部分签收' })
     if (status !== 'delivery_failed') cmds.push({ key: 'deliveryFailed', command: 'deliveryFailed', label: '派送失败' })
   }
@@ -730,6 +735,17 @@ function openPodUpload(row: any) {
   if (!canCreate.value) return
   deliverOrder.value = row
   deliverPodFile.value = null
+  podCompleteAfterUpload.value = false
+  podOutcome.value = 'delivered'
+  podUploadVisible.value = true
+}
+
+function openPodComplete(row: any) {
+  if (!canShip.value) return
+  deliverOrder.value = row
+  deliverPodFile.value = null
+  podCompleteAfterUpload.value = true
+  podOutcome.value = 'delivered'
   podUploadVisible.value = true
 }
 
@@ -743,6 +759,14 @@ async function submitPodUpload() {
     podUploadVisible.value = false
     return
   }
+  if (podCompleteAfterUpload.value && podOutcome.value === 'delivery_failed' && !deliverPodFile.value) {
+    await withAction(async () => {
+      await outboundApi.deliver(deliverOrder.value.id, { outcome: 'delivery_failed' })
+      podUploadVisible.value = false
+      await reloadAll()
+    }, `${deliverOrder.value.outboundNo} 已标记派送失败`)
+    return
+  }
   if (!deliverPodFile.value) {
     ElMessage.warning('请选择 POD 签收单文件')
     return
@@ -754,6 +778,10 @@ async function submitPodUpload() {
       contentBase64: await readFileAsBase64(file),
       fileType: 'pod',
     })
+    if (podCompleteAfterUpload.value) {
+      if (podOutcome.value === 'delivered') await outboundApi.deliver(deliverOrder.value.id, { outcome: 'delivered' })
+      else await outboundApi.deliver(deliverOrder.value.id, { outcome: podOutcome.value })
+    }
     podUploadVisible.value = false
     deliverPodFile.value = null
     if (podFileInputRef.value) podFileInputRef.value.value = ''
@@ -1187,7 +1215,7 @@ function statusTag(status: string) {
         <el-table-column label="状态" width="120">
           <template #default="{ row }">
             <el-tag :type="row.status === 'reviewing' && row.reviewedAt ? 'success' : statusTag(row.status) as any" size="small">
-              {{ row.status === 'reviewing' && row.reviewedAt ? '已复核·待打包' : statusLabel(row.status) }}
+              {{ row.status === 'reviewing' && row.reviewedAt ? '已验货待装箱' : statusLabel(row.status) }}
             </el-tag>
             <el-tag v-if="row.isProblem && row.status !== 'exception'" size="small" type="danger" class="problem-tag">
               问题
@@ -1242,8 +1270,17 @@ function statusTag(status: string) {
     <OutboundPackDialog v-model="packVisible" :order="packOrder" :can-pack="canPack" @success="onPackSuccess" @pending="onPackPending" @progress="onPackPending" />
 
     <!-- 上传 POD 签收单（确认送达后） -->
-    <el-dialog v-model="podUploadVisible" :title="`上传POD签收单 · ${deliverOrder?.outboundNo || ''}`" width="440px">
-      <div class="pick-hint">请上传平台仓签收回执（PDF / JPG / PNG），无需扫描或输入 POD 码。</div>
+    <el-dialog v-model="podUploadVisible" :title="`上传 POD 签收单 · ${deliverOrder?.outboundNo || ''}`" width="480px">
+      <p>出库单号：{{ deliverOrder?.outboundNo }}</p>
+      <p>客户：{{ deliverOrder?.customerCode || deliverOrder?.customerName || '—' }}</p>
+      <div v-if="podCompleteAfterUpload" class="pick-hint">
+        <el-radio-group v-model="podOutcome">
+          <el-radio value="delivered">全部签收</el-radio>
+          <el-radio value="partial_delivered">部分签收</el-radio>
+          <el-radio value="delivery_failed">拒收 / 派送失败</el-radio>
+        </el-radio-group>
+      </div>
+      <div class="pick-hint">请上传平台仓签收回执（PDF / JPG / PNG）。全部签收必须上传有效 POD。</div>
       <input
         ref="podFileInputRef"
         type="file"
@@ -1253,8 +1290,8 @@ function statusTag(status: string) {
       />
       <p v-if="deliverPodFile" class="pod-file-name">{{ deliverPodFile.name }}</p>
       <template #footer>
-        <el-button @click="skipPodUpload">稍后上传</el-button>
-        <el-button type="primary" :disabled="!deliverPodFile" @click="submitPodUpload">上传签收单</el-button>
+        <el-button v-if="!podCompleteAfterUpload || podOutcome !== 'delivered'" @click="skipPodUpload">稍后上传</el-button>
+        <el-button type="primary" :disabled="podOutcome === 'delivered' && !deliverPodFile && podCompleteAfterUpload" @click="submitPodUpload">{{ podCompleteAfterUpload ? '确认签收' : '上传签收单' }}</el-button>
       </template>
     </el-dialog>
 

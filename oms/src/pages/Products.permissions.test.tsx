@@ -126,7 +126,7 @@ for (const role of ['ecommerce', 'catalog', 'hybrid'] as const) test(`${role}: �
   assert.ok(labels(recovery).includes('核对原请求回执')); assert.ok(!labels(recovery).includes('取消待核对请求'))
 })
 
-test('入库写入账号保留在途直接操作按钮、收货上架状态与原请求重试', t => {
+test('入库写入账号在途仅显示下载标签与自主作废，隐藏修改/撤回/更多操作及作废重新下单', t => {
   environment(t, ['inbound:read', 'inbound:write'])
   setInboundOrders([
     inbound,
@@ -136,10 +136,10 @@ test('入库写入账号保留在途直接操作按钮、收货上架状态与�
   pendingInbound()
   const list = render(<InboundRecords />, '/inbound/records')
   const listButtons = labels(list)
-  for (const label of ['下载标签', '更多操作']) {
+  for (const label of ['下载标签', '作废']) {
     assert.ok(listButtons.includes(label), `missing list button: ${label}`)
   }
-  for (const label of ['打印标签', '入库清单', '箱唛', 'SKU 标签', '撤回为草稿', '修改', '作废']) {
+  for (const label of ['更多操作', '打印标签', '入库清单', '箱唛', 'SKU 标签', '撤回为草稿', '修改', '重新下单']) {
     assert.ok(!listButtons.includes(label), `unexpected inline button: ${label}`)
   }
   assert.ok(list.includes('收货上架'))
@@ -149,11 +149,15 @@ test('入库写入账号保留在途直接操作按钮、收货上架状态与�
   assert.ok(!shelvedTab.includes(`选择 ${inbound.inboundNo}`))
   const detail = render(<InboundDetailDrawer order={inbound} mode="page" onClose={() => {}} />)
   const detailButtons = labels(detail)
-  assert.ok(detailButtons.includes('修改')); assert.ok(detailButtons.includes('撤回为草稿'))
+  assert.ok(!detailButtons.includes('修改')); assert.ok(!detailButtons.includes('撤回为草稿'))
+  assert.ok(detailButtons.includes('作废'))
   assert.ok(detailButtons.includes('入库清单')); assert.ok(detailButtons.includes('箱唛')); assert.ok(detailButtons.includes('SKU 标签'))
   assert.ok(!detailButtons.includes('打印入库清单')); assert.ok(!detailButtons.includes('打印箱唛')); assert.ok(!detailButtons.includes('打印SKU 标签'))
   const voidedDetailButtons = labels(render(<InboundDetailDrawer order={{ ...inbound, status: 'voided' }} mode="page" onClose={() => {}} />))
-  assert.equal(voidedDetailButtons.filter(label => label === '提交').length, 1)
+  for (const forbidden of ['修改', '编辑', '撤回为草稿', '作废', '提交', '入库清单', '箱唛', 'SKU 标签']) {
+    assert.ok(!voidedDetailButtons.includes(forbidden), `voided detail should not include: ${forbidden}`)
+  }
+  assert.ok(voidedDetailButtons.includes('新建入库单'))
   assert.ok(labels(render(<InboundRecovery orders={[inbound]} />)).includes('重试原请求'))
   assert.ok(labels(render(<InboundRecovery orders={[inbound]} />)).includes('取消待核对请求'))
 })

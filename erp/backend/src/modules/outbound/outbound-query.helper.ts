@@ -1,4 +1,5 @@
 import { renderPickListHtml } from '@erp/shared/outbound-pick-list'
+import { sortByLocationCode } from './outbound-location-sort.util'
 import { isWarehouseStaffRole } from '@erp/shared/permissions.catalog'
 import { BadRequestException, NotFoundException } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
@@ -495,8 +496,9 @@ export class OutboundQueryHelper {
         suggestions.push({ locationCode, pickQty, available })
         remaining -= pickQty
       }
-      const primary = suggestions[0]?.locationCode || ''
-      return { suggestions, primary, uncovered: Math.max(0, remaining) }
+      const ordered = sortByLocationCode(suggestions)
+      const primary = ordered[0]?.locationCode || ''
+      return { suggestions: ordered, primary, uncovered: Math.max(0, remaining) }
     })
   }
 
@@ -617,7 +619,7 @@ export class OutboundQueryHelper {
           status: row.status,
           workStatus,
           statusLabel: row.reviewedAt
-            ? '已复核换标·待打包'
+            ? '已验货待装箱'
             : OUTBOUND_STATUS_LABELS[workStatus] || workStatus,
           needsRelabel: row.needsRelabel,
           relabelConfirmedAt: fmtOutboundTime(row.relabelConfirmedAt),
@@ -751,7 +753,7 @@ export class OutboundQueryHelper {
       status: order.status,
       workStatus,
       statusLabel: order.reviewedAt
-        ? '已复核换标·待打包'
+        ? '已验货待装箱'
         : OUTBOUND_STATUS_LABELS[workStatus] || workStatus,
       needsRelabel: order.needsRelabel,
       relabelConfirmedAt: fmtOutboundTime(order.relabelConfirmedAt),

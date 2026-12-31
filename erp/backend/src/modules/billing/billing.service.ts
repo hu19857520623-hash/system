@@ -49,6 +49,7 @@ export class BillingService {
     const raw = String(chargeType || type || '').toLowerCase()
     if (raw.includes('ship') || raw === 'freight' || raw === 'shipping') return 'outbound_ship'
     if (raw.includes('pick')) return 'picking'
+    if (raw.includes('packaging') || raw.includes('carton')) return 'packaging'
     if (raw.includes('relabel') || raw.includes('label')) return 'relabel'
     if (raw.includes('storage')) return 'storage'
     if (raw.includes('order')) return 'order_fee'

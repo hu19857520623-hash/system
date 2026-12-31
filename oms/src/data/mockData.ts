@@ -745,6 +745,14 @@ export interface InboundOrder {
   omsRevision?: string
   omsAcknowledgementKind?: 'create' | 'update' | 'reactivate' | 'withdraw' | 'void'
   erpRevision?: string
+  hasShippedLogistics?: boolean
+  voidInfo?: {
+    voidedAt?: string | null
+    operatorName?: string | null
+    operatorAccount?: string | null
+    source?: string | null
+    confirmNotShipped?: boolean
+  } | null
   id: string
   customerId?: string
   inboundNo: string

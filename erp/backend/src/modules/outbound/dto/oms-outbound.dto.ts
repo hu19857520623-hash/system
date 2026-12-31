@@ -244,6 +244,13 @@ export class CreateOmsOutboundDto {
         minCharge: number
       }
       pickup?: { perOrder: number; perUnit: number; minCharge: number }
+      packaging?: {
+        originalCartonFree?: boolean
+        customerCartonFree?: boolean
+        customMode?: 'none' | 'fixed' | 'volume'
+        customFixedAmount?: number
+        customRatePerCbm?: number
+      }
       shippingMethod: string
       destRegion: string
     }

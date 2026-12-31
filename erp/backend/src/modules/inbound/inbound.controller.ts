@@ -334,6 +334,19 @@ export class InboundController {
     return this.ecom.acknowledgeDiscrepancy(id, userId)
   }
 
+  @RequireAnyPerm('inbound.view', 'create_inbound.view', 'inbound.handle_exception')
+  @Get('ecom/void-logs')
+  ecomListVoidLogs(
+    @Query()
+    q: PaginationDto & {
+      inboundNo?: string
+      customerCode?: string
+      keyword?: string
+    },
+  ) {
+    return this.ecom.listVoidLogs(q)
+  }
+
   @RequirePerms('create_inbound.label')
   @Get(':id/labels/sku')
   @Header('Content-Type', 'application/pdf')

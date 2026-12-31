@@ -41,9 +41,13 @@ import com.takealot.pda.data.PdaPickProgressLine
 import com.takealot.pda.data.PdaResumeWork
 import com.takealot.pda.data.readReviewStartOutcome
 import com.takealot.pda.data.outboundStatusLabel
+import com.takealot.pda.data.currentPickTask
+import com.takealot.pda.data.pickPieceProgress
+import com.takealot.pda.data.pickSkuProgress
 import com.takealot.pda.data.pickTaskAtLocation
 import com.takealot.pda.data.requireUniqueScanSku
 import com.takealot.pda.data.reviewLines
+import com.takealot.pda.data.sortedPickTasks
 import com.takealot.pda.scan.ScanBus
 import com.takealot.pda.scan.QueuedScan
 import com.takealot.pda.scan.ScanDiagnostics
@@ -106,7 +110,7 @@ class OutboundViewModel : ViewModel() {
     var lines by mutableStateOf<List<LocalPickLine>>(emptyList())
     var locationSuggestions by mutableStateOf<Map<Int, List<String>>>(emptyMap())
     var selectedSku by mutableStateOf<String?>(null)
-    private var scannedPickLocation: String? = null
+    var scannedPickLocation by mutableStateOf<String?>(null)
     var cartons by mutableStateOf(listOf(OutboundCartonDraft()))
     var trackingNo by mutableStateOf("")
     var carrier by mutableStateOf("")
@@ -118,6 +122,9 @@ class OutboundViewModel : ViewModel() {
     var lastReadCode by mutableStateOf("")
     var showShortPickDialog by mutableStateOf(false)
     var shortPickReason by mutableStateOf("")
+    var pickExceptionType by mutableStateOf("stock_short")
+    var pickCompleteNotice by mutableStateOf(false)
+    private var pendingAutoSubmitPick = false
     var unknownScanCode by mutableStateOf<String?>(null)
     var unknownScanRemark by mutableStateOf("")
     var reductionTaskKey by mutableStateOf<String?>(null)
@@ -284,30 +291,49 @@ class OutboundViewModel : ViewModel() {
                 throw ErpException("请先确认开始复核")
             }
             if (mode == "pick") {
+                val currentTask = lines.currentPickTask()
+                    ?: throw ErpException("当前没有待拣任务，请处理异常或等待提交")
                 val normalized = code.trim().uppercase()
-                val locationTask = lines.firstOrNull { !it.done && !it.taskKey.endsWith("@SHORT") && it.locationCode.uppercase() == normalized }
-                if (locationTask != null) {
-                    scannedPickLocation = locationTask.locationCode
-                    selectedSku = locationTask.taskKey
-                    feedback = Feedback(true, "库位 ${locationTask.locationCode}，请扫描本库位待拣 SKU")
+                if (normalized == currentTask.locationCode.uppercase()) {
+                    scannedPickLocation = currentTask.locationCode
+                    selectedSku = currentTask.taskKey
+                    feedback = Feedback(true, "库位 ${currentTask.locationCode}，请扫描 ${displaySku(currentTask.sku)}")
                     saveProgress()
                     return
                 }
-                requireUniqueScanSku(lines.filter { it.matchesScan(code) }.map { it.sku })
+                if (lines.any { !it.done && !it.taskKey.endsWith("@SHORT") && it.locationCode.uppercase() == normalized }) {
+                    throw ErpException("请扫描当前目标库位 ${currentTask.locationCode}")
+                }
+                if (scannedPickLocation.isNullOrBlank()) {
+                    throw ErpException("请先扫描库位 ${currentTask.locationCode}")
+                }
+                if (!currentTask.matchesScan(code)) {
+                    requireUniqueScanSku(lines.filter { it.matchesScan(code) }.map { it.sku })
+                    throw ErpException("当前应拣 ${displaySku(currentTask.sku)}，禁止扫描其他商品")
+                }
                 val selected = lines.pickTaskAtLocation(scannedPickLocation, code)
-                if (selected != null) {
+                if (selected != null && selected.taskKey == currentTask.taskKey) {
                     val nextQty = nextPickQty(selected.scannedQty, selected.qty)
                     val nextLines = lines.map { if (it.taskKey == selected.taskKey) it.copy(scannedQty = nextQty) else it }
                     saveProgress(nextLines, selected.taskKey)
                     lines = nextLines
                     selectedSku = selected.taskKey
                     pickCountApplied = true
-                    feedback = Feedback(true, "已计数 · ${displaySku(code)}\n逐件 ${selected.locationCode} · ${displaySku(selected.sku)} $nextQty/${selected.qty}", pickCounted = true)
+                    val finishedTask = nextQty >= selected.qty
+                    val nextTask = nextLines.currentPickTask()
+                    if (finishedTask && nextTask != null && !nextTask.locationCode.equals(scannedPickLocation, true)) {
+                        scannedPickLocation = null
+                    }
+                    if (nextTask != null) selectedSku = nextTask.taskKey
+                    feedback = Feedback(true, "已拣 $nextQty 件 · ${displaySku(selected.sku)}", pickCounted = true)
+                    if (nextLines.filter { !it.taskKey.endsWith("@SHORT") }.all { it.done } && nextLines.none { it.taskKey.endsWith("@SHORT") }) {
+                        pendingAutoSubmitPick = true
+                    }
                     return
                 }
                 val skuTask = lines.firstOrNull { !it.done && !it.taskKey.endsWith("@SHORT") && it.matchesScan(code) }
                 if (skuTask != null) {
-                    throw ErpException("请先扫描库位 ${skuTask.locationCode}，再扫描 ${displaySku(skuTask.sku)}")
+                    throw ErpException("请先扫描库位 ${currentTask.locationCode}，再扫描 ${displaySku(currentTask.sku)}")
                 }
                 if (lines.any { !it.done && it.taskKey.endsWith("@SHORT") && it.matchesScan(code) }) {
                     throw ErpException("该 SKU 存在库存缺口，请点击「登记短拣」")
@@ -353,7 +379,13 @@ class OutboundViewModel : ViewModel() {
                 else journal.fail(recordId, feedback?.message)
             }
         }
-        finally { busy = false }
+        finally {
+            busy = false
+            if (pendingAutoSubmitPick) {
+                pendingAutoSubmitPick = false
+                submitPick()
+            }
+        }
     }
 
     private suspend fun openByCode(code: String) {
@@ -479,7 +511,7 @@ class OutboundViewModel : ViewModel() {
     private suspend fun applyOrderDetail(detail: OutboundOrder) {
         verifyWorkWarehouse(detail)
         val nextOrder: OutboundOrder
-        val nextLines: List<LocalPickLine>
+        var nextLines: List<LocalPickLine>
         var shortageNotice: String? = null
         if (mode == "pick") {
             if (detail.statusKey !in setOf("pending_pick", "picking")) throw ErpException("当前状态「${outboundStatusLabel(detail.statusKey)}」不可拣货")
@@ -518,6 +550,7 @@ class OutboundViewModel : ViewModel() {
                 allocated + shortage
             }
             if (nextLines.isEmpty()) throw ErpException("暂无可执行的库位拣货任务，请先完成上架")
+            nextLines = nextLines.sortedPickTasks() + nextLines.filter { it.taskKey.endsWith("@SHORT") }
         } else if (mode == "review") {
             nextOrder = when (detail.statusKey) {
                 "picked" -> detail
@@ -675,7 +708,8 @@ class OutboundViewModel : ViewModel() {
                     continueAfterOutbound(o.id, "pick", "${o.no} 拣货完成")
                 }
                 journal.acknowledge(recordId, "拣货提交成功")
-                feedback = Feedback(true, nextStep)
+                feedback = Feedback(true, nextStep.ifBlank { "本单拣货完成" })
+                pickCompleteNotice = true
                 order = null; lines = emptyList(); loadList()
             } catch (e: Exception) {
                 feedback = Feedback(false, e.message ?: "拣货失败")
@@ -719,15 +753,31 @@ class OutboundViewModel : ViewModel() {
 
     fun submitShortPick() {
         val o = order ?: return
-        val incomplete = lines.filter { !it.done }
-        if (incomplete.isEmpty()) { feedback = Feedback(false, "当前没有短拣数量"); return }
+        val current = lines.currentPickTask() ?: lines.firstOrNull { !it.done }
+        if (current == null) { feedback = Feedback(false, "当前没有短拣数量"); return }
         if (shortPickReason.trim().length < 2) { feedback = Feedback(false, "请填写短拣原因"); return }
-        val summary = incomplete.joinToString("；") { "${it.sku}@${it.locationCode} 应拣${it.qty} 实拣${it.scannedQty} 缺${it.qty - it.scannedQty}" }
-        reportProblem("stock_short", "$summary；原因：${shortPickReason.trim()}") {
-            showShortPickDialog = false
-            shortPickReason = ""
-            list = list.filterNot { it.id == o.id }
-            clearOrder()
+        busy = true
+        viewModelScope.launch {
+            try {
+                val result = api.reportPickException(
+                    o.id, current.id, current.locationCode, current.scannedQty,
+                    pickExceptionType, shortPickReason.trim(),
+                )
+                showShortPickDialog = false
+                shortPickReason = ""
+                if (result.get("reallocated")?.asBoolean == true) {
+                    busy = false
+                    refreshRemainingLocations()
+                    feedback = Feedback(true, "已保留已拣数量，请扫描新的目标库位继续拣货")
+                } else {
+                    list = list.filterNot { it.id == o.id }
+                    clearOrder()
+                    feedback = Feedback(false, "已登记短拣异常，未解决前禁止整单发货")
+                    loadList()
+                }
+            } catch (e: Exception) {
+                feedback = Feedback(false, e.message ?: "登记拣货异常失败")
+            } finally { busy = false }
         }
     }
 
@@ -840,13 +890,19 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
     }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(title, color = PdaText, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            TextButton(onClick = onBack) { Text(tr("back"), color = PdaAccent) }
+            TextButton(onClick = onBack) { Text("‹", color = PdaAccent, fontSize = 22.sp) }
+            Text(if (vm.mode == "pick") "出库拣货" else title, color = PdaText, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            if (vm.mode == "pick" && vm.order != null) {
+                TextButton(onClick = { vm.showShortPickDialog = true }, enabled = !vm.busy) { Text("异常", color = PdaWarn, fontSize = 16.sp) }
+            } else {
+                TextButton(onClick = onBack) { Text(tr("back"), color = PdaAccent) }
+            }
         }
         val reviewAwaitingStart = vm.mode == "review" && vm.order?.statusKey == "picked"
         val scanLabel = when {
-            vm.order == null -> tr("scan_outbound")
-            vm.mode == "pick" -> tr("scan_sku_location")
+            vm.order == null -> "请扫描出库单号"
+            vm.mode == "pick" && vm.scannedPickLocation.isNullOrBlank() -> "请扫描库位"
+            vm.mode == "pick" -> "请扫描商品条码"
             vm.mode == "review" -> tr("scan_sku")
             else -> tr("scan_outbound")
         }
@@ -868,10 +924,13 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
                 TextButton(onClick = { vm.lastRejectedScan = null }) { Text("知道了") }
             }
         }
-        if (vm.mode == "pick") Text("设备滴声仅表示解码；以「已计数」和数量变化确认拣货", color = PdaWarn, fontSize = 12.sp)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val order = vm.order
             if (order == null) {
+                if (vm.mode == "pick") {
+                    Text("请扫描出库单号", color = PdaText, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 48.dp))
+                    if (vm.pickCompleteNotice) Text("本单拣货完成", color = PdaOk, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                } else {
                 Text("待作业", color = PdaMuted, fontSize = 13.sp)
                 val listError = vm.listError
                 if (vm.listLoading) {
@@ -899,6 +958,26 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
                     TextButton(onClick = { vm.loadList(append = true) }, enabled = !vm.listLoading) { Text("加载更多待作业单据") }
                 }
                 TextButton(onClick = { vm.loadList() }, enabled = !vm.listLoading) { Text("刷新待作业列表") }
+                }
+            } else if (vm.mode == "pick") {
+                val skuProgress = pickSkuProgress(vm.lines)
+                val pieceProgress = pickPieceProgress(vm.lines)
+                val task = vm.lines.currentPickTask()
+                Text("SKU进度  ${skuProgress.first}/${skuProgress.second}", color = PdaText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Text("已拣件数  ${pieceProgress.first}/${pieceProgress.second}", color = PdaText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Text(order.no, color = PdaMuted, fontSize = 14.sp)
+                if (task != null) {
+                    Text("当前库位", color = PdaMuted, fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
+                    Text(task.locationCode, color = if (vm.scannedPickLocation.isNullOrBlank()) PdaOutbound else PdaOk, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+                    Text("SKU", color = PdaMuted, fontSize = 16.sp)
+                    Text(task.sku, color = PdaText, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Text("已拣 / 应拣", color = PdaMuted, fontSize = 16.sp)
+                    Text("${task.scannedQty} / ${task.qty}", color = PdaOutbound, fontSize = 40.sp, fontWeight = FontWeight.Bold)
+                    if (task.scannedQty > 0) Text("✓ 已拣 ${task.scannedQty} 件", color = PdaOk, fontSize = 18.sp)
+                } else if (vm.lines.any { it.taskKey.endsWith("@SHORT") }) {
+                    Text("存在库存不足任务，请点右上角异常登记", color = PdaWarn, fontSize = 16.sp)
+                }
+                TextButton(onClick = { vm.clearOrder() }, enabled = !vm.busy && vm.pendingScanCount == 0) { Text("换单", color = PdaAccent) }
             } else {
                 DocumentCard(
                     typeLabel = when (vm.mode) { "pick" -> "拣货单"; "review" -> "复核单"; else -> "发运单" },
@@ -919,14 +998,7 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
                     Text("该单已拣货。确认实物与单据一致后，再开始复核；开始后会记录复核人。", color = PdaWarn, fontSize = 13.sp)
                     BigButton(if (vm.reviewStartNeedsCheck) "核对复核状态" else "开始复核", onClick = { vm.startReview() }, enabled = !vm.busy, color = PdaWarn)
                 }
-                if (vm.mode == "pick") {
-                    Text(
-                        "强制逐件拣货：先扫库位，再逐件扫描 SKU 或商品条码，每扫一次 +1",
-                        color = PdaMuted,
-                        fontSize = 12.sp,
-                    )
-                }
-                if (vm.mode != "ship") {
+                if (vm.mode == "review") {
                     Text("SKU 明细", color = PdaOutbound, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     vm.lines.forEach { line ->
                         SkuCard(
@@ -941,12 +1013,7 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
                                 Text("拣货库位", color = PdaMuted, fontSize = 11.sp)
                                 Text(line.locationCode.ifBlank { "未填" }, color = PdaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             }
-                            if (vm.mode == "pick") Text(
-                                "先扫库位，再逐件扫描 SKU 或商品条码（每扫一件 +1，扫满 ${line.qty} 件）",
-                                color = PdaAccent,
-                                fontSize = 12.sp,
-                            )
-                            else Text("逐件扫描 SKU 或商品条码，扫满 ${line.qty} 件", color = PdaAccent, fontSize = 12.sp)
+                            Text("逐件扫描 SKU 或商品条码，扫满 ${line.qty} 件", color = PdaAccent, fontSize = 12.sp)
                             TextButton(onClick = { vm.reductionTaskKey = line.taskKey }, enabled = !vm.busy && vm.pendingScanCount == 0 && line.scannedQty > 0 && !reviewAwaitingStart, modifier = Modifier.fillMaxWidth()) { Text("减少已扫码数量", color = PdaWarn) }
                         }
                     }
@@ -956,10 +1023,7 @@ fun OutboundScreen(modeKey: String, onBack: () -> Unit, vm: OutboundViewModel = 
                 }
                 when (vm.mode) {
                     "pick" -> {
-                        BigButton("提交拣货", onClick = { vm.submitPick() }, enabled = !vm.busy && vm.lines.isNotEmpty() && vm.lines.all { it.done }, color = PdaOk)
-                        if (vm.lines.any { !it.done }) {
-                            BigButton("登记短拣", onClick = { vm.showShortPickDialog = true }, enabled = !vm.busy, color = PdaWarn)
-                        }
+                        if (vm.busy) Text("正在提交拣货结果…", color = PdaMuted, fontSize = 14.sp)
                     }
                     "review" -> BigButton("提交复核并计算费用", onClick = { vm.submitReview() }, enabled = !vm.busy && !reviewAwaitingStart && vm.lines.isNotEmpty(), color = PdaOk)
                     else -> {
@@ -1011,25 +1075,39 @@ private fun ShortPickDialog(vm: OutboundViewModel) {
     val incomplete = vm.lines.filter { !it.done }
     AlertDialog(
         onDismissRequest = { if (!vm.busy) vm.showShortPickDialog = false },
-        title = { Text("登记短拣") },
+        title = { Text("拣货异常") },
         text = {
+            val current = vm.lines.currentPickTask() ?: incomplete.firstOrNull()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                incomplete.forEach { line ->
-                    Text("${vm.displaySku(line.sku)} · ${line.locationCode} · 应拣 ${line.qty} / 实拣 ${line.scannedQty} / 缺 ${line.qty - line.scannedQty}", color = PdaWarn, fontSize = 13.sp)
+                if (current != null) {
+                    Text("库位：${current.locationCode}", color = PdaText, fontSize = 16.sp)
+                    Text("SKU：${current.sku}", color = PdaText, fontSize = 16.sp)
+                    Text("应拣：${current.qty}    已拣：${current.scannedQty}", color = PdaWarn, fontSize = 16.sp)
+                }
+                listOf(
+                    "stock_short" to "实物数量不足",
+                    "stock_short" to "库位无货",
+                    "damaged" to "商品破损",
+                    "barcode_issue" to "商品条码无法识别",
+                    "wrong_sku" to "库位商品错误",
+                    "other" to "其他异常",
+                ).forEach { (code, label) ->
+                    TextButton(onClick = { vm.pickExceptionType = code; if (vm.shortPickReason.isBlank()) vm.shortPickReason = label }) {
+                        Text(if (vm.pickExceptionType == code && vm.shortPickReason == label) "● $label" else "○ $label", color = PdaText)
+                    }
                 }
                 OutlinedTextField(
                     value = vm.shortPickReason,
                     onValueChange = { vm.shortPickReason = it },
-                    label = { Text("原因：库位空、实物不足、破损等") },
+                    label = { Text("异常说明") },
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                     colors = fieldColors(),
                 )
-                Text("登记后不会扣库存或完成拣货，该单将从当前任务列表隐藏，等待主管处理。", color = PdaMuted, fontSize = 12.sp)
             }
         },
-        confirmButton = { TextButton(enabled = !vm.busy && vm.shortPickReason.trim().length >= 2, onClick = { vm.submitShortPick() }) { Text("确认短拣", color = PdaWarn) } },
-        dismissButton = { TextButton(onClick = { vm.showShortPickDialog = false }) { Text("继续查找") } },
+        confirmButton = { TextButton(enabled = !vm.busy && vm.shortPickReason.trim().length >= 2, onClick = { vm.submitShortPick() }) { Text("提交异常", color = PdaWarn) } },
+        dismissButton = { TextButton(onClick = { vm.showShortPickDialog = false }) { Text("继续拣货") } },
     )
 }
 

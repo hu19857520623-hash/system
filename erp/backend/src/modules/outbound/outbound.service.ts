@@ -32,6 +32,8 @@ import { OutboundBillingService } from './outbound-billing.service'
 import { calculateOutboundActualFees, resolveFeeTemplateSnapshot } from './outbound-fee-calc.util'
 import { type OutboundAttachmentInput } from './outbound-label.util'
 import { computeOutboundCartonMeasures, sumOutboundCartonTotals, type OutboundCartonInput } from './outbound-measure.util'
+import { calculatePackagingFees } from './outbound-packaging-fee.util'
+import { OutboundCartonService } from './outbound-carton.service'
 import { OutboundOmsHelper } from './outbound-oms.helper'
 import {
   ORDER_EXCEPTION_LABELS,
@@ -68,6 +70,7 @@ export class OutboundService {
   private _attachmentHelper?: OutboundAttachmentHelper
   private _queryHelper?: OutboundQueryHelper
   private _omsHelper?: OutboundOmsHelper
+  private _cartonHelper?: OutboundCartonService
 
   constructor(
     private prisma: PrismaService,
@@ -78,6 +81,11 @@ export class OutboundService {
     private opLog: OperationLogService,
     private permissions: PermissionsService = new PermissionsService(prisma),
   ) {}
+
+  private get cartonHelper(): OutboundCartonService {
+    if (!this._cartonHelper) this._cartonHelper = new OutboundCartonService(this.prisma, this.opLog)
+    return this._cartonHelper
+  }
 
   private get attachmentHelper(): OutboundAttachmentHelper {
     if (!this._attachmentHelper) {
@@ -1150,6 +1158,13 @@ export class OutboundService {
 
       const now = new Date()
       let totalPrinted = Math.max(0, Math.floor(Number(payload.printedCount) || 0))
+      const relabelNeed = order.items
+        .filter((line) => order.needsRelabel && line.needsRelabel !== false)
+        .reduce((sum, line) => sum + line.qty, 0)
+      const printedFromItems = rawItems.reduce((sum, item) => sum + Math.max(0, Math.floor(Number(item.printedLabels) || 0)), 0)
+      if (relabelNeed > 0 && Math.max(totalPrinted, printedFromItems) < relabelNeed) {
+        throw new BadRequestException(`仍有未完成的换标打印任务（已处理 ${Math.max(totalPrinted, printedFromItems)}/${relabelNeed}），禁止完成验货`)
+      }
       if (totalPrinted === 0) {
         totalPrinted = rawItems.reduce((sum, item) => sum + Math.max(0, Math.floor(Number(item.printedLabels) || 0)), 0)
       }
@@ -1201,7 +1216,99 @@ export class OutboundService {
       })
     }, { timeout: 20000 })
 
+    try {
+      await this.prisma.outboundReviewProgress.deleteMany({ where: { outboundId: BigInt(id) } })
+    } catch {
+      // 历史库尚未升级进度表时不影响复核保存
+    }
     return this.detail(id)
+  }
+
+  async saveReviewProgress(id: number, payload: Record<string, unknown>, operatorId?: number) {
+    const order = await this.prisma.outboundOrder.findUnique({ where: { id: BigInt(id) } })
+    if (!order) throw new NotFoundException('出库单不存在')
+    if (!['pending_relabel', 'picked', 'reviewing'].includes(outboundWorkStatus(order)) && order.status !== 'reviewing') {
+      throw new BadRequestException('当前状态不可保存验货进度')
+    }
+    const progressJson = payload && typeof payload === 'object' ? payload : {}
+    await this.prisma.outboundReviewProgress.upsert({
+      where: { outboundId: order.id },
+      create: { outboundId: order.id, operatorId: operatorId ? BigInt(operatorId) : null, progressJson: progressJson as any },
+      update: { operatorId: operatorId ? BigInt(operatorId) : null, progressJson: progressJson as any },
+    })
+    return { id, saved: true }
+  }
+
+  async getReviewProgress(id: number) {
+    const row = await this.prisma.outboundReviewProgress.findUnique({ where: { outboundId: BigInt(id) } })
+    return row ? { id, progress: row.progressJson, updatedAt: row.updatedAt } : { id, progress: null }
+  }
+
+  async reportPickException(
+    id: number,
+    payload: {
+      itemId: number
+      locationCode: string
+      pickedQty: number
+      problemType?: string
+      remark?: string
+      clientRequestId?: string
+    },
+    operatorId?: number,
+  ) {
+    const order = await this.prisma.outboundOrder.findUnique({
+      where: { id: BigInt(id) },
+      include: { items: true },
+    })
+    if (!order) throw new NotFoundException('出库单不存在')
+    if (!['pending_pick', 'picking'].includes(order.status)) throw new BadRequestException('当前状态不可登记拣货异常')
+    const item = order.items.find((line) => Number(line.id) === Number(payload.itemId))
+    if (!item) throw new BadRequestException('拣货明细不存在')
+    const pickedQty = Math.max(0, Math.floor(Number(payload.pickedQty) || 0))
+    if (pickedQty > item.qty) throw new BadRequestException('异常登记不能虚增已拣数量')
+    const remaining = Math.max(0, item.qty - pickedQty)
+    const plan = remaining > 0
+      ? await this.suggestPickLocations(order.warehouseCode, item.sku, remaining)
+      : { suggestions: [] as Array<{ locationCode: string; pickQty: number; available: number }>, uncovered: 0 }
+    const usable = (plan.suggestions || []).filter((row) => String(row.locationCode || '').toUpperCase() !== String(payload.locationCode || '').trim().toUpperCase())
+    const reallocated = usable.reduce((sum, row) => sum + row.pickQty, 0)
+    const shortage = remaining > 0 && reallocated < remaining
+    if (shortage || remaining <= 0) {
+      await this.setProblem(id, {
+        markType: 'problem',
+        problemType: payload.problemType || (shortage ? 'stock_short' : 'other'),
+        problemRemark: payload.remark || `${item.sku}@${payload.locationCode} 已拣 ${pickedQty}/${item.qty}`,
+        clientRequestId: payload.clientRequestId,
+      }, operatorId)
+    } else {
+      await this.opLog.log({
+        operatorId,
+        module: 'outbound',
+        action: 'pick_exception_realloc',
+        targetType: 'outbound_order',
+        targetId: order.outboundNo,
+        detail: { itemId: payload.itemId, locationCode: payload.locationCode, pickedQty, remaining, suggestions: usable },
+      })
+    }
+    return {
+      id,
+      sku: item.sku,
+      pickedQty,
+      remaining,
+      reallocated: !shortage && remaining > 0,
+      shortage,
+      suggestions: usable,
+      uncovered: Math.max(0, remaining - reallocated),
+    }
+  }
+
+  async listCartonSpecs(query?: { warehouseCode?: string; customerId?: number; barcode?: string }) {
+    if (query?.barcode) return this.cartonHelper.lookupByBarcode(query.barcode, query.warehouseCode, query.customerId)
+    return this.cartonHelper.list({ warehouseCode: query?.warehouseCode, enabledOnly: true, customerId: query?.customerId })
+  }
+
+  async upsertCartonSpec(body: any, operatorId?: number) {
+    return this.cartonHelper.upsert(body, operatorId)
   }
 
   async pack(
@@ -1213,6 +1320,7 @@ export class OutboundService {
       skipPack?: boolean
       cartons?: OutboundCartonInput[]
       clientRequestId?: string
+      confirmShip?: boolean
     },
     operatorId?: number,
   ) {
@@ -1229,9 +1337,13 @@ export class OutboundService {
       if (!order) throw new NotFoundException('出库单不存在')
       if (clientRequestId && await this.readPackReplay(tx, order, clientRequestId, operatorId!, requestFingerprint)) return true
       if (order.status === 'exception') throw new BadRequestException('异常单已暂停流程，请先解除异常')
+      if (order.isProblem) throw new BadRequestException('出库单存在未解决异常，禁止装箱发货')
       if (outboundWorkStatus(order) === 'pending_relabel') throw new BadRequestException('请先完成换标，再提交复核')
       if (!REVIEW_STATUSES.includes(order.status)) {
-        throw new BadRequestException('当前状态不可复核（需先完成拣货）')
+        throw new BadRequestException('当前状态不可装箱（需先完成拣货与验货）')
+      }
+      if (!order.reviewedAt) {
+        throw new BadRequestException('请先完成逐件验货并保存复核结果，再装箱称重')
       }
       const reviewSource: ReviewSource = payload?.reviewSource === 'pda' ? 'pda' : 'pick_list'
 
@@ -1311,7 +1423,31 @@ export class OutboundService {
           actualFees,
         )
       } else if (cartonsInput.length > 0) {
-        const computed = computeOutboundCartonMeasures(cartonsInput)
+        const resolvedCartons: OutboundCartonInput[] = []
+        for (const carton of cartonsInput) {
+          const packMode = String(carton.packMode || (carton.specCode ? 'standard' : '')).trim()
+          if (packMode === 'standard' || carton.specCode) {
+            const spec = await this.cartonHelper.resolveCartonCharge({
+              specCode: carton.specCode,
+              warehouseCode: order.warehouseCode,
+              customerId: order.customerId,
+            })
+            if (!spec) throw new BadRequestException('请选择有效的纸箱规格')
+            resolvedCartons.push({
+              ...carton,
+              packMode: 'standard',
+              specCode: spec.specCode,
+              specName: spec.name,
+              unitPrice: spec.unitPrice,
+              lengthCm: carton.lengthCm || spec.lengthCm,
+              widthCm: carton.widthCm || spec.widthCm,
+              heightCm: carton.heightCm || spec.heightCm,
+            })
+          } else {
+            resolvedCartons.push({ ...carton, packMode: packMode || carton.packMode })
+          }
+        }
+        const computed = computeOutboundCartonMeasures(resolvedCartons)
         const totals = sumOutboundCartonTotals(computed)
         const measuredAt = new Date().toISOString()
         const measure: OmsOutboundMeasure = {
@@ -1332,15 +1468,23 @@ export class OutboundService {
           skuLineCount: order.items.length,
           snapshot,
         })
+        const wantsPackaging = resolvedCartons.some((carton) => carton.packMode || carton.specCode)
+        const packaging = wantsPackaging
+          ? calculatePackagingFees({
+            cartons: computed,
+            rule: snapshot.packaging || preDeduct?.templateSnapshot?.packaging,
+          })
+          : { lines: [], total: 0 }
+        const feeLines = [...lines, ...packaging.lines]
         const actualFees: OmsOutboundActualFees = {
-          lines: lines.map(l => ({
+          lines: feeLines.map(l => ({
             type: l.type,
             label: l.label,
             amount: l.amount,
             detail: l.detail,
             chargeType: l.chargeType,
           })),
-          actualTotal: total,
+          actualTotal: Math.round((total + packaging.total) * 100) / 100,
           calculatedAt: measuredAt,
         }
         remark = upsertOutboundActualFeesInRemark(
@@ -1354,7 +1498,7 @@ export class OutboundService {
         data: {
           status: 'packed',
           reviewerId: operatorId ? BigInt(operatorId) : order.reviewerId,
-          reviewedAt: new Date(),
+          reviewedAt: order.reviewedAt,
           reviewSource,
           isPalletized: payload?.isPalletized ?? order.isPalletized,
           palletInfo: payload?.isPalletized === false ? null : payload?.palletInfo !== undefined ? String(payload.palletInfo || '').trim() || null : order.palletInfo,
@@ -1383,7 +1527,7 @@ export class OutboundService {
   private packFingerprint(id: number, payload: any) {
     return createHash('sha256').update(JSON.stringify([id, payload?.isPalletized ?? null, String(payload?.palletInfo || '').trim(),
       payload?.reviewSource === 'pda' ? 'pda' : 'pick_list', Boolean(payload?.skipPack),
-      (payload?.cartons || []).map((c: any) => [Number(c.lengthCm), Number(c.widthCm), Number(c.heightCm), Number(c.grossWeightKg)])])).digest('hex')
+      (payload?.cartons || []).map((c: any) => [Number(c.lengthCm), Number(c.widthCm), Number(c.heightCm), Number(c.grossWeightKg), String(c.packMode || ''), String(c.specCode || '')])])).digest('hex')
   }
 
   private async packReceipt(db: any, order: any, requestId: string, actor: number) {
@@ -1471,6 +1615,15 @@ export class OutboundService {
           : '仅已发运、部分签收或派送失败的出库单可更新派送结果',
       )
     }
+    if (outcome === 'delivered') {
+      const pod = await this.prisma.outboundAttachment.findFirst({
+        where: { outboundId: order.id, fileType: 'pod' },
+        select: { id: true },
+      })
+      if (!pod && !order.podCode) {
+        throw new BadRequestException('全部签收前必须上传有效 POD 签收文件')
+      }
+    }
     await this.prisma.outboundOrder.update({
       where: { id: BigInt(id) },
       data: {
@@ -1506,6 +1659,7 @@ export class OutboundService {
       if (order.customerId !== initial.customerId) throw new ConflictException('出库客户资料已变化，请重新核对单据后发运')
       if (order.status === 'exception') throw new BadRequestException('异常单已暂停流程，请先解除异常')
       if (order.status !== 'packed') throw new ConflictException('当前状态不可再次发运；已发运单据请使用“核对发运同步”继续，本次未再扣款')
+      if (order.isProblem) throw new BadRequestException('出库单存在未解决异常，禁止发货')
       await this.outboundBilling.recordShipCharges(order, tx, operatorId)
       for (const productId of [...new Set(order.items.map(item => item.productId))].sort((a, b) => a < b ? -1 : 1)) {
         await tx.$queryRaw`SELECT id FROM inventory WHERE product_id = ${productId} AND warehouse_code = ${order.warehouseCode} FOR UPDATE`

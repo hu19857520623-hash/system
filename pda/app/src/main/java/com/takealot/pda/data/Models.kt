@@ -1,5 +1,7 @@
 package com.takealot.pda.data
 
+import com.google.gson.JsonObject
+
 data class AuthUser(
     val id: Int = 0,
     val username: String? = "",
@@ -222,7 +224,13 @@ data class LocalPickLine(
             reviewBarcodes.any { it.equals(code.trim(), ignoreCase = true) }
 }
 
-class ErpException(message: String, val code: Int = -1, val retriable: Boolean = false) : RuntimeException(message)
+class ErpException(
+    message: String,
+    val code: Int = -1,
+    val retriable: Boolean = false,
+    val errorCode: String? = null,
+    val errorData: JsonObject? = null,
+) : RuntimeException(message)
 
 data class StocktakePlan(
     val id: Int = 0,

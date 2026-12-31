@@ -54,9 +54,10 @@ export async function assertInboundSnapshot(tx: Pick<Prisma.TransactionClient, '
   if (order.omsCustomerCode !== customerCode) throw new InboundIdentityError(403, '该 ERP 入库单不属于当前客户，不能覆盖记录')
   const items = await tx.$queryRaw<Item[]>`SELECT id, sku, expected_qty AS expectedQty, actual_qty AS actualQty FROM inbound_order_item WHERE inbound_id = ${order.id} ORDER BY id`
   if (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) || inboundSnapshotRevision(order, items) !== revision) throw conflict()
-  // A withdrawn draft may stage new quantities for a future reactivation. It
-  // cannot be used while the warehouse order is active or has received goods.
-  if (order.status === 'cancelled' && data.status === 'draft' && data.receivedQty === 0 && items.every(row => !row.actualQty)) return
+  // 入库单成功下发 ERP 后永久锁定，严禁撤回为草稿或通过 OMS 快照覆盖原始数据。
+  if (data.status === 'draft') {
+    throw new InboundIdentityError(409, '入库单已下发至 ERP，永久禁止撤回为草稿或修改原始数据，请刷新同步最新状态')
+  }
   if (!trusted || trusted.inboundNo !== data.inboundNo || trusted.revision !== revision) throw conflict()
   // Metadata comes from ERP's canonical mapping (including historical remark
   // tags). Fetch it before the OMS transaction, then bind it to the locked row's

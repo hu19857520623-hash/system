@@ -22,16 +22,24 @@ export const OUTBOUND_STATUSES = [
 export const OUTBOUND_STATUS_LABELS: Record<string, string> = {
   pending_pick: '待拣货',
   picking: '拣货中',
-  pending_relabel: '待换标',
-  picked: '待复核',
-  reviewing: '复核中',
-  packed: '待发运',
-  shipped: '已发运',
-  delivered: '已送达',
+  pending_relabel: '待验货',
+  picked: '待验货',
+  reviewing: '验货中',
+  packed: '待发货',
+  shipped: '已发货',
+  delivered: '已完成',
   partial_delivered: '部分签收',
   delivery_failed: '派送失败',
   exception: '异常',
   cancelled: '已取消',
+}
+
+export function outboundDisplayStatusLabel(order: {
+  status: string
+  reviewedAt?: Date | string | null
+}): string {
+  if (order.status === 'reviewing' && order.reviewedAt) return '已验货待装箱'
+  return OUTBOUND_STATUS_LABELS[order.status] || order.status
 }
 
 export const POST_SHIP_STATUSES = ['shipped', 'delivered', 'partial_delivered', 'delivery_failed'] as const

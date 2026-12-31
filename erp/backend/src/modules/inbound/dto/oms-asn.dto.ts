@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer'
 import {
   IsArray,
+  IsBoolean,
   IsInt,
   IsNotEmpty,
   IsNumber,
@@ -179,4 +180,28 @@ export class CancelOmsAsnDto {
 
   @Matches(/^[a-f0-9]{64}$/)
   expectedVersion!: string
+
+  @IsOptional()
+  @IsBoolean()
+  confirmNotShipped?: boolean
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  operatorAccount?: string
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  operatorName?: string
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  operatorUserId?: string
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  source?: string
 }

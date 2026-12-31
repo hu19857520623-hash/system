@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyReviewScan,
   matchReviewScan,
+  ReviewPrintQueue,
   type ReviewStationItem,
 } from './reviewScanLogic'
 
@@ -78,5 +79,15 @@ describe('Outbound review & relabel scan logic', () => {
   it('blocks relabel scan when expected unit label is missing', () => {
     const item = makeItem({ qty: 3, unitIndices: [1, 2], labelCount: 2 })
     expect(applyReviewScan(item, 2)).toEqual({ outcome: 'missing_label', unitIndex: 3 })
+  })
+
+  it('runs print jobs in scan order and keeps failed jobs retryable', async () => {
+    const queue = new ReviewPrintQueue()
+    const seen: number[] = []
+    queue.enqueue({ id: '1', orderId: 9, itemId: 1, sku: 'A', unitIndex: 1, reprint: false })
+    queue.enqueue({ id: '2', orderId: 9, itemId: 1, sku: 'A', unitIndex: 2, reprint: false })
+    await queue.run(async (job) => { seen.push(job.unitIndex) })
+    expect(seen).toEqual([1, 2])
+    expect(queue.hasBlockingFailure()).toBe(false)
   })
 })

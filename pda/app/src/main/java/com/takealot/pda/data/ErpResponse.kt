@@ -38,8 +38,15 @@ fun parseErpResponse(text: String, httpCode: Int): JsonElement {
     }
     if (!httpSuccess || code != 0) {
         val failureCode = if (httpSuccess) code ?: httpCode else httpCode
-        throw ErpException(erpFailureMessage(message, failureCode), failureCode,
-            retriable = failureCode in 500..599 || failureCode == 401 || failureCode == 403 || failureCode == 408 || failureCode == 429)
+        val errorData = data?.takeIf { it.isJsonObject }?.asJsonObject
+        val errorCode = errorData?.get("errorCode")?.takeIf { it.isJsonPrimitive }?.asString
+        throw ErpException(
+            erpFailureMessage(message, failureCode),
+            failureCode,
+            retriable = failureCode in 500..599 || failureCode == 401 || failureCode == 403 || failureCode == 408 || failureCode == 429,
+            errorCode = errorCode,
+            errorData = errorData,
+        )
     }
     return checkNotNull(data)
 }

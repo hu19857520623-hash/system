@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { erpConfirm } from '@/utils/messageBox'
 import { clonePlain } from '@/utils/clonePlain'
-import { outboundPricingApi } from '@/api/client.js'
+import { outboundApi, outboundPricingApi } from '@/api/client.js'
 import { useAppStore } from '@/stores/app'
 import { userFacingError } from '@erp/shared/user-facing-error'
 import {
@@ -36,6 +36,25 @@ const storageDraft = ref<StorageRentTemplate>({ ...DEFAULT_STORAGE_TEMPLATE })
 const activeRegion = ref('jhb')
 const selectedId = ref('')
 const priceDraft = ref<PriceTemplate>(clonePlain(DEFAULT_PRICE_TEMPLATE))
+const cartonSpecs = ref<any[]>([])
+const cartonDraft = ref({ specCode: '', name: '', barcode: '', lengthCm: 20, widthCm: 15, heightCm: 10, unitPrice: 0, warehouseCode: '', enabled: true, sortOrder: 0, remark: '' })
+
+async function loadCartonSpecs() {
+  try { cartonSpecs.value = await outboundApi.cartonSpecs({}) as any[] } catch { cartonSpecs.value = [] }
+}
+async function saveCartonSpec() {
+  try {
+    await outboundApi.saveCartonSpec(cartonDraft.value)
+    ElMessage.success('纸箱规格已保存')
+    await loadCartonSpecs()
+  } catch (e) { ElMessage.error(userFacingError(e)) }
+}
+function packagingDraft() {
+  if (!priceDraft.value.packaging) {
+    priceDraft.value.packaging = { originalCartonFree: true, customerCartonFree: true, customMode: 'none', customFixedAmount: 0, customRatePerCbm: 0 }
+  }
+  return priceDraft.value.packaging
+}
 
 const dispatchRules = computed(() => {
   const enabled = enabledDispatchRules(regionDispatchRules.value)
@@ -379,6 +398,7 @@ async function runSimulate() {
 
 onMounted(() => {
   void load()
+  void loadCartonSpecs()
 })
 </script>
 
@@ -573,7 +593,66 @@ onMounted(() => {
               />
             </el-form-item>
           </div>
+
+          <div class="block-title" style="margin-top: 14px">包材收费</div>
+          <p class="block-desc">纸箱单价以本页纸箱规格及客户专属价为准，禁止把示例价格当作正式收费标准。未配置自定义规则时，自定义尺寸纸箱不能生成正式金额。</p>
+          <div class="grid-2">
+            <el-form-item label="原箱发货免收纸箱费">
+              <el-switch :model-value="packagingDraft().originalCartonFree !== false" @update:model-value="(v: string | number | boolean) => { packagingDraft().originalCartonFree = Boolean(v) }" />
+            </el-form-item>
+            <el-form-item label="客户自备纸箱免收">
+              <el-switch :model-value="packagingDraft().customerCartonFree !== false" @update:model-value="(v: string | number | boolean) => { packagingDraft().customerCartonFree = Boolean(v) }" />
+            </el-form-item>
+            <el-form-item label="自定义纸箱规则">
+              <el-select :model-value="packagingDraft().customMode || 'none'" style="width: 100%" @update:model-value="(v: 'none' | 'fixed' | 'volume') => { packagingDraft().customMode = v }">
+                <el-option label="未配置" value="none" />
+                <el-option label="每箱固定收费" value="fixed" />
+                <el-option label="按体积收费" value="volume" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="packagingDraft().customMode === 'fixed'" label="自定义每箱 (¥)">
+              <el-input-number :model-value="packagingDraft().customFixedAmount || 0" :min="0" :precision="2" style="width: 100%" @update:model-value="(v: number | undefined) => { packagingDraft().customFixedAmount = Number(v || 0) }" />
+            </el-form-item>
+            <el-form-item v-if="packagingDraft().customMode === 'volume'" label="自定义体积单价 (¥/m³)">
+              <el-input-number :model-value="packagingDraft().customRatePerCbm || 0" :min="0" :precision="2" style="width: 100%" @update:model-value="(v: number | undefined) => { packagingDraft().customRatePerCbm = Number(v || 0) }" />
+            </el-form-item>
+          </div>
         </el-form>
+      </el-card>
+
+      <el-card shadow="never" class="panel-card">
+        <template #header>
+          <div class="card-head">
+            <div>
+              <h2>纸箱规格</h2>
+              <p>维护纸箱编号、条码、尺寸与收费单价。示例尺寸仅供参考，正式价格以后台配置为准。</p>
+            </div>
+          </div>
+        </template>
+        <el-form label-position="top" size="small" :disabled="!canManage">
+          <div class="grid-3">
+            <el-form-item label="纸箱编号"><el-input v-model="cartonDraft.specCode" placeholder="如 L01" /></el-form-item>
+            <el-form-item label="纸箱名称"><el-input v-model="cartonDraft.name" placeholder="大号纸箱" /></el-form-item>
+            <el-form-item label="规格条码"><el-input v-model="cartonDraft.barcode" placeholder="可与编号相同" /></el-form-item>
+            <el-form-item label="长 cm"><el-input-number v-model="cartonDraft.lengthCm" :min="0.1" :precision="1" style="width: 100%" /></el-form-item>
+            <el-form-item label="宽 cm"><el-input-number v-model="cartonDraft.widthCm" :min="0.1" :precision="1" style="width: 100%" /></el-form-item>
+            <el-form-item label="高 cm"><el-input-number v-model="cartonDraft.heightCm" :min="0.1" :precision="1" style="width: 100%" /></el-form-item>
+            <el-form-item label="收费单价 (¥)"><el-input-number v-model="cartonDraft.unitPrice" :min="0" :precision="2" style="width: 100%" /></el-form-item>
+            <el-form-item label="仓库"><el-input v-model="cartonDraft.warehouseCode" placeholder="空表示全部仓库" /></el-form-item>
+            <el-form-item label="排序"><el-input-number v-model="cartonDraft.sortOrder" :min="0" style="width: 100%" /></el-form-item>
+          </div>
+          <el-button type="primary" :disabled="!canManage" @click="saveCartonSpec">保存纸箱规格</el-button>
+        </el-form>
+        <el-table :data="cartonSpecs" size="small" style="margin-top: 12px">
+          <el-table-column prop="specCode" label="编号" width="90" />
+          <el-table-column prop="name" label="名称" />
+          <el-table-column prop="barcode" label="条码" />
+          <el-table-column label="尺寸" min-width="140">
+            <template #default="{ row }">{{ row.lengthCm }}×{{ row.widthCm }}×{{ row.heightCm }} cm</template>
+          </el-table-column>
+          <el-table-column prop="unitPrice" label="单价" width="90" />
+          <el-table-column prop="warehouseCode" label="仓库" width="90" />
+        </el-table>
       </el-card>
 
       <!-- 右侧：仓租模板 -->

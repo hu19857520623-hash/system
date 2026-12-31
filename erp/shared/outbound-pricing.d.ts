@@ -69,6 +69,14 @@ export interface PriceTemplate {
     shippingByRegion: Record<string, RegionShippingRates>;
     /** 自提费，仅含本模板所属地区 */
     pickupByRegion: Record<string, PickupRegionRule>;
+    /** 包材收费：原箱/客户自备是否免收，自定义纸箱规则 */
+    packaging?: {
+        originalCartonFree?: boolean;
+        customerCartonFree?: boolean;
+        customMode?: 'none' | 'fixed' | 'volume';
+        customFixedAmount?: number;
+        customRatePerCbm?: number;
+    };
     updatedAt: string;
 }
 /** 仓租模板 — 按库存体积 / 件数每日计费 */
@@ -138,6 +146,13 @@ export declare function buildOutboundTemplateSnapshot(priceTemplate: PriceTempla
         ratePerKg: number | undefined;
         minCharge: number;
     };
+    packaging: {
+        originalCartonFree?: boolean;
+        customerCartonFree?: boolean;
+        customMode?: "none" | "fixed" | "volume";
+        customFixedAmount?: number;
+        customRatePerCbm?: number;
+    } | undefined;
     pickup: {
         perOrder: number;
         perUnit: number;

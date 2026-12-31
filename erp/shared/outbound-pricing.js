@@ -314,6 +314,7 @@ function buildOutboundTemplateSnapshot(priceTemplate, destRegion, shippingMethod
                 ratePerKg: channelRule.ratePerKg,
                 minCharge: channelRule.minCharge,
             },
+        packaging: priceTemplate.packaging,
         pickup: {
             perOrder: amount0(pickup.perOrder),
             perUnit: amount0(pickup.perUnit),
@@ -364,6 +365,13 @@ function normalizePriceTemplate(raw) {
                 perUnit: amount0(pickup.perUnit),
                 minCharge: amount0(pickup.minCharge),
             },
+        },
+        packaging: {
+            originalCartonFree: raw.packaging?.originalCartonFree !== false,
+            customerCartonFree: raw.packaging?.customerCartonFree !== false,
+            customMode: raw.packaging?.customMode === 'fixed' || raw.packaging?.customMode === 'volume' ? raw.packaging.customMode : 'none',
+            customFixedAmount: amount0(raw.packaging?.customFixedAmount),
+            customRatePerCbm: amount0(raw.packaging?.customRatePerCbm),
         },
     };
 }

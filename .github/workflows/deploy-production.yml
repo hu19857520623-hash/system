@@ -374,6 +374,11 @@ jobs:
           test -f "$inbound_v2_sql" || { echo "Missing $inbound_v2_sql"; exit 1; }
           cat "$inbound_v2_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
 
+          echo '=== Apply outbound flow v2 schema (carton specs, review progress) ==='
+          outbound_flow_v2_sql="${PWD}/backend/prisma/scripts/migrate_outbound_flow_v2.sql"
+          test -f "$outbound_flow_v2_sql" || { echo "Missing $outbound_flow_v2_sql"; exit 1; }
+          cat "$outbound_flow_v2_sql" | docker compose exec -T mysql mysql -uroot -p"$mysql_pw" --default-character-set=utf8mb4 --batch takealot_erp
+
           echo '=== Restart OMS and ERP ==='
           cd /opt/system/oms
           if ! docker compose up -d --no-deps oms-api oms-web </dev/null; then

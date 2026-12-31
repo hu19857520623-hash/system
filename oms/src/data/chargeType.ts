@@ -8,6 +8,7 @@ export const FEE_TYPE_LABELS: Record<string, string> = {
   shipping: '物流费',
   relabel: '换标费',
   picking: '拣货费',
+  packaging: '纸箱包材费',
   inspection: '质检费',
   other: '其他费用',
   recharge: '充值',

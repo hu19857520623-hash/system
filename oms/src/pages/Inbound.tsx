@@ -14,7 +14,7 @@ import { FormSection, FormGrid, FormField, formInput, formSelect, formTextarea }
 import { findProductByCode } from '../data/platformBindingUtils'
 import { useRole } from '../auth/RoleContext'
 import { getCustomerCode, getCustomerIdForRole } from '../data/dataScope'
-import { nextInboundNo, submitInboundToErp, updateInboundOnErp, reorderInboundOnErp, captureInboundWriteAccess, canEditInboundOrder, canReorderInboundOrder, inboundMutationFailure } from '../data/inboundStore'
+import { nextInboundNo, submitInboundToErp, captureInboundWriteAccess, canEditInboundOrder, inboundMutationFailure } from '../data/inboundStore'
 import { addInboundOrderOrThrow, updateInboundOrderOrThrow, getInboundOrdersSnapshot } from '../data/entityStore'
 import { notifyIfUserError, notifyError, notifySuccess, notifyInfo } from '../utils/userNotify'
 import { fileToAttachment, todayDateInput } from '../data/fileUtils'
@@ -43,9 +43,7 @@ export default function Inbound() {
   const targetOrder = (reorderId || editId)
     ? inboundOrders.find(order => order.id === (reorderId || editId))
     : undefined
-  const reordering = Boolean(targetOrder && reorderId && canReorderInboundOrder(targetOrder.status))
-  const editOrder = targetOrder && (reordering || canEditInboundOrder(targetOrder.status)) ? targetOrder : undefined
-  const editingInTransit = editOrder?.status === 'on_the_way'
+  const editOrder = targetOrder && !reorderId && canEditInboundOrder(targetOrder) ? targetOrder : undefined
   const { role, can } = useRole()
   const canWrite = can('inbound:write')
   const [delivery, setDelivery] = useState<'self' | 'pickup'>('self')
@@ -114,24 +112,26 @@ export default function Inbound() {
 
   useEffect(() => {
     if (saving || (!editId && !reorderId) || redirectedEdit.current) return
+    if (reorderId) {
+      redirectedEdit.current = true
+      notifyError('已作废的入库单不可恢复或重新下发，请新建入库单')
+      navigate('/inbound/records')
+      return
+    }
     if (!targetOrder) {
       redirectedEdit.current = true
       notifyError('未找到该入库单')
       navigate('/inbound/records')
       return
     }
-    if (reorderId) {
-      if (!canReorderInboundOrder(targetOrder.status)) {
-        redirectedEdit.current = true
-        notifyError('仅已作废的入库单可重新下单')
-        navigate('/inbound/records')
-      }
-      return
-    }
-    if (!canEditInboundOrder(targetOrder.status)) {
+    if (!canEditInboundOrder(targetOrder)) {
       redirectedEdit.current = true
-      notifyError('请先将在途入库单撤回为草稿，再修改并提交')
-      navigate('/inbound/records')
+      notifyError(
+        targetOrder.status === 'voided'
+          ? '已作废的入库单不可修改，如需重新发货请新建入库单'
+          : '入库单已成功下发至 ERP，禁止修改；如需调整，请满足条件时作废后新建入库单',
+      )
+      navigate(`/inbound/records/${encodeURIComponent(targetOrder.id)}`)
     }
   }, [editId, reorderId, inboundOrders, navigate, targetOrder, saving])
 
@@ -214,9 +214,11 @@ export default function Inbound() {
     if (fileTask.current) { setFeedback('文件仍在读取，请等待完成后核对并提交'); return }
     if (saving || submissionUncertain) return
     setFeedback(null)
-    if (editingInTransit && asDraft) return
-    if (reordering && asDraft) return
-    if (!asDraft && !editingInTransit && !confirmWarehouseData) {
+    if (editOrder && !canEditInboundOrder(editOrder)) {
+      setFeedback('入库单已下发至 ERP，禁止修改或覆盖')
+      return
+    }
+    if (!asDraft && !confirmWarehouseData) {
       setFeedback('请先勾选「以仓库收货数据为准」后再提交')
       return
     }
@@ -252,8 +254,8 @@ export default function Inbound() {
       boxCount,
       skuCount: new Set(lines.map(l => l.sku)).size,
       totalQty,
-      receivedQty: editingInTransit ? (editOrder?.receivedQty || 0) : 0,
-      status: (editingInTransit ? 'on_the_way' : 'draft') as InboundStatus,
+      receivedQty: 0,
+      status: 'draft' as InboundStatus,
       createdAt: editOrder?.createdAt || todayDateInput(),
       eta: eta || undefined,
       warehouse: INBOUND_WAREHOUSE_ID,
@@ -278,33 +280,6 @@ export default function Inbound() {
     let warning: string | undefined
     try {
       const assertWrite = captureInboundWriteAccess()
-      if (reordering) {
-        const erpResult = await reorderInboundOnErp({ ...localOrder, status: 'voided' })
-        if (!currentView()) return
-        if (!erpResult.ok) {
-          setSubmissionUncertain(Boolean(erpResult.uncertain))
-          setFeedback(displaySkuText(erpResult.error))
-          return
-        }
-        if (erpResult.warning) notifyInfo(displaySkuText(erpResult.warning))
-        else notifySuccess(`入库单 ${localOrder.inboundNo} 已重新下单，进入在途`)
-        goRecords()
-        return
-      }
-
-      if (editingInTransit) {
-        const erpResult = await updateInboundOnErp(localOrder)
-        if (!currentView()) return
-        if (!erpResult.ok) {
-          setSubmissionUncertain(Boolean(erpResult.uncertain))
-          setFeedback(displaySkuText(erpResult.error))
-          return
-        }
-        if (erpResult.warning) notifyInfo(displaySkuText(erpResult.warning))
-        else notifySuccess(`入库单 ${localOrder.inboundNo} 已保存`)
-        goRecords()
-        return
-      }
 
       if (editOrder) await updateInboundOrderOrThrow(editOrder.id, localOrder, assertWrite)
       else await addInboundOrderOrThrow(localOrder, assertWrite)
@@ -347,12 +322,11 @@ export default function Inbound() {
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-text-primary">
-            {reordering ? '重新下单' : editingInTransit ? '修改入库单' : editOrder ? '编辑草稿' : '预约入库'}
+            {editOrder ? '编辑草稿' : '预约入库'}
           </h1>
           {editOrder && (
             <p className="mt-1 text-xs text-text-muted">
-              {editOrder.inboundNo}
-              {reordering ? ' · 请确认入库单内容后提交，提交后进入在途' : editingInTransit ? ' · 在途状态可修改后保存' : ''}
+              {editOrder.inboundNo} · 草稿状态可修改、删除或提交
             </p>
           )}
         </div>
@@ -414,12 +388,11 @@ export default function Inbound() {
             {attachments.length > 0 && (
               <p className="pt-1 text-xs text-text-muted">已上传 {attachments.length} 个文件</p>
             )}
-            <FormField label="以仓库收货数据为准" required={!editingInTransit} hint={editingInTransit ? '在途修改无需再次确认' : reordering ? '重新下单前必须确认此项' : '提交前必须确认此项'} className="mb-0">
+            <FormField label="以仓库收货数据为准" required hint="提交前必须确认此项" className="mb-0">
               <label className="flex items-center gap-2 pt-1 text-sm text-text-primary">
                 <input
                   type="checkbox"
-                  checked={editingInTransit || confirmWarehouseData}
-                  disabled={editingInTransit}
+                  checked={confirmWarehouseData}
                   onChange={e => setConfirmWarehouseData(e.target.checked)}
                   className="rounded border-border text-primary-600"
                 />
@@ -515,34 +488,18 @@ export default function Inbound() {
       <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-border-light bg-white/95 px-6 py-4 backdrop-blur-sm lg:pl-[220px]">
         <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-3">
           <p className="hidden text-xs text-text-muted sm:block">
-            {reordering
-              ? (confirmWarehouseData ? '确认后提交，入库单将重新进入在途' : '请确认入库单内容，并勾选「以仓库收货数据为准」')
-              : editingInTransit
-                ? '在途入库单可修改货品与物流信息，保存后同步仓库'
-                : confirmWarehouseData
-                  ? '提交后进入「在途」，写入数据库 · 可在入库记录查看'
-                  : '提交前请勾选「以仓库收货数据为准」'}
+            {confirmWarehouseData
+              ? '提交后进入「在途」并锁定原始单据与外箱标，不可再修改或撤回草稿'
+              : '提交前请勾选「以仓库收货数据为准」'}
           </p>
           <div className="flex gap-2">
             <Button variant="secondary" onClick={goRecords} disabled={saving}>返回入库记录</Button>
-            {editingInTransit ? (
-              <Button disabled={saving || readingFiles || submissionUncertain} onClick={() => void handleSubmit(false)}>
-                {saving ? '保存中…' : '保存修改'}
-              </Button>
-            ) : reordering ? (
-              <Button disabled={!confirmWarehouseData || saving || readingFiles || submissionUncertain} onClick={() => void handleSubmit(false)}>
-                {saving ? '提交中…' : '提交'}
-              </Button>
-            ) : (
-              <>
-                <Button variant="secondary" disabled={saving || readingFiles || submissionUncertain} onClick={() => void handleSubmit(true)}>
-                  {savingAction === 'draft' ? '保存中…' : '保存草稿'}
-                </Button>
-                <Button disabled={!confirmWarehouseData || saving || readingFiles || submissionUncertain} onClick={() => void handleSubmit(false)}>
-                  {savingAction === 'submit' ? '提交中…' : '提交'}
-                </Button>
-              </>
-            )}
+            <Button variant="secondary" disabled={saving || readingFiles || submissionUncertain} onClick={() => void handleSubmit(true)}>
+              {savingAction === 'draft' ? '保存中…' : '保存草稿'}
+            </Button>
+            <Button disabled={!confirmWarehouseData || saving || readingFiles || submissionUncertain} onClick={() => void handleSubmit(false)}>
+              {savingAction === 'submit' ? '提交中…' : '提交'}
+            </Button>
           </div>
         </div>
       </div>

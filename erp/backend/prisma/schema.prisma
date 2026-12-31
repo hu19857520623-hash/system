@@ -1973,6 +1973,7 @@ model ErpOutboundPriceTemplate {
   handling         Json
   shippingByRegion Json     @map("shipping_by_region")
   pickupByRegion   Json     @map("pickup_by_region")
+  packaging        Json?
   updatedDate      String   @default("") @map("updated_date") @db.VarChar(40)
   createdBy        BigInt?  @map("created_by")
   updatedBy        BigInt?  @map("updated_by")
@@ -2029,4 +2030,70 @@ model ErpCustomerPriceTemplateBinding {
   @@unique([customerId, regionCode], map: "uk_erp_cust_price_tpl")
   @@index([templateId], map: "idx_erp_cust_price_tpl_id")
   @@map("erp_customer_price_template_binding")
+}
+
+model OutboundCartonSpec {
+  id            BigInt   @id @default(autoincrement())
+  specCode      String   @unique(map: "uk_ob_carton_spec_code") @map("spec_code") @db.VarChar(30)
+  name          String   @db.VarChar(100)
+  barcode       String   @unique(map: "uk_ob_carton_spec_barcode") @db.VarChar(50)
+  lengthCm      Decimal  @map("length_cm") @db.Decimal(10, 2)
+  widthCm       Decimal  @map("width_cm") @db.Decimal(10, 2)
+  heightCm      Decimal  @map("height_cm") @db.Decimal(10, 2)
+  unitPrice     Decimal  @default(0) @map("unit_price") @db.Decimal(12, 2)
+  warehouseCode String?  @map("warehouse_code") @db.VarChar(30)
+  enabled       Boolean  @default(true)
+  sortOrder     Int      @default(0) @map("sort_order")
+  remark        String?  @db.VarChar(200)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+  prices        OutboundCartonSpecPrice[]
+
+  @@index([warehouseCode, enabled, sortOrder], map: "idx_ob_carton_spec_wh")
+  @@map("outbound_carton_spec")
+}
+
+model OutboundCartonSpecPrice {
+  id         BigInt   @id @default(autoincrement())
+  specId     BigInt   @map("spec_id")
+  customerId BigInt   @map("customer_id")
+  unitPrice  Decimal  @map("unit_price") @db.Decimal(12, 2)
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  spec       OutboundCartonSpec @relation(fields: [specId], references: [id], onDelete: Cascade)
+
+  @@unique([specId, customerId], map: "uk_ob_carton_spec_customer")
+  @@index([customerId], map: "idx_ob_carton_spec_price_customer")
+  @@map("outbound_carton_spec_price")
+}
+
+model OutboundReviewProgress {
+  id           BigInt   @id @default(autoincrement())
+  outboundId   BigInt   @unique(map: "uk_ob_review_progress_order") @map("outbound_id")
+  operatorId   BigInt?  @map("operator_id")
+  progressJson Json     @map("progress_json")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("outbound_review_progress")
+}
+
+model OutboundReviewUnit {
+  id              BigInt    @id @default(autoincrement())
+  outboundId      BigInt    @map("outbound_id")
+  outboundItemId  BigInt    @map("outbound_item_id")
+  sku             String    @db.VarChar(30)
+  sourceBarcode   String?   @map("source_barcode") @db.VarChar(50)
+  unitSeq         Int       @map("unit_seq")
+  labelUnitIndex  Int?      @map("label_unit_index")
+  reviewStatus    String    @default("reviewed") @map("review_status") @db.VarChar(20)
+  printStatus     String    @default("not_required") @map("print_status") @db.VarChar(30)
+  printCount      Int       @default(0) @map("print_count")
+  printedAt       DateTime? @map("printed_at")
+  reprintCount    Int       @default(0) @map("reprint_count")
+  operatorId      BigInt?   @map("operator_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@unique([outboundId, outboundItemId, unitSeq], map: "uk_ob_review_unit")
+  @@index([outboundId, printStatus], map: "idx_ob_review_unit_order")
+  @@map("outbound_review_unit")
 }

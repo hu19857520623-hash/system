@@ -53,9 +53,9 @@ export const SKU_LABEL_INFOS: Array<{ id: SkuLabelInfoKey; label: string }> = [
   { id: 'description', label: '产品描述' },
 ]
 export const SKU_LABEL_SIZE_LIMITS: Partial<Record<SkuLabelSize, number>> = {
-  '50x30': 13,
-  '70x30': 15,
-  '100x30': 20,
+  '50x30': 20,
+  '70x30': 28,
+  '100x30': 40,
 }
 export const DEFAULT_SKU_LABEL_OPTIONS: SkuLabelPrintOptions = {
   fontSize: 12,
@@ -112,6 +112,20 @@ export function skuLabelInfoLines(item: SkuLabelItem, infos: SkuLabelInfoKey[], 
   return lines
 }
 
+export function skuLabelLengthWarning(items: SkuLabelItem[], options: SkuLabelPrintOptions): string {
+  if (options.action === 'printQr' || options.action === 'exportQr') return ''
+  const limit = SKU_LABEL_SIZE_LIMITS[options.size]
+  if (!limit) return ''
+  for (const item of items) {
+    const code = encodeSkuLabel(item, options.encodings)
+    const parts = code.split(/\s+/).filter(Boolean)
+    if (parts.some(part => part.length > limit)) {
+      return `提示：SKU ${item.sku} 编码较长（超过 ${options.size} 建议的 ${limit} 位），条码会较密，建议选用更大尺寸或改用二维码打印（仍可直接导出）`
+    }
+  }
+  return ''
+}
+
 export function validateSkuLabelPrint(items: SkuLabelItem[], options: SkuLabelPrintOptions): string {
   if (!items.length) return '请先选择要下载标签的 SKU'
   if (!options.action) return '请选择一种操作类型'
@@ -120,15 +134,10 @@ export function validateSkuLabelPrint(items: SkuLabelItem[], options: SkuLabelPr
   if (!Number.isInteger(options.fontSize) || options.fontSize < 12 || options.fontSize > 50) {
     return '字体大小只能输入 12 到 50 的整数'
   }
-  const limit = SKU_LABEL_SIZE_LIMITS[options.size]
   for (const item of items) {
     if (!Number.isInteger(item.qty) || item.qty <= 0) return `SKU ${item.sku} 的数量必须为正整数`
     const code = encodeSkuLabel(item, options.encodings)
     if (!code) return `SKU ${item.sku} 缺少所选打印编码`
-    const parts = code.split(/\s+/).filter(Boolean)
-    if (limit && parts.some(part => part.length > limit)) {
-      return `SKU ${item.sku} 的打印编码超过 ${options.size} 允许的 ${limit} 位`
-    }
   }
   return ''
 }

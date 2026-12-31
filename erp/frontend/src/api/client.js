@@ -356,6 +356,7 @@ export const inboundApi = {
   ecomResolveException: (id, data) => api.post(`/inbound/ecom/exceptions/${id}/resolve`, data),
   ecomListDiscrepancies: (params) => api.get('/inbound/ecom/discrepancies', params),
   ecomAcknowledgeDiscrepancy: (id) => api.post(`/inbound/ecom/discrepancies/${id}/acknowledge`),
+  ecomListVoidLogs: (params) => api.get('/inbound/ecom/void-logs', params),
 }
 
 // ── 退件 ──
@@ -434,6 +435,11 @@ export const outboundApi = {
   scanLookup: (code) => api.get('/outbound/scan-lookup', { code }),
   reviewStation: (id) => api.get(`/outbound/${id}/review-station`),
   completeReviewRelabel: (id, data) => api.post(`/outbound/${id}/complete-review-relabel`, data || {}),
+  reviewProgress: (id) => api.get(`/outbound/${id}/review-progress`),
+  saveReviewProgress: (id, data) => api.post(`/outbound/${id}/review-progress`, data || {}),
+  cartonSpecs: (params) => api.get('/outbound/carton-specs', params),
+  saveCartonSpec: (data) => api.post('/outbound/carton-specs', data),
+  pickException: (id, data) => api.post(`/outbound/${id}/pick-exception`, data || {}),
   startReview: (id) => api.post(`/outbound/${id}/start-review`, {}),
   batchPickDetails: (ids) => api.post('/outbound/batch-pick-details', { ids }),
   downloadPickList: (id) => openHtmlPrint(`/outbound/${id}/pick-list`),

@@ -138,13 +138,11 @@ test('已提交快照必须有当前版本，并绑定原客户和同版本的�
   await assert.rejects(assertInboundSnapshot(f.tx, f.incoming, 'TKL9001', f.revision, f.trusted), /快照已过期/)
 })
 
-test('撤回草稿可暂存修改后再下单；当前在途和已有实收的单据不能套用这条路径', async () => {
+test('入库单成功下发 ERP 后永久禁止撤回草稿或以草稿方式覆盖原始数据', async () => {
   const f = linkedSnapshot('cancelled'), draft = { ...f.incoming, status: 'draft', totalQty: 99, lineItems: JSON.stringify([{ sku: 'A', qty: 99 }]) }
-  await assertInboundSnapshot(f.tx, draft, 'TKL9001', f.revision, f.trusted)
-  f.items[0].actualQty = 1
-  await assert.rejects(assertInboundSnapshot(f.tx, draft, 'TKL9001', f.revision, f.trusted), /快照已过期/)
+  await assert.rejects(assertInboundSnapshot(f.tx, draft, 'TKL9001', f.revision, f.trusted), /永久禁止撤回为草稿/)
   const active = linkedSnapshot()
-  await assert.rejects(assertInboundSnapshot(active.tx, draft, 'TKL9001', active.revision, active.trusted), /快照已过期/)
+  await assert.rejects(assertInboundSnapshot(active.tx, draft, 'TKL9001', active.revision, active.trusted), /永久禁止撤回为草稿/)
 })
 
 test('未关联 ERP 的预约仅可为未收货草稿或本地作废，不能伪造仓库作业', async () => {
@@ -355,11 +353,11 @@ function webhookFixture(status = 'pending_receipt', local = 'on_the_way') {
   const fetch = async () => { events.push('fetch');return current }
   return { ...f, db, events, current, fetch, row: () => row, writes: () => writes, set: (value: any) => { row = value }, missing: () => { present = false } }
 }
-test('取消通知保留已保存的5件计划和附件原文，不按ERP旧2件重写', async () => {
+test('作废通知同步 ERP 真实已作废状态，不再保留或回退为可编辑草稿', async () => {
   const f = webhookFixture('cancelled', 'draft'), plan = { ...f.row(), totalQty: 5, lineItems: JSON.stringify([{ sku: 'A', qty: 5, boxNo: 1 }]), remark: '新计划', attachments: '[]' }
-  f.set(plan);const before = structuredClone(plan)
+  f.set(plan)
   const result = await receiveInboundStatus(f.db, 'TKL9001', 'IB001', false, f.fetch)
-  assert.match(result.skipped || '', /草稿已保留/);assert.equal(f.writes(), 0);assert.deepEqual(f.row(), before)
+  assert.equal(result.synced, true); assert.equal(f.row().status, 'voided'); assert.equal(f.row().totalQty, 2); assert.equal(f.writes(), 1)
   assert.ok(f.events.indexOf('fetch') < f.events.indexOf('transaction'))
   const customer = f.events.findIndex(x => x.includes('FROM customer WHERE')), account = f.events.findIndex(x => x.includes('FROM oms_customeraccount')), order = f.events.findIndex(x => x.includes('FROM inbound_order WHERE'))
   assert.ok(customer < account && account < order)

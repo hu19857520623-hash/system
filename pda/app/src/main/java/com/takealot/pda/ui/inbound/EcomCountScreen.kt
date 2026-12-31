@@ -42,8 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takealot.pda.PdaApp
 import com.takealot.pda.data.EcomScanCountResult
+import com.takealot.pda.data.EcomVoidedBoxInfo
 import com.takealot.pda.data.ErpException
 import com.takealot.pda.data.LocalCountDraft
+import com.takealot.pda.data.asVoidedBoxInfo
 import com.takealot.pda.scan.ScanBus
 import com.takealot.pda.ui.components.BigButton
 import com.takealot.pda.ui.components.Feedback
@@ -90,6 +92,8 @@ fun EcomCountScreen(onBack: () -> Unit) {
     var boxScan by remember { mutableStateOf("") }
     var activeBox by remember { mutableStateOf<EcomScanCountResult?>(null) }
     var lockConflictBox by remember { mutableStateOf<EcomScanCountResult?>(null) }
+    var voidedBox by remember { mutableStateOf<EcomVoidedBoxInfo?>(null) }
+    var voidedReportReqId by remember { mutableStateOf<String?>(null) }
     var actualQtyText by remember { mutableStateOf("") }
     var lengthText by remember { mutableStateOf("") }
     var widthText by remember { mutableStateOf("") }
@@ -292,6 +296,8 @@ fun EcomCountScreen(onBack: () -> Unit) {
             scanFocusTick++
             return
         }
+        voidedBox = null
+        voidedReportReqId = null
         scope.launch {
             busy = true
             feedback = Feedback(true, "正在读取外箱 $code…", processing = true)
@@ -312,11 +318,45 @@ fun EcomCountScreen(onBack: () -> Unit) {
                 applyLoadedBox(res)
                 feedback = Feedback(true, if (resumedBanner) "已恢复上次清点进度" else "请核对实收数量")
             } catch (e: Exception) {
-                boxScan = ""
-                feedback = Feedback(false, e.message ?: "无法进入清点")
+                val voidInfo = e.asVoidedBoxInfo()
+                if (voidInfo != null) {
+                    boxScan = voidInfo.boxCode.ifBlank { code }
+                    voidedBox = voidInfo.copy(boxCode = voidInfo.boxCode.ifBlank { code })
+                    voidedReportReqId = UUID.randomUUID().toString()
+                    feedback = Feedback(false, "✕ 该入库单已作废，禁止清点，请联系仓库主管处理")
+                } else {
+                    boxScan = ""
+                    feedback = Feedback(false, e.message ?: "无法进入清点")
+                }
                 scanFocusTick++
             } finally {
                 busy = false
+            }
+        }
+    }
+
+    fun reportVoidedArrival() {
+        val info = voidedBox ?: return
+        if (busy) return
+        val reqId = voidedReportReqId ?: UUID.randomUUID().toString().also { voidedReportReqId = it }
+        scope.launch {
+            busy = true
+            feedback = Feedback(true, "正在登记异常到货 ${info.boxCode}…", processing = true)
+            try {
+                val res = api.ecomReportVoidedArrival(
+                    boxCode = info.boxCode,
+                    warehouseCode = warehouseCode,
+                    clientRequestId = reqId,
+                )
+                voidedBox = null
+                voidedReportReqId = null
+                boxScan = ""
+                feedback = Feedback(true, res.message.ifBlank { "✓ 已登记异常到货并通知主管处理（未增加库存）" })
+            } catch (e: Exception) {
+                feedback = Feedback(false, e.message ?: "登记异常到货失败")
+            } finally {
+                busy = false
+                scanFocusTick++
             }
         }
     }
@@ -537,9 +577,36 @@ fun EcomCountScreen(onBack: () -> Unit) {
                     .border(1.dp, PdaSku.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
                     .padding(18.dp),
             ) {
-                Text("SKU：待扫描", color = PdaMuted, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                val shownSku = voidedBox?.sku.orEmpty()
+                Text(
+                    "SKU：${shownSku.ifBlank { "待扫描" }}",
+                    color = if (shownSku.isNotBlank()) PdaSku else PdaMuted,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                )
             }
-            FeedbackBar(feedback)
+            voidedBox?.let { info ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(PdaErr.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                        .border(1.5.dp, PdaErr, RoundedCornerShape(14.dp))
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("✕ 该入库单已作废", color = PdaErr, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("禁止清点，请联系仓库主管处理（原单：${info.inboundNo}）", color = PdaErr, fontSize = 14.sp, textAlign = TextAlign.Center)
+                    BigButton(
+                        text = if (busy) "正在登记…" else "登记异常到货",
+                        enabled = !busy,
+                        color = PdaErr,
+                        onClick = { reportVoidedArrival() },
+                    )
+                }
+            }
+            if (voidedBox == null) FeedbackBar(feedback)
         } else {
             // Phase B：清点页（隐藏外箱标输入区和商品名称，保留只读 SKU）
             val box = activeBox!!

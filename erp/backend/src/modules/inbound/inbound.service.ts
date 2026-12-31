@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { assertLegacyOmsAsnMetadata, omsAsnRequestIdentity } from './oms-asn-request-identity.util'
-import { assertOmsAsnVersion, omsAsnControl, omsAsnCreateControl, omsAsnVersion, previousOmsAsnControl, readOmsAsnReceipt, OmsAsnControl } from './oms-asn-control.util'
+import { omsAsnControl, omsAsnCreateControl, omsAsnVersion, previousOmsAsnControl, readOmsAsnReceipt, OmsAsnControl } from './oms-asn-control.util'
 import { plainToInstance } from 'class-transformer'
 import { validateSync } from 'class-validator'
 import { chineseValidationException } from '../../common/pipes/validation-feedback.util'
@@ -1046,6 +1046,9 @@ export class InboundService {
     })
     if (!order) throw new NotFoundException('未找到当前仓库的入库单，请扫描完整入库单号')
     if (!await isCatalogPurchaseInbound(order, this.prisma)) throw new BadRequestException('货盘入库只接受 ERP 货盘采购发运的入库单，不支持客户预约或客户自有货物入库单')
+    if (order.status === 'cancelled') {
+      throw new BadRequestException('该入库单已作废，不可绑定收货')
+    }
     if (!PENDING_RECEIPT_STATUSES.has(order.status) && !QC_STATUSES.has(order.status) && !PUTAWAY_STATUSES.has(order.status) && order.status !== 'exception') {
       throw new BadRequestException(`当前状态「${inboundStatusLabel(order.status)}」不可绑定货盘入库作业`)
     }
@@ -1067,6 +1070,7 @@ export class InboundService {
       await tx.$queryRaw`SELECT id FROM inbound_order WHERE inbound_no = ${inboundNo} AND warehouse_code = ${warehouseCode} FOR UPDATE`
       const order = await tx.inboundOrder.findFirst({ where: { warehouseCode, inboundNo }, include: { items: true, cartons: { include: { items: true }, orderBy: { boxSeq: 'asc' } } } })
       if (!order) throw new NotFoundException(`未找到入库单号 ${scanCode}。到仓扫描只接受入库单号，不支持入仓号或跟踪号`)
+      if (order.status === 'cancelled') throw new BadRequestException('该入库单已作废，禁止到仓收货')
       if (order.status === 'arrived' || (order.arrivedAt && ['receiving', 'pending_putaway', 'completed', 'confirmed'].includes(order.status))) return { order, alreadyScanned: true }
       if (!PENDING_RECEIPT_STATUSES.has(order.status)) throw new BadRequestException(`入库单 ${order.inboundNo} 当前状态「${inboundStatusLabel(order.status)}」不可到仓扫描`)
       const now = new Date()
@@ -1342,6 +1346,9 @@ export class InboundService {
 
   async getSkuLabel(id: number, sku?: string) {
     const order = await this.detail(id)
+    if (order.status === 'cancelled') {
+      throw new BadRequestException('该入库单已作废，禁止下载有效作业标签')
+    }
     const items = sku ? order.items.filter((i: any) => i.sku === sku) : order.items
     const pdf = await buildSkuLabelsPdfBuffer(
       (items || []).map((item: any) => ({
@@ -1365,6 +1372,9 @@ export class InboundService {
 
   async getOuterLabel(id: number) {
     const order = await this.detail(id)
+    if (order.status === 'cancelled') {
+      throw new BadRequestException('该入库单已作废，原外箱标已永久失效，禁止下载有效作业标签')
+    }
     const labels = buildInboundBoxLabelData(order)
     const pdf = await buildBoxLabelsPdfBuffer(labels)
     const fileName = `外箱标_${order.inboundNo}.pdf`
@@ -1387,6 +1397,9 @@ export class InboundService {
     if (!code) throw new BadRequestException('缺少客户编码')
     const row = await this.prisma.inboundOrder.findUnique({ where: { inboundNo: inboundNo.trim() } })
     if (!row || row.omsCustomerCode !== code) throw new NotFoundException('入库单不存在')
+    if (row.status === 'cancelled') {
+      throw new BadRequestException('该入库单已作废，禁止下载有效入库清单与作业标签')
+    }
     return this.getReceivingList(Number(row.id))
   }
 
@@ -1474,6 +1487,14 @@ export class InboundService {
       boxCode: string
       items?: Array<{ sku: string; qty: number }>
     }>
+    _hasActiveShipment?: boolean
+    _voidInfo?: {
+      voidedAt?: string | null
+      operatorName?: string | null
+      operatorAccount?: string | null
+      source?: string | null
+      confirmNotShipped?: boolean
+    } | null
   }) {
     const displayStatus = normalizeInboundStatus(order.status)
     const items = (order.items || []).map((i) => ({
@@ -1494,12 +1515,18 @@ export class InboundService {
     // Completion describes warehouse work; the unchanged expected/received
     // quantities retain any accepted shortage for the customer's display.
     const omsStatus = this.toOmsInboundStatus(displayStatus)
+    const trackingClean = String(order.trackingNo || '').trim()
+    const refClean = String(order.referenceNo || meta.referenceNo || '').trim()
+    const hasExplicitTracking = Boolean(trackingClean && trackingClean !== refClean)
+    const hasShippedLogistics = Boolean(order._hasActiveShipment || hasExplicitTracking)
     return {
       id: Number(order.id),
       inboundNo: order.inboundNo,
       revision: omsAsnVersion(order),
       warehouseCode: order.warehouseCode,
       trackingNo: order.trackingNo,
+      hasShippedLogistics,
+      voidInfo: order._voidInfo ?? null,
       status: order.status,
       displayStatus,
       omsStatus,
@@ -1866,12 +1893,15 @@ export class InboundService {
             }
             return JSON.stringify([...quantities].sort((a,b) => a[0].localeCompare(b[0])))
           }
-          if (detail.warehouseCode !== warehouseCode || signature(incoming) !== signature(saved)) throw new ConflictException('入库单号已存在，但原商品、箱号、数量或仓库不一致，请查看原单后通过修改入口继续')
+          if (existing.status === 'cancelled') {
+            throw new ConflictException('该入库单已作废，永久不可恢复或重新下发，请新建入库单')
+          }
+          if (detail.warehouseCode !== warehouseCode || signature(incoming) !== signature(saved)) throw new ConflictException('入库单号已存在，但原商品、箱号、数量或仓库不一致，请核对原单状态或新建入库单')
           const creation = await tx.operationLog.findFirst({ where: { module: 'inbound', action: 'oms_asn_create', targetType: 'inbound_order', targetId: inboundNo }, orderBy: { id: 'asc' }, select: { detail: true } })
           const original = creation?.detail as { requestIdentity?: string; requestIdentityVersion?: number } | undefined
           if (original?.requestIdentity) {
             if (original.requestIdentityVersion !== 1 || original.requestIdentity !== omsAsnRequestIdentity(data, warehouseCode, incoming.map(line => line.sku))) {
-              throw new ConflictException('入库预报信息或客户尺寸与原请求不一致，请查看原单后通过修改入口继续')
+              throw new ConflictException('入库预报信息或客户尺寸与原请求不一致，请核对原单状态或新建入库单')
             }
           } else assertLegacyOmsAsnMetadata(data, detail)
           await this.checkOmsAsnAttachments(tx, detail.id, data.attachments)
@@ -2014,200 +2044,265 @@ export class InboundService {
     return data
   }
 
-  /** OMS：在途入库单由客户修改明细，替换 SKU / 外箱后仍保持 pending_receipt */
+  /** OMS：入库单成功下发 ERP 后永久禁止客户直接修改，必须作废后新建入库单 */
   async updateAsnFromOms(
-    inboundNo: string,
-    data: Parameters<InboundService['omsAsnPayloadFields']>[0],
-  ) {
-    return this.saveOmsAsnRevision(inboundNo, data, 'update')
+    _inboundNo: string,
+    _data: Parameters<InboundService['omsAsnPayloadFields']>[0],
+  ): Promise<never> {
+    throw new ForbiddenException('入库单已成功下发至 ERP，禁止客户修改原始单据及外箱信息；如需调整，请作废后新建入库单')
   }
 
-  /** OMS：已作废入库单由客户确认后重新下单，回到 pending_receipt */
+  /** OMS：已作废入库单永久禁止恢复或重新下发，客户重新发货必须新建入库单 */
   async reactivateAsnFromOms(
-    inboundNo: string,
-    data: Parameters<InboundService['omsAsnPayloadFields']>[0],
-  ) {
-    return this.saveOmsAsnRevision(inboundNo, data, 'reactivate')
+    _inboundNo: string,
+    _data: Parameters<InboundService['omsAsnPayloadFields']>[0],
+  ): Promise<never> {
+    throw new ForbiddenException('已作废的入库单永久不可恢复或重新下发，请新建入库单')
   }
 
-  private async saveOmsAsnRevision(
+  /** OMS：客户自主作废在途入库单（后端实时核验 ERP 作业状态、并发互斥、永久保留原单及箱码、记录完整作废审计日志） */
+  async cancelAsnFromOms(
     inboundNo: string,
-    data: Parameters<InboundService['omsAsnPayloadFields']>[0],
-    mode: 'update' | 'reactivate',
+    data: {
+      customerCode: string
+      confirmNotShipped?: boolean
+      operatorAccount?: string
+      operatorName?: string
+      operatorUserId?: string
+      source?: string
+    } & OmsAsnControl,
   ) {
-    const no = String(inboundNo || '').trim()
-    if (!no) throw new BadRequestException('缺少入库单号')
-    const customerCode = String(data.customerCode || '').trim()
-    if (!customerCode) throw new BadRequestException('缺少客户编码')
-    const request = omsAsnControl(no, mode, data)
-
-    const written: string[] = []
-    let result: ReturnType<InboundService['mapInboundForOms']>
-    try {
-      result = await this.prisma.$transaction(async tx => {
-        await tx.$queryRaw`SELECT id FROM customer WHERE customer_code = ${customerCode} FOR UPDATE`
-        const duplicate = await previousOmsAsnControl(tx, customerCode, no, request)
-        await tx.$queryRaw`SELECT id FROM inbound_order WHERE inbound_no = ${no} FOR UPDATE`
-        const existing = await tx.inboundOrder.findUnique({
-          where: { inboundNo: no },
-          include: { items: true, cartons: true },
-        })
-        if (!existing || existing.omsCustomerCode !== customerCode) {
-          throw new NotFoundException(`入库单 ${no} 不存在`)
-        }
-        if (duplicate) {
-          const current = await tx.inboundOrder.findUniqueOrThrow({ where: { id: existing.id }, include: { items: true, cartons: { include: { items: true }, orderBy: { boxSeq: 'asc' } } } })
-          return { ...this.mapInboundForOms(current), idempotent: true }
-        }
-        assertOmsAsnVersion(existing, request.expectedVersion)
-        if (mode === 'reactivate') {
-          if (existing.status !== 'cancelled') {
-            throw new BadRequestException('仅已作废的入库单可重新下单')
-          }
-        } else if (!PENDING_RECEIPT_STATUSES.has(existing.status)) {
-          throw new BadRequestException('仅在途状态的入库单可由客户修改')
-        }
-        if ((existing.receivedCartonCount ?? 0) > 0 || existing.cartons.some(box => box.status === 'received' || box.receivedAt) || existing.items.some(item => (item.actualQty ?? 0) > 0 || (item.putawayQty ?? 0) > 0)) {
-          throw new BadRequestException(
-            mode === 'reactivate' ? '已开始收货的入库单不可重新下单' : '已开始收货的入库单不可由客户修改',
-          )
-        }
-
-        const warehouseCode = this.resolveWmsWarehouseCode(String(data.warehouseCode || existing.warehouseCode || 'WMS-JHB-01').trim())
-        const wh = await tx.warehouse.findUnique({ where: { warehouseCode } })
-        if (!wh || wh.warehouseType !== 'wms') {
-          throw new BadRequestException(`目的仓 ${warehouseCode} 必须是海外仓`)
-        }
-
-        const resolved = await this.resolveOmsAsnLines(data.items, customerCode, tx)
-        const inboundItems = this.mergeOmsAsnItemsBySku(resolved)
-        const remarkParts = this.buildOmsAsnRemark(data, customerCode)
-
-        // 永久作废旧外箱码（绝不回收复用）
-        if (existing.cartons.length && tx.inboundBoxCodeRegistry) {
-          await tx.inboundBoxCodeRegistry.updateMany({
-            where: { boxCode: { in: existing.cartons.map((c) => c.boxCode) } },
-            data: { status: 'voided', voidedAt: new Date() },
-          })
-        }
-        await tx.inboundCarton.deleteMany({ where: { inboundId: existing.id } })
-        await tx.inboundOrderItem.deleteMany({ where: { inboundId: existing.id } })
-        const updated = await tx.inboundOrder.update({
-          where: { id: existing.id },
-          data: {
-            warehouseCode,
-            businessMode: 'ecommerce',
-            trackingNo: String(data.trackingNo || data.referenceNo || '').trim() || null,
-            remark: remarkParts,
-            inboundType: data.inboundType?.trim() || existing.inboundType,
-            deliveryMethod: data.deliveryMethod?.trim() || existing.deliveryMethod,
-            stockSource: data.stockSource?.trim() || existing.stockSource,
-            referenceNo: data.referenceNo?.trim() || null,
-            eta: data.eta?.trim() || null,
-            contact: data.contact?.trim() || existing.contact,
-            contactPhone: data.contactPhone?.trim() || existing.contactPhone,
-            ...(mode === 'reactivate' ? { status: 'pending_receipt' } : {}),
-            items: {
-              create: inboundItems.map((l) => ({
-                productId: l.productId,
-                sku: l.sku,
-                expectedQty: l.qty,
-                remark: l.productName,
-              })),
-            },
-          },
-          include: { items: true },
-        })
-        await this.persistCartons(
-          tx as Pick<PrismaService, 'inboundCarton' | 'inboundCartonItem' | 'inboundBoxCodeRegistry'>,
-          {
-            id: updated.id,
-            inboundNo: updated.inboundNo,
-            warehouseCode,
-            omsCustomerCode: customerCode,
-            items: updated.items,
-          },
-          resolved.map((l) => ({
-            boxSeq: l.boxNo,
-            items: [{ sku: l.sku, qty: l.qty }],
-          })),
-          { replace: true, ecommerce: true, warehouseCode, customerCode },
-        )
-        await this.saveOmsAsnAttachments(updated.id, data.attachments, tx, written, true)
-
-        await tx.operationLog.create({ data: {
-          module: 'inbound',
-          action: mode === 'reactivate' ? 'oms_asn_reactivate' : 'oms_asn_update',
-          targetType: 'inbound_order',
-          targetId: no,
-          detail: { customerCode, warehouseCode, itemCount: inboundItems.length, ...request },
-        } })
-
-        const fresh = await tx.inboundOrder.findUniqueOrThrow({
-          where: { id: updated.id },
-          include: { items: true, cartons: { include: { items: true }, orderBy: { boxSeq: 'asc' } } },
-        })
-        return { ...this.mapInboundForOms(fresh), idempotent: false }
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 30000 })
-    } catch (error) {
-      await this.cleanUnreferencedAsnFiles(written)
-      throw error
-    }
-    const synced = await this.pushInboundStatusToOms(no)
-    return { ...result, syncPending: !synced }
-  }
-
-  /** OMS：客户作废在途入库单，仓库不再收货。与仓库作业共用单据行锁。 */
-  async cancelAsnFromOms(inboundNo: string, data: { customerCode: string } & OmsAsnControl) {
     const no = String(inboundNo || '').trim()
     if (!no) throw new BadRequestException('缺少入库单号')
     const customerCode = String(data.customerCode || '').trim()
     if (!customerCode) throw new BadRequestException('缺少客户编码')
     const request = omsAsnControl(no, 'cancel', data)
-    const result = await this.prisma.$transaction(async tx => {
-      await tx.$queryRaw`SELECT id FROM customer WHERE customer_code = ${customerCode} FOR UPDATE`
-      const duplicate = await previousOmsAsnControl(tx, customerCode, no, request)
-      await tx.$queryRaw`SELECT id FROM inbound_order WHERE inbound_no = ${no} FOR UPDATE`
-      const existing = await tx.inboundOrder.findUnique({
-        where: { inboundNo: no },
-        include: { items: true, cartons: { include: { items: true }, orderBy: { boxSeq: 'asc' } } },
-      })
-      if (!existing || existing.omsCustomerCode !== customerCode) throw new NotFoundException(`入库单 ${no} 不存在`)
-      if (duplicate) return { ...this.mapInboundForOms(existing), idempotent: true }
-      assertOmsAsnVersion(existing, request.expectedVersion)
-      if (existing.status === 'cancelled') {
-        // A withdrawn OMS draft may now be explicitly voided. A fresh, current-version
-        // intent records that confirmation without repeating the warehouse mutation.
-        await tx.operationLog.create({ data: {
-          module: 'inbound', action: 'oms_asn_cancel', targetType: 'inbound_order', targetId: no,
-          detail: { customerCode, ...request, alreadyCancelled: true },
-        } })
-        return { ...this.mapInboundForOms(existing), idempotent: false }
-      }
-      if (!PENDING_RECEIPT_STATUSES.has(existing.status)) throw new BadRequestException('仅在途状态的入库单可作废，请读取最新作业进度')
-      if ((existing.receivedCartonCount ?? 0) > 0 || existing.cartons.some(box => box.status === 'received' || box.receivedAt) || existing.items.some(item => (item.actualQty ?? 0) > 0 || (item.putawayQty ?? 0) > 0)) {
-        throw new BadRequestException('已开始收货的入库单不可作废，请返回原单继续作业')
-      }
-      const updated = await tx.inboundOrder.update({
-        where: { id: existing.id }, data: { status: 'cancelled' },
-        include: { items: true, cartons: { include: { items: true }, orderBy: { boxSeq: 'asc' } } },
-      })
-      // 永久作废该入库单所有外箱码，禁止再被复用或扫码收货
-      await tx.inboundCarton.updateMany({
-        where: { inboundId: existing.id },
-        data: { workStatus: 'voided' },
-      })
-      if (existing.cartons.length && tx.inboundBoxCodeRegistry) {
-        await tx.inboundBoxCodeRegistry.updateMany({
-          where: { boxCode: { in: existing.cartons.map((c) => c.boxCode) } },
-          data: { status: 'voided', voidedAt: new Date() },
+    const operatedAt = new Date()
+    const result = await withDeadlockRetry(() =>
+      this.prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM customer WHERE customer_code = ${customerCode} FOR UPDATE`
+        const duplicate = await previousOmsAsnControl(tx, customerCode, no, request)
+        // 全局锁顺序：先锁 inbound_order，再锁 inbound_carton，与 PDA 首次收货严格互斥且零死锁
+        await tx.$queryRaw`SELECT id FROM inbound_order WHERE inbound_no = ${no} FOR UPDATE`
+        const existing = await tx.inboundOrder.findUnique({
+          where: { inboundNo: no },
+          include: {
+            items: true,
+            cartons: { include: { items: true }, orderBy: { boxSeq: 'asc' } },
+          },
         })
-      }
-      await tx.operationLog.create({ data: {
-        module: 'inbound', action: 'oms_asn_cancel', targetType: 'inbound_order', targetId: no, detail: { customerCode, ...request },
-      } })
-      return { ...this.mapInboundForOms(updated), idempotent: false }
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 30000 })
+        if (!existing || existing.omsCustomerCode !== customerCode) {
+          throw new NotFoundException(`无权操作该入库单或入库单 ${no} 不存在`)
+        }
+        if (duplicate) {
+          return { ...this.mapInboundForOms(existing), idempotent: true }
+        }
+        if (data.confirmNotShipped !== true) {
+          throw new BadRequestException('请先勾选确认该批货物尚未发出，并已知晓作废影响。')
+        }
+
+        // 锁住该入库单关联的全部外箱记录，确保与电商按箱收货/清点/上架强互斥
+        if (existing.cartons.length > 0) {
+          await tx.$queryRaw`SELECT id FROM inbound_carton WHERE inbound_id = ${existing.id} FOR UPDATE`
+        }
+
+        // 1. 已作废检查（禁止重复作废）
+        if (existing.status === 'cancelled') {
+          throw new ConflictException('该入库单已作废，请勿重复操作。')
+        }
+
+        // 2. 已完成检查
+        if (['completed', 'confirmed'].includes(existing.status)) {
+          throw new BadRequestException('该入库单已完成，无法作废。')
+        }
+
+        // 3. 上架记录 / 库存入账记录实时核验
+        const [putawayItemCount, invBoxCount, invLogCount, countDraftCount, pendingExceptionCount, activeShipment] =
+          await Promise.all([
+            typeof (tx as any).inboundPutawayItem?.count === 'function'
+              ? tx.inboundPutawayItem.count({ where: { inboundId: existing.id, qty: { gt: 0 } } })
+              : Promise.resolve(0),
+            typeof (tx as any).inventoryBox?.count === 'function'
+              ? tx.inventoryBox.count({ where: { inboundId: existing.id } })
+              : Promise.resolve(0),
+            typeof (tx as any).inventoryLog?.count === 'function'
+              ? tx.inventoryLog.count({ where: { referenceNo: no, changeType: 'putaway' } })
+              : Promise.resolve(0),
+            typeof (tx as any).inboundCartonCountDraft?.count === 'function'
+              ? tx.inboundCartonCountDraft.count({ where: { inboundId: existing.id } })
+              : Promise.resolve(0),
+            typeof (tx as any).inboundCartonException?.count === 'function'
+              ? tx.inboundCartonException.count({ where: { inboundId: existing.id, status: 'pending' } })
+              : Promise.resolve(0),
+            typeof (tx as any).mingruiShipment?.findFirst === 'function'
+              ? tx.mingruiShipment.findFirst({
+                  where: { inboundNo: no, status: { notIn: ['draft', 'cancelled'] } },
+                  select: { id: true, shipmentNo: true, status: true },
+                })
+              : Promise.resolve(null),
+          ])
+
+        const hasPutaway =
+          putawayItemCount > 0 ||
+          invBoxCount > 0 ||
+          invLogCount > 0 ||
+          Boolean(existing.putawayAt) ||
+          existing.status === 'partial_putaway' ||
+          existing.items.some(item => (item.putawayQty ?? 0) > 0) ||
+          existing.cartons.some(box => box.workStatus === 'shelved' || (box.putawayQty ?? 0) > 0 || Boolean(box.putawayAt))
+        if (hasPutaway) {
+          throw new ConflictException('该入库单已有商品上架，无法作废。')
+        }
+
+        // 4. 清点草稿 / 清点中 / 已完成清点实时核验
+        const hasCounting =
+          countDraftCount > 0 ||
+          Boolean(existing.qcAt) ||
+          existing.status === 'pending_putaway' ||
+          existing.items.some(item => item.actualQty != null && item.actualQty > 0) ||
+          existing.cartons.some(
+            box =>
+              ['counting', 'pending_putaway'].includes(String(box.workStatus || '')) ||
+              box.countedAt != null ||
+              box.actualQty != null,
+          )
+        if (hasCounting) {
+          throw new ConflictException('该入库单已进入清点流程，无法作废。')
+        }
+
+        // 5. 待处理到货异常实时核验
+        const hasArrivalException =
+          pendingExceptionCount > 0 ||
+          existing.status === 'exception' ||
+          existing.cartons.some(box => ['exception_pending', 'exception_resolved'].includes(String(box.workStatus || '')))
+        if (hasArrivalException) {
+          throw new ConflictException('该入库单存在待处理的到货异常，无法作废。')
+        }
+
+        // 6. 任意箱子已收货 / 到仓记录实时核验
+        const hasReceived =
+          Boolean(existing.arrivedAt) ||
+          Boolean(existing.receivedAt) ||
+          (existing.receivedCartonCount ?? 0) > 0 ||
+          ['arrived', 'receiving'].includes(existing.status) ||
+          existing.cartons.some(
+            box =>
+              box.status === 'received' ||
+              Boolean(box.receivedAt) ||
+              String(box.workStatus || '') === 'pending_count',
+          )
+        if (hasReceived) {
+          throw new ConflictException('该入库单已有货物到仓，无法作废。')
+        }
+
+        // 7. 系统可确认的已发货物流记录实时核验（仅打印/下载标签不视为发货）
+        const trackingClean = String(existing.trackingNo || '').trim()
+        const refClean = String(existing.referenceNo || parseOmsInboundMeta(existing.remark).referenceNo || '').trim()
+        const hasExplicitTracking = Boolean(trackingClean && trackingClean !== refClean)
+        if (activeShipment || hasExplicitTracking) {
+          throw new ConflictException('该入库单已有发货记录，无法作废。')
+        }
+
+        // 8. 状态与乐观版本校验
+        if (!PENDING_RECEIPT_STATUSES.has(existing.status)) {
+          throw new ConflictException('入库单状态已更新，请刷新后重新操作。')
+        }
+        if (omsAsnVersion(existing) !== request.expectedVersion) {
+          throw new ConflictException('入库单状态已更新，请刷新后重新操作。')
+        }
+
+        const statusBefore = existing.status
+        const forecastBoxCount = existing.cartons.length
+        const forecastQty = existing.items.reduce((sum, item) => sum + Number(item.expectedQty || 0), 0)
+        const boxCodes = existing.cartons.map(c => c.boxCode).filter(Boolean)
+
+        const updated = await tx.inboundOrder.update({
+          where: { id: existing.id },
+          data: { status: 'cancelled' },
+          include: { items: true, cartons: { include: { items: true }, orderBy: { boxSeq: 'asc' } } },
+        })
+
+        // 永久保留原始入库单及外箱记录，将所有关联外箱标记为已作废，永久禁止复用及正常收货
+        if (typeof (tx as any).inboundCarton?.updateMany === 'function') {
+          await tx.inboundCarton.updateMany({
+            where: { inboundId: existing.id },
+            data: { workStatus: 'voided' },
+          })
+        }
+        if (boxCodes.length && typeof (tx as any).inboundBoxCodeRegistry?.upsert === 'function') {
+          for (const box of existing.cartons) {
+            if (!box.boxCode) continue
+            await tx.inboundBoxCodeRegistry.upsert({
+              where: { boxCode: box.boxCode },
+              create: {
+                boxCode: box.boxCode,
+                inboundId: existing.id,
+                inboundNo: existing.inboundNo,
+                customerCode,
+                warehouseCode: existing.warehouseCode,
+                status: 'voided',
+                voidedAt: operatedAt,
+              },
+              update: {
+                status: 'voided',
+                voidedAt: operatedAt,
+              },
+            })
+          }
+        } else if (boxCodes.length && typeof (tx as any).inboundBoxCodeRegistry?.updateMany === 'function') {
+          await tx.inboundBoxCodeRegistry.updateMany({
+            where: { boxCode: { in: boxCodes } },
+            data: { status: 'voided', voidedAt: operatedAt },
+          })
+        }
+
+        const operatorName = String(data.operatorName || data.operatorAccount || customerCode).trim()
+        const operatorAccount = String(data.operatorAccount || '').trim() || null
+        const source = String(data.source || 'oms_customer_portal').trim()
+
+        await tx.operationLog.create({
+          data: {
+            operatorName,
+            module: 'inbound',
+            action: 'oms_asn_cancel',
+            targetType: 'inbound_order',
+            targetId: no,
+            clientRequestId: request.clientRequestId,
+            detail: {
+              inboundNo: no,
+              customerCode,
+              warehouseCode: existing.warehouseCode,
+              operatorAccount,
+              operatorName,
+              operatorUserId: data.operatorUserId || null,
+              operatedAt: operatedAt.toISOString(),
+              source,
+              statusBefore,
+              statusAfter: 'cancelled',
+              forecastBoxCount,
+              forecastQty,
+              boxCodes,
+              confirmNotShipped: true,
+              confirmedNotShippedAt: operatedAt.toISOString(),
+              ...request,
+            },
+          },
+        })
+
+        const mapped = this.mapInboundForOms({
+          ...updated,
+          cartons: updated.cartons.map(c => ({ ...c, workStatus: 'voided' })),
+          _voidInfo: {
+            voidedAt: operatedAt.toISOString(),
+            operatorName,
+            operatorAccount,
+            source,
+            confirmNotShipped: true,
+          },
+        })
+        return { ...mapped, idempotent: false }
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 30000 }),
+    )
     // An idempotent retry also retries the notification; it never repeats the state mutation.
     const synced = await this.pushInboundStatusToOms(no)
     return { ...result, syncPending: !synced }
@@ -2222,7 +2317,46 @@ export class InboundService {
       orderBy: { id: 'desc' },
       take: 200,
     })
-    return { items: rows.map((r) => this.mapInboundForOms(r)), total: rows.length }
+    const inboundNos = rows.map(r => r.inboundNo)
+    const cancelledNos = rows.filter(r => r.status === 'cancelled').map(r => r.inboundNo)
+    const [activeShipments, voidLogs] = await Promise.all([
+      inboundNos.length && typeof (this.prisma as any).mingruiShipment?.findMany === 'function'
+        ? this.prisma.mingruiShipment.findMany({
+            where: { inboundNo: { in: inboundNos }, status: { notIn: ['draft', 'cancelled'] } },
+            select: { inboundNo: true },
+          })
+        : Promise.resolve([]),
+      cancelledNos.length && typeof (this.prisma as any).operationLog?.findMany === 'function'
+        ? this.prisma.operationLog.findMany({
+            where: { module: 'inbound', action: 'oms_asn_cancel', targetId: { in: cancelledNos } },
+            orderBy: { id: 'desc' },
+          })
+        : Promise.resolve([]),
+    ])
+    const shippedSet = new Set(activeShipments.map(s => String(s.inboundNo || '')))
+    const voidLogMap = new Map<string, any>()
+    for (const log of voidLogs) {
+      if (log.targetId && !voidLogMap.has(log.targetId)) {
+        const d = (log.detail || {}) as Record<string, any>
+        voidLogMap.set(log.targetId, {
+          voidedAt: d.operatedAt || log.createdAt?.toISOString?.() || null,
+          operatorName: d.operatorName || log.operatorName || null,
+          operatorAccount: d.operatorAccount || null,
+          source: d.source || null,
+          confirmNotShipped: Boolean(d.confirmNotShipped),
+        })
+      }
+    }
+    return {
+      items: rows.map((r) =>
+        this.mapInboundForOms({
+          ...r,
+          _hasActiveShipment: shippedSet.has(r.inboundNo),
+          _voidInfo: voidLogMap.get(r.inboundNo) ?? null,
+        }),
+      ),
+      total: rows.length,
+    }
   }
 
   async getByInboundNoForOms(inboundNo: string) {
@@ -2232,7 +2366,34 @@ export class InboundService {
       include: { items: true, cartons: { include: { items: true }, orderBy: { boxSeq: 'asc' } } },
     })
     if (!row) throw new NotFoundException(`入库单 ${no} 不存在`)
-    return this.mapInboundForOms(row)
+    const [activeShipment, voidLog] = await Promise.all([
+      typeof (this.prisma as any).mingruiShipment?.findFirst === 'function'
+        ? this.prisma.mingruiShipment.findFirst({
+            where: { inboundNo: no, status: { notIn: ['draft', 'cancelled'] } },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+      row.status === 'cancelled' && typeof (this.prisma as any).operationLog?.findFirst === 'function'
+        ? this.prisma.operationLog.findFirst({
+            where: { module: 'inbound', action: 'oms_asn_cancel', targetId: no },
+            orderBy: { id: 'desc' },
+          })
+        : Promise.resolve(null),
+    ])
+    const d = (voidLog?.detail || {}) as Record<string, any>
+    return this.mapInboundForOms({
+      ...row,
+      _hasActiveShipment: Boolean(activeShipment),
+      _voidInfo: voidLog
+        ? {
+            voidedAt: d.operatedAt || voidLog.createdAt?.toISOString?.() || null,
+            operatorName: d.operatorName || voidLog.operatorName || null,
+            operatorAccount: d.operatorAccount || null,
+            source: d.source || null,
+            confirmNotShipped: Boolean(d.confirmNotShipped),
+          }
+        : null,
+    })
   }
 
   /** 状态变更后主动推送 OMS（无客户编码则跳过） */

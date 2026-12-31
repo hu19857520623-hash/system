@@ -31,6 +31,15 @@ class PickScanMatcherTest {
         assertNull(lines.pickTaskAtLocation(null, "A"))
     }
 
+    @Test fun `current task is the first unfinished location in route order`() {
+        val lines = listOf(task(1, "A", "A01-02"), task(1, "A", "A01-01"), task(2, "B", "A01-02"))
+        assertEquals("A01-01", lines.currentPickTask()?.locationCode)
+        val afterFirst = lines.map { if (it.locationCode == "A01-01") it.copy(scannedQty = 2) else it }
+        assertEquals("A01-02", afterFirst.currentPickTask()?.locationCode)
+        assertEquals(0 to 2, pickSkuProgress(afterFirst))
+        assertEquals(2 to 6, pickPieceProgress(afterFirst))
+    }
+
     @Test fun `shortage rows cannot be picked by scanning a SKU`() {
         val lines = listOf(task(1, "A", "SHORT"))
         assertNull(lines.pickTaskAtLocation("SHORT", "A"))

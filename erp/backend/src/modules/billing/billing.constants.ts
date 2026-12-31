@@ -9,6 +9,7 @@ export const BILLING_CHARGE_TYPE_LABELS: Record<string, string> = {
   relabel: '换标',
   repack: '换箱',
   handling: '手工作业',
+  packaging: '纸箱包材费',
   inspection: '质检',
   return_receipt: '退件收货费',
   return_measure: '退件测量费',

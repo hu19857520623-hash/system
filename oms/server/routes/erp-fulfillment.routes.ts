@@ -11,6 +11,7 @@ import {
   decideErpReturn as decideErpReturnApi,
   downloadErpOutboundPod,
   downloadErpReturnAttachment,
+  ErpApiError,
   fetchErpInboundByNo,
   fetchErpInboundsByCustomer,
   fetchErpLogisticsByCustomer,
@@ -19,11 +20,8 @@ import {
   fetchErpReturnByNo,
   fetchErpReturnsByCustomer,
   fetchErpSkuOutbounds,
-  reactivateErpInboundAsn,
   resolveErpInboundOriginal,
-  updateErpInboundAsn,
 } from '../erpClient.js'
-import { readSavedInboundDrafts } from '../inbound-draft-read.util.js'
 import { InboundIdentityError } from '../inbound-order-persistence.util.js'
 import { requireOutboundAttachmentContent } from '../outbound-attachment-content.util.js'
 import { resolveServerOutboundPreDeduct } from '../outbound-pre-deduct.util.js'
@@ -72,57 +70,57 @@ export function registerErpFulfillmentRoutes(app: express.Express, prisma: Prism
     }
   })
 
-  app.put('/api/erp/inbound/:inboundNo', async (req, res) => {
-    try {
-      const inboundNo = String(req.params.inboundNo || '').trim()
-      if (!inboundNo) return res.status(400).json({ error: '缺少入库单号' })
-      const body = req.body as {
-        inboundNo?: string
-    clientRequestId?: string
-    expectedVersion?: string
-        customerCode?: string
-        customerId?: string
-        warehouseCode?: string
-        trackingNo?: string
-        remark?: string
-        source?: string
-        inboundType?: string
-        deliveryMethod?: string
-        stockSource?: string
-        referenceNo?: string
-        eta?: string
-        contact?: string
-        contactPhone?: string
-        items?: OmsAsnRequestItem[]
-        attachments?: { fileName: string; contentBase64?: string; fileType?: string; url?: string }[]
-      }
-      let customerCode = authenticatedCustomerCode(req, body.customerCode)
-      if (!customerCode && body.customerId) {
-        const account = await prisma.customerAccount.findUnique({ where: { id: String(body.customerId) } })
-        customerCode = account?.code?.trim() || ''
-      }
-      if (!customerCode) return res.status(400).json({ error: '缺少客户代码' })
-
-      const result = await updateErpInboundAsn(inboundNo, mapOmsAsnRequest({ ...body, inboundNo }, customerCode))
-      res.json(result)
-    } catch (e) {
-      sendErpError(res, e)
-    }
+  app.put('/api/erp/inbound/:inboundNo', (_req, res) => {
+    res.status(403).json({
+      error: '入库单已成功下发至 ERP，禁止客户修改原始单据及外箱信息；如需调整，请作废后新建入库单',
+    })
   })
 
   app.post('/api/erp/inbound/:inboundNo/cancel', async (req, res) => {
     try {
       const inboundNo = String(req.params.inboundNo || '').trim()
       if (!inboundNo) return res.status(400).json({ error: '缺少入库单号' })
-      const body = req.body as { customerCode?: string; customerId?: string; clientRequestId?: string; expectedVersion?: string }
+      const body = req.body as {
+        customerCode?: string
+        customerId?: string
+        clientRequestId?: string
+        expectedVersion?: string
+        confirmNotShipped?: boolean
+      }
+      if (body.confirmNotShipped !== true) {
+        return res.status(400).json({ error: '请先勾选确认该批货物尚未发出，并已知晓作废影响。' })
+      }
       let customerCode = authenticatedCustomerCode(req, body.customerCode)
       if (!customerCode && body.customerId) {
         const account = await prisma.customerAccount.findUnique({ where: { id: String(body.customerId) } })
         customerCode = account?.code?.trim() || ''
       }
       if (!customerCode) return res.status(400).json({ error: '缺少客户代码' })
-      res.json(await cancelErpInboundAsn(inboundNo, customerCode, { clientRequestId: body.clientRequestId, expectedVersion: body.expectedVersion }))
+      const auth = (req as AuthenticatedRequest).auth
+      const portalUser = auth?.userId
+        ? await prisma.portalUser.findUnique({
+            where: { id: auth.userId },
+            select: { username: true, customerAccount: { select: { name: true, contact: true } } },
+          })
+        : null
+      const operatorAccount = portalUser?.username || auth?.userId || customerCode
+      const operatorName = portalUser?.customerAccount?.contact || portalUser?.customerAccount?.name || operatorAccount
+      const result = await cancelErpInboundAsn(inboundNo, customerCode, {
+        clientRequestId: body.clientRequestId,
+        expectedVersion: body.expectedVersion,
+        confirmNotShipped: true,
+        operatorAccount,
+        operatorName,
+        operatorUserId: auth?.userId || undefined,
+        source: auth?.role === 'sys_admin' ? 'oms_admin' : 'oms_customer_portal',
+      })
+      res.json(result)
     } catch (e) {
+      if (e instanceof ErpApiError && (e.status >= 500 || e.status === 408 || e.status === 0)) {
+        return res.status(e.status >= 500 ? e.status : 503).json({
+          error: '暂时无法核实仓库作业状态，请稍后重试。',
+        })
+      }
       sendErpError(res, e)
     }
   })
@@ -138,8 +136,26 @@ export function registerErpFulfillmentRoutes(app: express.Express, prisma: Prism
         return res.status(400).json({ error: '原入库请求、操作类型或客户编码无效，请保留原记录并核对' })
       }
       if (body.kind !== 'cancel' && original.inboundNo !== inboundNo) return res.status(400).json({ error: '原请求单号与当前单据不一致，请保留原记录' })
+      const auth = (req as AuthenticatedRequest).auth
+      const portalUser = body.kind === 'cancel' && auth?.userId
+        ? await prisma.portalUser.findUnique({
+            where: { id: auth.userId },
+            select: { username: true, customerAccount: { select: { name: true, contact: true } } },
+          })
+        : null
+      const defaultAccount = portalUser?.username || auth?.userId || customerCode
+      const defaultName = portalUser?.customerAccount?.contact || portalUser?.customerAccount?.name || defaultAccount
       const payload = body.kind === 'cancel'
-        ? { customerCode, clientRequestId: original.clientRequestId, expectedVersion: original.expectedVersion }
+        ? {
+            customerCode,
+            clientRequestId: original.clientRequestId,
+            expectedVersion: original.expectedVersion,
+            ...(original.confirmNotShipped !== undefined ? { confirmNotShipped: original.confirmNotShipped } : {}),
+            ...(original.operatorAccount !== undefined ? { operatorAccount: original.operatorAccount } : { operatorAccount: defaultAccount }),
+            ...(original.operatorName !== undefined ? { operatorName: original.operatorName } : { operatorName: defaultName }),
+            ...(original.operatorUserId !== undefined ? { operatorUserId: original.operatorUserId } : auth?.userId ? { operatorUserId: auth.userId } : {}),
+            ...(original.source !== undefined ? { source: original.source } : auth?.role ? { source: auth.role === 'sys_admin' ? 'oms_admin' : 'oms_customer_portal' } : {}),
+          }
         : mapOmsAsnRequest(original, customerCode)
       res.json(await resolveErpInboundOriginal(inboundNo, req.path.endsWith('/cancel') ? 'cancel' : 'check', {
         customerCode, kind: body.kind as 'create' | 'update' | 'reactivate' | 'cancel', original: payload,
@@ -147,49 +163,17 @@ export function registerErpFulfillmentRoutes(app: express.Express, prisma: Prism
     } catch (error) { sendErpError(res, error) }
   })
 
-  app.post('/api/erp/inbound/:inboundNo/reactivate', async (req, res) => {
-    try {
-      const inboundNo = String(req.params.inboundNo || '').trim()
-      if (!inboundNo) return res.status(400).json({ error: '缺少入库单号' })
-      const body = req.body as {
-        inboundNo?: string
-    clientRequestId?: string
-    expectedVersion?: string
-        customerCode?: string
-        customerId?: string
-        warehouseCode?: string
-        trackingNo?: string
-        remark?: string
-        source?: string
-        inboundType?: string
-        deliveryMethod?: string
-        stockSource?: string
-        referenceNo?: string
-        eta?: string
-        contact?: string
-        contactPhone?: string
-        items?: OmsAsnRequestItem[]
-        attachments?: { fileName: string; contentBase64?: string; fileType?: string; url?: string }[]
-      }
-      let customerCode = authenticatedCustomerCode(req, body.customerCode)
-      if (!customerCode && body.customerId) {
-        const account = await prisma.customerAccount.findUnique({ where: { id: String(body.customerId) } })
-        customerCode = account?.code?.trim() || ''
-      }
-      if (!customerCode) return res.status(400).json({ error: '缺少客户代码' })
-      res.json(await reactivateErpInboundAsn(inboundNo, mapOmsAsnRequest({ ...body, inboundNo }, customerCode)))
-    } catch (e) {
-      sendErpError(res, e)
-    }
+  app.post('/api/erp/inbound/:inboundNo/reactivate', (_req, res) => {
+    res.status(403).json({
+      error: '已作废的入库单永久不可恢复或重新下发，请新建入库单',
+    })
   })
 
   app.get('/api/erp/inbound/by-customer/:customerCode', async (req, res) => {
     try {
       if (!assertCustomerCode(req as AuthenticatedRequest, res, req.params.customerCode)) return
       const result = await fetchErpInboundsByCustomer(req.params.customerCode)
-      const cancelledNos = result.items.filter(row => ['cancelled', 'voided'].includes(row.omsStatus) || row.status === 'cancelled').filter(row => row.totalReceivedQty === 0).map(row => row.inboundNo)
-      const saved = await readSavedInboundDrafts(prisma, req.params.customerCode, customerScope(req as AuthenticatedRequest), cancelledNos)
-      res.json({ ...result, ...saved })
+      res.json({ ...result, drafts: [], draftReadErrors: [] })
     } catch (e) {
       if (e instanceof InboundIdentityError) return res.status(e.status).json({ error: e.message })
       sendErpError(res, e)

@@ -1,11 +1,11 @@
 import type { OmsOutboundFeeTemplateSnapshot } from '../../common/oms-sync-meta.util'
 
 export type OutboundActualFeeLine = {
-  type: 'handling' | 'shipping'
+  type: 'handling' | 'shipping' | 'packaging'
   label: string
   amount: number
   detail: string
-  chargeType: 'handling' | 'outbound_ship'
+  chargeType: 'handling' | 'outbound_ship' | 'packaging'
 }
 
 const DEFAULT_VOLUMETRIC_RATIO = 4000
@@ -33,6 +33,7 @@ export function resolveFeeTemplateSnapshot(
       ...preDeductSnapshot,
       shippingMethod: preDeductSnapshot.shippingMethod || meta?.shippingMethod || DEFAULT_SNAPSHOT.shippingMethod,
       destRegion: preDeductSnapshot.destRegion || meta?.destRegion || DEFAULT_SNAPSHOT.destRegion,
+      packaging: preDeductSnapshot.packaging,
     }
   }
   return {

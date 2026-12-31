@@ -3,19 +3,20 @@ import assert from 'node:assert/strict'
 import {
   DEFAULT_SKU_LABEL_OPTIONS,
   encodeSkuLabel,
+  skuLabelLengthWarning,
   validateSkuLabelPrint,
   type SkuLabelItem,
 } from './skuLabelPrint.ts'
 
 const item: SkuLabelItem = {
   id: '1',
-  sku: '9902297558367',
-  name: '迈从v9pro黑',
-  category: '汽车氙汽灯工具包',
+  sku: 'FUR-BAB-COT-003',
+  name: '可移动实木婴儿床',
+  category: '家具',
   qty: 1,
   template: '默认',
-  productCode: 'AEUD001',
-  productSku: 'AEUD001',
+  productCode: 'FUR-BAB-COT-003',
+  productSku: 'FUR-BAB-COT-003',
   customCode: '',
   warehouseCode: '0002207EE8267',
   nameEn: '',
@@ -25,16 +26,20 @@ const item: SkuLabelItem = {
 
 test('default encoding uses product code only', () => {
   assert.deepEqual(DEFAULT_SKU_LABEL_OPTIONS.encodings, ['productCode'])
-  assert.equal(encodeSkuLabel(item, DEFAULT_SKU_LABEL_OPTIONS.encodings), 'AEUD001')
+  assert.equal(encodeSkuLabel(item, DEFAULT_SKU_LABEL_OPTIONS.encodings), 'FUR-BAB-COT-003')
 })
 
-test('default product code stays within the 70x30 limit', () => {
+test('standard 15-char SKU passes 50x30 and 70x30 validation without blocking', () => {
+  assert.equal(validateSkuLabelPrint([item], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '50x30' }), '')
   assert.equal(validateSkuLabelPrint([item], DEFAULT_SKU_LABEL_OPTIONS), '')
+  assert.equal(skuLabelLengthWarning([item], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '50x30' }), '')
 })
 
-test('70x30 rejects a single code longer than 15 characters', () => {
-  const message = validateSkuLabelPrint([{ ...item, productCode: '1234567890123456' }], DEFAULT_SKU_LABEL_OPTIONS)
-  assert.match(message, /超过 70x30 允许的 15 位/)
+test('extra-long 1D barcode emits non-blocking warning and QR code emits no length warning', () => {
+  const longItem = { ...item, productCode: 'CUST-EXTRA-LONG-SKU-123456' }
+  assert.equal(validateSkuLabelPrint([longItem], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '50x30' }), '')
+  assert.match(skuLabelLengthWarning([longItem], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '50x30' }), /建议的 20 位/)
+  assert.equal(skuLabelLengthWarning([longItem], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '50x30', action: 'exportQr' }), '')
 })
 
 test('quantity and font size must stay in range', () => {

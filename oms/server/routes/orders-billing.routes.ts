@@ -480,15 +480,13 @@ export function registerOrdersBillingRoutes(app: express.Express, prisma: Prisma
           return saveInboundOrder(tx, id, data, scope, o.erpRevision, canonical.get(data.inboundNo))
       }, async (tx, incoming, current) => {
         const kind = incoming.omsAcknowledgementKind
-        if (!['create', 'update', 'reactivate', 'withdraw', 'void'].includes(kind)) return false
-        if (incoming.status === 'draft' && kind !== 'withdraw') return false
+        if (!['create', 'void'].includes(kind)) return false
+        if (incoming.status === 'draft') return false
         const trusted = canonical.get(String(incoming.inboundNo))
         if (!trusted?.omsCustomerCode) return false
-        // Validate a withdrawn draft as canonical voided, not the staging bypass.
-        // Arbitrary draft plans cannot use this exception to change quantities.
         const data = { ...current, ...incoming, source: String(incoming.source || '客户自发'), stockSource: 'owned', deliveryMethod: String(incoming.deliveryMethod),
           boxCount: Number(incoming.boxCount), skuCount: Number(incoming.skuCount), totalQty: Number(incoming.totalQty), receivedQty: Number(incoming.receivedQty ?? 0),
-          createdAt: String(incoming.createdAt), warehouse: String(incoming.warehouse), status: incoming.status === 'draft' ? 'voided' : String(incoming.status),
+          createdAt: String(incoming.createdAt), warehouse: String(incoming.warehouse), status: String(incoming.status),
           inboundType: sanitizeOmsInboundType(String(incoming.inboundType)), lineItems: JSON.stringify(incoming.lineItems || []), attachments: JSON.stringify(incoming.attachments || []) }
         await assertInboundSnapshot(tx, data, trusted.omsCustomerCode, incoming.erpRevision, trusted)
         return true

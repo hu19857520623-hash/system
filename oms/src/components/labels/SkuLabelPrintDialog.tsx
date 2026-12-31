@@ -8,6 +8,7 @@ import {
   encodeSkuLabel,
   loadSkuLabelDefaults,
   saveSkuLabelDefaults,
+  skuLabelLengthWarning,
   validateSkuLabelPrint,
   type SkuLabelItem,
   type SkuLabelPrintOptions,
@@ -31,6 +32,7 @@ export function SkuLabelPrintDialog({ items, onClose, onDone }: {
   const visibleRows = boxes.length ? rows.filter(row => row.boxNo && boxes.includes(row.boxNo)) : rows
   const previewItem = visibleRows[0]
   const preview = previewItem ? renderSkuLabelPreview(previewItem, options) : ''
+  const lengthWarning = skuLabelLengthWarning(visibleRows, options)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) onClose() }
@@ -152,14 +154,15 @@ export function SkuLabelPrintDialog({ items, onClose, onDone }: {
               {preview ? <img src={preview} alt={previewItem ? encodeSkuLabel(previewItem, options.encodings) : '标签预览'} className="max-h-28" /> : <span className="text-slate-400">暂无预览</span>}
             </div>
             <table className="h-fit w-full border border-slate-300 text-center text-xs">
-              <thead><tr><th className="border border-slate-300 px-2 py-1">产品编码 尺寸</th><th className="border border-slate-300 px-2 py-1">产品编码 字符位数</th></tr></thead>
+              <thead><tr><th className="border border-slate-300 px-2 py-1">产品编码 尺寸</th><th className="border border-slate-300 px-2 py-1">建议字符位数</th></tr></thead>
               <tbody>
-                <tr><td className="border border-slate-300 px-2 py-1">50*30</td><td className="border border-slate-300 px-2 py-1">13 位</td></tr>
-                <tr><td className="border border-slate-300 px-2 py-1">70*30</td><td className="border border-slate-300 px-2 py-1">15 位</td></tr>
-                <tr><td className="border border-slate-300 px-2 py-1">100*30</td><td className="border border-slate-300 px-2 py-1">20 位</td></tr>
+                <tr><td className="border border-slate-300 px-2 py-1">50*30</td><td className="border border-slate-300 px-2 py-1">建议 ≤ 20 位</td></tr>
+                <tr><td className="border border-slate-300 px-2 py-1">70*30</td><td className="border border-slate-300 px-2 py-1">建议 ≤ 28 位</td></tr>
+                <tr><td className="border border-slate-300 px-2 py-1">100*30</td><td className="border border-slate-300 px-2 py-1">建议 ≤ 40 位</td></tr>
               </tbody>
             </table>
           </div>
+          {lengthWarning && <p className="mt-2 text-xs text-amber-700">{lengthWarning}</p>}
           {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
         </div>
         <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">

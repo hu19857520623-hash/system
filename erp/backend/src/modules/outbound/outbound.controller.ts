@@ -130,6 +130,26 @@ export class OutboundController {
     return this.service.scanLookupForReview(code)
   }
 
+  @RequireAnyPerm('outbound.view', 'outbound.pack', 'outbound_price_template.view', 'outbound_price_template.manage')
+  @Get('carton-specs')
+  listCartonSpecs(
+    @Query('warehouseCode') warehouseCode?: string,
+    @Query('customerId') customerId?: string,
+    @Query('barcode') barcode?: string,
+  ) {
+    return this.service.listCartonSpecs({
+      warehouseCode,
+      customerId: customerId ? Number(customerId) : undefined,
+      barcode,
+    })
+  }
+
+  @RequirePerms('outbound_price_template.manage')
+  @Post('carton-specs')
+  upsertCartonSpec(@Body() body: any, @CurrentUser('userId') userId: number) {
+    return this.service.upsertCartonSpec(body, userId)
+  }
+
   @RequireAnyPerm('outbound.pick', 'outbound.export', 'outbound.view')
   @Post('batch-pick-details')
   batchPickDetails(@Body() body: { ids?: number[] }) {
@@ -302,6 +322,24 @@ export class OutboundController {
   @Post(':id/start-review')
   startReview(@Param('id', ParseIntPipe) id: number, @CurrentUser('userId') userId: number) {
     return this.service.startReview(id, userId)
+  }
+
+  @RequireAnyPerm('outbound.pack', 'outbound.relabel')
+  @Get(':id/review-progress')
+  getReviewProgress(@Param('id', ParseIntPipe) id: number) {
+    return this.service.getReviewProgress(id)
+  }
+
+  @RequireAnyPerm('outbound.pack', 'outbound.relabel')
+  @Post(':id/review-progress')
+  saveReviewProgress(@Param('id', ParseIntPipe) id: number, @Body() body: any, @CurrentUser('userId') userId: number) {
+    return this.service.saveReviewProgress(id, body, userId)
+  }
+
+  @RequirePerms('outbound.pick')
+  @Post(':id/pick-exception')
+  reportPickException(@Param('id', ParseIntPipe) id: number, @Body() body: any, @CurrentUser('userId') userId: number) {
+    return this.service.reportPickException(id, body, userId)
   }
 
   @RequireAnyPerm('outbound.pack', 'outbound.relabel')

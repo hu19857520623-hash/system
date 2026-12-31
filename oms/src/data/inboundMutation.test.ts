@@ -74,12 +74,9 @@ test('正常提交只保存当前单据，ERP 确认后才转为在途', async t
 })
 
 const mutations = [
-  { name: '提交', action: submitInboundToErp, initial: 'draft', erpStatus: 'on_the_way', expected: 'on_the_way' },
-  { name: '修改', action: updateInboundOnErp, initial: 'on_the_way', erpStatus: 'on_the_way', expected: 'on_the_way' },
-  { name: '撤回', action: withdrawInboundOrder, initial: 'on_the_way', erpStatus: 'cancelled', expected: 'draft' },
-  { name: '作废', action: voidInboundOrder, initial: 'on_the_way', erpStatus: 'cancelled', expected: 'voided' },
-  { name: '重新下单', action: reorderInboundOnErp, initial: 'voided', erpStatus: 'on_the_way', expected: 'on_the_way' },
-] as const
+  { name: '提交', action: (o: InboundOrder) => submitInboundToErp(o), initial: 'draft' as const, erpStatus: 'on_the_way', expected: 'on_the_way' as const },
+  { name: '作废', action: (o: InboundOrder) => voidInboundOrder(o, { confirmNotShipped: true }), initial: 'on_the_way' as const, erpStatus: 'cancelled', expected: 'voided' as const },
+]
 for (const mutation of mutations) test(`${mutation.name}已被 ERP 确认、OMS 回写失败时保留已完成结果和中文核对提示`, async t => {
   environment(t)
   const before = { ...draft, status: mutation.initial, ...(mutation.initial === 'draft' ? {} : { erpRevision: erp.revision }) }
@@ -161,28 +158,45 @@ test('超时、网关错误及未知状态均保留结果待核对语义', () =>
   }
 })
 
-test('传输中断后拒绝新表单，显式重试发送原请求并采用最新仓库数量', async t => {
+test('下发 ERP 后永久禁止修改、撤回草稿与作废重新下单，未勾选未发货确认禁止作废', async t => {
+  environment(t)
+  const inTransit = { ...draft, status: 'on_the_way' as const, erpRevision: erp.revision }
+  const voided = { ...draft, status: 'voided' as const, erpRevision: erp.revision }
+  let calls = 0
+  globalThis.fetch = async () => { calls++; return Response.json(erp) }
+  assert.equal((await updateInboundOnErp(inTransit)).ok, false)
+  assert.equal((await withdrawInboundOrder(inTransit)).ok, false)
+  assert.equal((await reorderInboundOnErp(voided)).ok, false)
+  const unconfirmedVoid = await voidInboundOrder(inTransit)
+  assert.equal(unconfirmedVoid.ok, false)
+  if (!unconfirmedVoid.ok) assert.match(unconfirmedVoid.error, /尚未发出/)
+  assert.equal(calls, 0)
+})
+
+test('作废传输中断时不标为已作废并保留原请求，显式重试按原请求完成作废', async t => {
   environment(t)
   const original = { ...draft, status: 'on_the_way' as const, erpRevision: erp.revision }
   setInboundOrders([original])
   let calls = 0; const bodies: any[] = []
   globalThis.fetch = async (input, init) => {
     if (String(input) === '/api/inbound-orders') {
-      assert.equal(JSON.parse(String(init?.body))[0].lineItems[0].qty, 7)
+      assert.equal(JSON.parse(String(init?.body))[0].status, 'voided')
       return savedReply(init)
     }
     bodies.push(JSON.parse(String(init?.body))); calls++
     if (calls === 1) throw new TypeError('Failed to fetch')
-    return Response.json({ ...erp, idempotent: true, revision: 'b'.repeat(64), status: 'receiving', omsStatus: 'receiving', totalExpectedQty: 7, items: [{ ...erp.items[0], expectedQty: 7 }] })
+    return Response.json({ ...erp, idempotent: true, revision: 'b'.repeat(64), status: 'cancelled', omsStatus: 'voided' })
   }
-  assert.equal((await updateInboundOnErp(original)).ok, false)
+  const first = await voidInboundOrder(original, { confirmNotShipped: true })
+  assert.equal(first.ok, false)
+  if (!first.ok) assert.match(first.error, /暂时无法核实仓库作业状态/)
+  assert.equal(getInboundOrdersSnapshot()[0].status, 'on_the_way')
   assert.ok(pendingInboundOperation(original).record)
-  const changed = { ...original, lineItems: [{ ...original.lineItems![0], qty: 9 }] }
-  const refused = await updateInboundOnErp(changed)
-  assert.equal(refused.ok, false); assert.equal(calls, 1)
-  const recovered = await retryInboundOriginal(changed)
+  const second = await voidInboundOrder(original, { confirmNotShipped: true })
+  assert.equal(second.ok, false); assert.equal(calls, 1)
+  const recovered = await retryInboundOriginal(original)
   assert.equal(recovered.ok, true); assert.deepEqual(bodies[0], bodies[1])
-  if (recovered.ok) { assert.equal(recovered.order.lineItems![0].qty, 7); assert.equal(recovered.order.status, 'receiving') }
+  if (recovered.ok) assert.equal(recovered.order.status, 'voided')
   assert.equal(pendingInboundOperation(original).record, null)
 })
 
@@ -202,17 +216,20 @@ test('OMS 回写失败保留原请求，读取不清除，重试不生成新操�
   assert.equal(bodies[0], bodies[1]); assert.equal(pendingInboundOperation(draft).record, null)
 })
 
-test('新版本不能为旧表单自动放行；缺少打开时的版本不会发起请求', async t => {
-  environment(t); setInboundOrders([{ ...draft, erpRevision: 'b'.repeat(64) }])
+test('版本冲突时作废拒绝并不保留脏记录，且有明确发货记录时前端直接拦截不发起请求', async t => {
+  environment(t)
+  const inTransit = { ...draft, status: 'on_the_way' as const, erpRevision: 'a'.repeat(64) }
+  setInboundOrders([inTransit])
   let calls = 0
   globalThis.fetch = async (_input, init) => {
     calls++; assert.equal(JSON.parse(String(init?.body)).expectedVersion, 'a'.repeat(64))
-    return Response.json({ error: '入库单已被其他操作更新，请刷新' }, { status: 409 })
+    return Response.json({ error: '入库单状态已更新，请刷新后重新操作。' }, { status: 409 })
   }
-  const missing = await updateInboundOnErp(draft)
-  assert.equal(missing.ok, false); assert.equal(calls, 0)
-  assert.equal((await updateInboundOnErp({ ...draft, erpRevision: 'a'.repeat(64) })).ok, false)
-  assert.equal(calls, 1); assert.equal(pendingInboundOperation(draft).record, null)
+  const shippedBlocked = await voidInboundOrder({ ...inTransit, trackingNo: 'TRACK-001' }, { confirmNotShipped: true })
+  assert.equal(shippedBlocked.ok, false); assert.equal(calls, 0)
+  if (!shippedBlocked.ok) assert.match(shippedBlocked.error, /已有发货记录/)
+  assert.equal((await voidInboundOrder(inTransit, { confirmNotShipped: true })).ok, false)
+  assert.equal(calls, 1); assert.equal(pendingInboundOperation(inTransit).record, null)
 })
 
 test('入库内容不同时保留原请求，并且不再重试', async t => {
@@ -295,19 +312,22 @@ test('列表刷新等待期间离页，旧读取不能覆盖当前入库缓存',
   assert.equal(await request, 0); assert.deepEqual(getInboundOrdersSnapshot(), [latest])
 })
 
-test('已撤回草稿确认作废后采用 voided，而不被旧 draft 表示覆盖', async t => {
+test('在途入库单自主作废确认后同步为 voided 并清除待核对记录', async t => {
   environment(t)
-  const withdrawn = { ...draft, erpRevision: erp.revision }
-  setInboundOrders([withdrawn])
+  const inTransit = { ...draft, status: 'on_the_way' as const, erpRevision: erp.revision }
+  setInboundOrders([inTransit])
   let calls = 0
   globalThis.fetch = async (input, init) => {
     if (String(input) === '/api/inbound-orders') return savedReply(init)
-    calls++; return Response.json({ ...erp, status: 'cancelled', omsStatus: 'voided' })
+    calls++
+    const body = JSON.parse(String(init?.body))
+    assert.equal(body.confirmNotShipped, true)
+    return Response.json({ ...erp, status: 'cancelled', omsStatus: 'voided' })
   }
-  const result = await voidInboundOrder(withdrawn)
+  const result = await voidInboundOrder(inTransit, { confirmNotShipped: true })
   assert.equal(result.ok, true); if (result.ok) assert.equal(result.order.status, 'voided')
   assert.equal(getInboundOrdersSnapshot()[0].status, 'voided'); assert.equal(calls, 1)
-  assert.equal(pendingInboundOperation(withdrawn).record, null)
+  assert.equal(pendingInboundOperation(inTransit).record, null)
 })
 
 test('重试入口遇到损坏原请求时不发请求、不清记录、不覆盖缓存；只读核对仍可用', async t => {
@@ -393,11 +413,11 @@ test('取消遇到已完成原请求时只回写最新仓库进度，不撤销�
   assert.equal(pendingInboundOperation(draft).record, null); assert.equal(calls.length, 2)
 })
 
-test('取消修改请求保留原仓库单据，不能套用作废或撤回的本地目标状态', async t => {
+test('取消未确认作废请求保留原在途单据，不错误标为已作废', async t => {
   environment(t)
   const order = { ...draft, status: 'on_the_way' as const, erpRevision: erp.revision }; setInboundOrders([order])
   globalThis.fetch = async () => { throw new TypeError('Failed to fetch') }
-  await withdrawInboundOrder(order)
+  await voidInboundOrder(order, { confirmNotShipped: true })
   const original = pendingInboundOperation(order).record!
   globalThis.fetch = async (input, init) => {
     if (String(input).endsWith('/original/cancel')) {
@@ -449,54 +469,46 @@ test('核对等待中切换账号，不清除原请求、不回写前一账号�
 const cancelledErp = { ...erp, status: 'cancelled', omsStatus: 'voided', totalExpectedQty: 3, items: [{ ...erp.items[0], expectedQty: 3 }] }
 const savedDraft = { ...draft, totalQty: 5, remark: '已保存的计划5件', lineItems: [{ ...draft.lineItems![0], qty: 5 }] }
 
-test('刷新撤回草稿采用服务器计划5件及最新ERP版本，不回退至旧预报3件或本地旧9件', async t => {
+test('刷新同步时 ERP 已作废入库单统一同步为 voided 并锁定原数据', async t => {
   environment(t); setInboundOrders([{ ...savedDraft, totalQty: 9 }])
-  globalThis.fetch = async () => Response.json({ items: [cancelledErp], total: 1, drafts: [savedDraft], draftReadErrors: [] })
+  globalThis.fetch = async () => Response.json({ items: [cancelledErp], total: 1, drafts: [], draftReadErrors: [] })
   assert.equal(await refreshInboundsFromErp('c1'), 1)
   const current = getInboundOrdersSnapshot()[0]
-  assert.equal(current.status, 'draft'); assert.equal(current.totalQty, 5); assert.equal(current.lineItems![0].qty, 5); assert.equal(current.remark, savedDraft.remark); assert.equal(current.erpRevision, erp.revision)
+  assert.equal(current.status, 'voided'); assert.equal(current.totalQty, 3); assert.equal(current.erpRevision, erp.revision)
 })
 
-test('其他页面已作废草稿后，不能仅因本地仍为draft而保留旧计划', async t => {
+test('其他页面已作废入库单后，刷新立即同步为 voided 并保留原预报数量', async t => {
   environment(t); setInboundOrders([savedDraft])
   globalThis.fetch = async () => Response.json({ items: [cancelledErp], total: 1, drafts: [], draftReadErrors: [] })
   assert.equal(await refreshInboundsFromErp('c1'), 1)
   assert.equal(getInboundOrdersSnapshot()[0].status, 'voided'); assert.equal(getInboundOrdersSnapshot()[0].totalQty, 3)
 })
 
-test('已重新提交或已有实收的仓库单不套用旧草稿计划', async t => {
+test('已收货入库单刷新同步采用 ERP 最新数量和状态', async t => {
   environment(t)
   for (const current of [{ ...erp, totalExpectedQty: 7, items: [{ ...erp.items[0], expectedQty: 7 }] }, { ...cancelledErp, totalReceivedQty: 1 }]) {
-    setInboundOrders([savedDraft]); globalThis.fetch = async () => Response.json({ items: [current], total: 1, drafts: [savedDraft] })
+    setInboundOrders([savedDraft]); globalThis.fetch = async () => Response.json({ items: [current], total: 1 })
     await refreshInboundsFromErp('c1')
     assert.notEqual(getInboundOrdersSnapshot()[0].status, 'draft'); assert.equal(getInboundOrdersSnapshot()[0].totalQty, current.totalExpectedQty)
   }
 })
 
-test('刷新等候期间本单已完成新修改，迟到响应不覆盖结果，也不报旧草稿错误', async t => {
+test('刷新等候期间本单已完成新操作，迟到响应不覆盖当前结果', async t => {
   environment(t); setInboundOrders([draft])
   let release!: () => void, entered!: () => void
   const gate = new Promise<void>(resolve => { release = resolve }), started = new Promise<void>(resolve => { entered = resolve })
-  globalThis.fetch = async () => { entered(); await gate; return Response.json({ items: [cancelledErp], total: 1, drafts: [savedDraft], draftReadErrors: [{ inboundNo: draft.inboundNo, message: '旧损坏记录' }] }) }
+  globalThis.fetch = async () => { entered(); await gate; return Response.json({ items: [cancelledErp], total: 1 }) }
   const pending = refreshInboundsFromErp('c1'); await started
   const latest = { ...draft, status: 'on_the_way' as const, totalQty: 7 }; setInboundOrders([latest]); release()
   assert.equal(await pending, 0); assert.deepEqual(getInboundOrdersSnapshot(), [latest])
 })
 
-test('一张坏草稿保留原视图，其他入库正常刷新；反馈说明部分完成', async t => {
+test('多条入库单刷新同步时，已作废与在途单据分别按 ERP 真实状态更新', async t => {
   environment(t); setInboundOrders([savedDraft])
-  globalThis.fetch = async () => Response.json({ items: [cancelledErp, { ...erp, id: 13, inboundNo: 'OTHER' }], total: 2, drafts: [], draftReadErrors: [{ inboundNo: draft.inboundNo, message: '已保存草稿明细无法读取，请保留记录并核对' }] })
-  await assert.rejects(refreshInboundsFromErp('c1'), /已更新 1 条.*未覆盖.*保留记录/)
-  assert.equal(getInboundOrdersSnapshot().find(row => row.inboundNo === draft.inboundNo), savedDraft)
+  globalThis.fetch = async () => Response.json({ items: [cancelledErp, { ...erp, id: 13, inboundNo: 'OTHER' }], total: 2 })
+  assert.equal(await refreshInboundsFromErp('c1'), 2)
+  assert.equal(getInboundOrdersSnapshot().find(row => row.inboundNo === draft.inboundNo)?.status, 'voided')
   assert.equal(getInboundOrdersSnapshot().find(row => row.inboundNo === 'OTHER')?.status, 'on_the_way')
-})
-
-test('旧服务未返回权威草稿资料或客户不匹配时，不用ERP旧数量覆盖当前草稿', async t => {
-  environment(t)
-  for (const response of [{ items: [cancelledErp], total: 1 }, { items: [cancelledErp], total: 1, drafts: [{ ...savedDraft, customerId: 'OTHER' }] }]) {
-    setInboundOrders([savedDraft]); globalThis.fetch = async () => Response.json(response)
-    await assert.rejects(refreshInboundsFromErp('c1'), /未覆盖/); assert.equal(getInboundOrdersSnapshot()[0], savedDraft)
-  }
 })
 
 test('原操作回执确认读取ERP最新3件，不借用草稿计划5件改写已完成结果', async t => {

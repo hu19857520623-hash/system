@@ -245,6 +245,7 @@ export default function OutboundRecords() {
               <th className="whitespace-nowrap">平台</th>
               <th className="whitespace-nowrap">仓库</th>
               <th className="whitespace-nowrap">履约状态</th>
+              <th className="whitespace-nowrap">箱数/重量/体积</th>
               <th className="whitespace-nowrap">签收单</th>
               <th className="whitespace-nowrap">费用对账</th>
               <th className="whitespace-nowrap text-right">金额</th>
@@ -254,7 +255,7 @@ export default function OutboundRecords() {
           </thead>
           <tbody className="table-body">
             {filtered.length === 0 ? (
-              <tr><td colSpan={13} className="table-cell py-10 text-center text-xs text-text-muted">暂无数据</td></tr>
+              <tr><td colSpan={14} className="table-cell py-10 text-center text-xs text-text-muted">暂无数据</td></tr>
             ) : filtered.map(r => {
               const feeSummary = r.outbound ? buildOutboundFeeSummary(r.outbound, feeRecords) : null
               return (
@@ -280,6 +281,11 @@ export default function OutboundRecords() {
                 <td className="table-cell text-xs font-medium">{warehouseLabel(r.warehouse)}</td>
                 <td className="table-cell">
                   <Badge status={r.statusKey} label={r.statusLabel} />
+                </td>
+                <td className="table-cell text-xs text-text-muted">
+                  {r.outbound?.measure?.cartons?.length
+                    ? `${r.outbound.measure.cartons.length} 箱 · ${(r.outbound.measuredWeightKg ?? r.outbound.measure.totalWeightKg ?? 0).toFixed(2)} kg · ${(r.outbound.measuredVolumeM3 ?? r.outbound.measure.totalVolumeM3 ?? 0).toFixed(4)} m³`
+                    : '—'}
                 </td>
                 <td className="table-cell">
                   {r.logistics ? <PodStatusBadge status={r.logistics.podStatus} /> : <span className="text-xs text-text-muted">—</span>}

@@ -31,8 +31,6 @@ export async function receiveInboundStatus(db: { $transaction: any }, code: stri
     const items = await tx.$queryRaw<{ id: bigint; sku: string; expectedQty: number; actualQty: number | null }[]>`SELECT id,sku,expected_qty AS expectedQty,actual_qty AS actualQty FROM inbound_order_item WHERE inbound_id=${header.id} ORDER BY id`
     if (!canonical.revision || inboundSnapshotRevision(header, items) !== canonical.revision) throw failure('ERP 入库状态在同步期间发生变化，请重试通知；本次未覆盖记录')
     if (canonical.inboundType === '货盘入库' || canonical.stockSource === 'catalog') return { skipped: '货盘入库仅由 ERP 管理，保留现有 OMS 历史' }
-    // A cancellation describes the last submission, not a subsequently saved plan.
-    if (header.status === 'cancelled' && canonical.totalReceivedQty === 0 && items.every(row => !row.actualQty) && existing?.status === 'draft') return { skipped: '已取消预报的客户草稿已保留' }
     const lineItems = canonical.cartons?.some(box => box.items?.length)
       ? canonical.cartons.flatMap(box => (box.items || []).map(item => ({ sku: item.sku, name: canonical.items.find(row => row.sku === item.sku)?.productName || item.sku, qty: item.qty, boxNo: box.boxSeq, boxCode: box.boxCode, packType: '自带包装', stockType: '以仓库为准' })))
       : canonical.items.map((item, index) => ({ sku: item.sku, name: item.productName || item.sku, qty: item.expectedQty, boxNo: index + 1, packType: '自带包装', stockType: '以仓库为准' }))

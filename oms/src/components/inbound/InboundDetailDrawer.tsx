@@ -8,6 +8,7 @@ import { Link } from 'react-router-dom'
 import { X, Download } from 'lucide-react'
 import { Button, MonoCode } from '../ui'
 import { InboundReceiptStatus } from './InboundReceiptStatus'
+import InboundVoidModal from './InboundVoidModal'
 import {
   InboundOrder, DELIVERY_METHOD_LABELS, STOCK_SOURCE_LABELS,
   customerInboundTypeLabel, customerInboundStockLabel,
@@ -23,7 +24,7 @@ import { downloadInboundReceivingList } from '../../data/inboundReceivingListPri
 import { useProducts } from '../../data/inventoryStore'
 import { getInboundOrdersSnapshot, setInboundOrders } from '../../data/entityStore'
 import { apiDelete, authSessionScope } from '../../api/client'
-import { canEditInboundOrder, canVoidInboundOrder, canReorderInboundOrder, voidInboundOrder, reorderInboundOnErp, withdrawInboundOrder, captureInboundWriteAccess, pendingInboundOperation } from '../../data/inboundStore'
+import { canEditInboundOrder, canDownloadInboundLabels, getInboundVoidEligibility, captureInboundWriteAccess, pendingInboundOperation } from '../../data/inboundStore'
 
 interface InboundDetailDrawerProps {
   order: InboundOrder | null
@@ -40,7 +41,7 @@ const TIMELINE: Record<string, string[]> = {
   completed: ['已提交预约', '收货完成'],
   shelved: ['已提交预约', '收货完成', '上架完成'],
   exception: ['已提交预约', '收货异常待处理'],
-  voided: ['已作废', '可重新下单'],
+  voided: ['已作废', '原外箱标已永久失效'],
 }
 
 export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mode = 'drawer' }: InboundDetailDrawerProps) {
@@ -49,10 +50,7 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
   const dataScope = useDataScope()
   const customerView = !isSysAdmin(role)
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null)
-  const [voiding, setVoiding] = useState(false)
-  const [withdrawing, setWithdrawing] = useState(false)
-  const [reordering, setReordering] = useState(false)
-  const [confirmReorder, setConfirmReorder] = useState(false)
+  const [voidModalOpen, setVoidModalOpen] = useState(false)
   const products = useProducts()
   const sessionScope = authSessionScope()
   const confirmation = useInboundConfirmation(JSON.stringify([sessionScope, order?.id, order?.inboundNo, canWrite]))
@@ -60,9 +58,8 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
   const captureView = () => { const valid = view.capture(); return () => valid() && authSessionScope() === sessionScope }
 
   useEffect(() => {
-    setConfirmReorder(false)
     setFeedback(null)
-    setVoiding(false); setWithdrawing(false); setReordering(false)
+    setVoidModalOpen(false)
   }, [order?.id, sessionScope])
 
   if (!order) return null
@@ -76,6 +73,10 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
   }
 
   const handleDownloadReceivingList = async () => {
+    if (!canDownloadInboundLabels(order.status)) {
+      showFeedback('err', '已作废的入库单禁止下载有效作业标签')
+      return
+    }
     try {
       await downloadInboundReceivingList(order, products)
       showFeedback('ok', '已下载入库清单 PDF')
@@ -85,6 +86,10 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
   }
 
   const handleDownload = async (kind: InboundLabelKind) => {
+    if (!canDownloadInboundLabels(order.status)) {
+      showFeedback('err', '已作废的入库单禁止下载有效作业标签')
+      return
+    }
     const currentView = captureView()
     if (kind === 'SKU 标签') {
       openSkuLabelPrint(inboundOrderToSkuLabelItems(order, products, customerCode))
@@ -119,68 +124,12 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
     }
   }
 
-  const handleVoid = async () => {
-    const currentView = captureView()
-    if (!canWrite) { showFeedback('err', '当前账号只有入库查看权限，不能修改单据'); return }
-    if (!canVoidInboundOrder(order.status)) return
-    if (!(await confirmation.confirm(`确认作废入库单 ${order.inboundNo}？作废后仓库不再收货，可在详情中确认后重新下单。`, '确认作废')) || !currentView()) return
-    setVoiding(true)
-    try {
-      const result = await voidInboundOrder(order)
-      if (!currentView()) return
-      if (!result.ok) {
-        showFeedback('err', `作废失败：${result.error}`)
-        return
-      }
-      showFeedback(result.warning ? 'info' : 'ok', result.warning || '入库单已作废，可确认内容后重新下单')
-      onOrderChanged?.(result.order)
-    } finally {
-      if (currentView()) setVoiding(false)
-    }
-  }
+  const voidCheck = getInboundVoidEligibility(order)
 
-  const handleWithdraw = async () => {
-    const currentView = captureView()
-    if (!canWrite) { showFeedback('err', '当前账号只有入库查看权限，不能修改单据'); return }
-    if (order.status !== 'on_the_way') return
-    if (!(await confirmation.confirm(`确认撤回入库单 ${order.inboundNo}？仓库将停止收货，入库单转为草稿后可修改并重新提交。`, '确认撤回')) || !currentView()) return
-    setWithdrawing(true)
-    try {
-      const result = await withdrawInboundOrder(order)
-      if (!currentView()) return
-      if (!result.ok) {
-        showFeedback('err', `撤回失败：${result.error}`)
-        return
-      }
-      showFeedback(result.warning ? 'info' : 'ok', result.warning || '已撤回为草稿，可修改后重新提交')
-      onOrderChanged?.(result.order)
-    } finally {
-      if (currentView()) setWithdrawing(false)
-    }
-  }
-
-  const handleReorderSubmit = async () => {
-    const currentView = captureView()
-    if (!canWrite) { showFeedback('err', '当前账号只有入库查看权限，不能修改单据'); return }
-    if (!canReorderInboundOrder(order.status)) return
-    if (!confirmReorder) {
-      showFeedback('err', '请先确认入库单内容后再提交')
-      return
-    }
-    setReordering(true)
-    try {
-      const result = await reorderInboundOnErp(order)
-      if (!currentView()) return
-      if (!result.ok) {
-        showFeedback('err', `重新下单失败：${result.error}`)
-        return
-      }
-      showFeedback(result.warning ? 'info' : 'ok', result.warning || '已重新下单，进入在途')
-      onOrderChanged?.(result.order)
-      // Keep the confirmed result visible; the customer chooses when to return.
-    } finally {
-      if (currentView()) setReordering(false)
-    }
+  const handleOpenVoid = () => {
+    if (!canWrite) { showFeedback('err', '当前账号只有入库查看权限，不能作废入库单'); return }
+    if (!voidCheck.allowed) { showFeedback('err', voidCheck.reason || '当前入库单不可作废'); return }
+    setVoidModalOpen(true)
   }
 
   return (
@@ -302,62 +251,68 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
             </ul>
           </div>
 
-          {canWrite && canReorderInboundOrder(order.status) && (
-            <div className="rounded-xl bg-slate-50 p-4 ring-1 ring-border-light">
-              <p className="text-xs font-semibold text-text-primary">重新下单</p>
-              <p className="mt-1 text-[11px] text-text-secondary">请先核对上方入库信息与货品明细，确认无误后再提交，提交后进入在途。</p>
-              <label className="mt-3 flex items-start gap-2 text-xs text-text-primary">
-                <input
-                  type="checkbox"
-                  checked={confirmReorder}
-                  onChange={e => setConfirmReorder(e.target.checked)}
-                  className="mt-0.5 rounded border-border text-primary-600"
-                />
-                确认按此入库单内容重新下单
-              </label>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <Button size="sm" disabled={!confirmReorder || reordering} onClick={() => void handleReorderSubmit()}>
-                  {reordering ? '提交中…' : '提交'}
-                </Button>
-                <Link to={`/inbound?reorder=${encodeURIComponent(order.id)}`}>
-                  <Button variant="secondary" size="sm">修改后提交</Button>
-                </Link>
-              </div>
+          {order.status === 'voided' && (
+            <div className="rounded-xl border border-red-200 bg-red-50/70 p-4 text-xs text-red-900">
+              <p className="font-semibold text-red-800">入库单已作废（只读留档）</p>
+              <p className="mt-1 text-red-700">
+                原入库单及全部外箱标已永久失效，不可恢复、修改、重新下发或下载有效作业标签。如需重新发货，请新建入库单。
+              </p>
+              {order.voidInfo && (
+                <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-red-200/80 pt-2 text-[11px] text-red-800">
+                  <div>作废时间：{order.voidInfo.voidedAt ? order.voidInfo.voidedAt.replace('T', ' ').slice(0, 19) : '—'}</div>
+                  <div>操作人员：{order.voidInfo.operatorName || order.voidInfo.operatorAccount || '—'}</div>
+                  <div>未发货确认：{order.voidInfo.confirmNotShipped ? '已确认未发货' : '—'}</div>
+                </div>
+              )}
+              {canWrite && (
+                <div className="mt-3">
+                  <Link to="/inbound">
+                    <Button size="sm">新建入库单</Button>
+                  </Link>
+                </div>
+              )}
             </div>
           )}
 
           {['on_the_way', 'draft'].includes(order.status) && (
             <div className="rounded-xl bg-amber-50 p-4 ring-1 ring-amber-100">
-              <p className="text-xs font-semibold text-amber-900">提交后请打印入库清单与标签</p>
-              <p className="mt-1 text-[11px] text-amber-800">在途即可在下方下载入库清单做人工清点；箱唛与 SKU 标签贴于外箱，便于海外仓收货</p>
+              <p className="text-xs font-semibold text-amber-900">
+                {order.status === 'on_the_way' ? '入库单已下发锁定 · 请打印原始入库清单与标签' : '提交后请打印入库清单与标签'}
+              </p>
+              <p className="mt-1 text-[11px] text-amber-800">
+                {order.status === 'on_the_way'
+                  ? '下发 ERP 后不可修改或撤回草稿；若货物尚未发出且仓库未收货，可直接自主作废后新建入库单。'
+                  : '在途即可在下方下载入库清单做人工清点；箱唛与 SKU 标签贴于外箱，便于海外仓收货'}
+              </p>
             </div>
           )}
         </div>
 
         <div className="border-t border-border-light p-4 flex flex-wrap gap-2">
-          {canWrite && order.status === 'on_the_way' && (
-            <Button variant="secondary" size="sm" disabled={withdrawing} onClick={() => void handleWithdraw()}>
-              {withdrawing ? '撤回中…' : '撤回为草稿'}
-            </Button>
-          )}
-          {canWrite && canEditInboundOrder(order.status) && (
+          {canWrite && canEditInboundOrder(order) && (
             <Link to={`/inbound?edit=${encodeURIComponent(order.id)}`}>
-              <Button size="sm">{order.status === 'draft' ? '编辑' : '修改'}</Button>
+              <Button size="sm">编辑</Button>
             </Link>
           )}
-          {!['draft', 'voided'].includes(order.status) && (
+          {canDownloadInboundLabels(order.status) && order.status !== 'draft' && (
             <Button variant="secondary" size="sm" onClick={handleDownloadReceivingList}>
               <Download className="h-3 w-3" />入库清单
             </Button>
           )}
-          {order.status !== 'voided' && INBOUND_DOWNLOAD_ITEMS.map(l => (
+          {canDownloadInboundLabels(order.status) && INBOUND_DOWNLOAD_ITEMS.map(l => (
             <Button key={l} variant="secondary" size="sm" onClick={() => void handleDownload(l as InboundLabelKind)}>
               <Download className="h-3 w-3" />{l}
             </Button>
           ))}
-          {canWrite && canVoidInboundOrder(order.status) && (
-            <Button variant="danger-outline" size="sm" disabled={voiding} onClick={() => void handleVoid()}>
-              {voiding ? '作废中…' : '作废'}
+          {canWrite && order.status === 'on_the_way' && (
+            <Button
+              variant="danger-outline"
+              size="sm"
+              disabled={!voidCheck.allowed}
+              title={voidCheck.allowed ? '自主作废入库单' : voidCheck.reason}
+              onClick={handleOpenVoid}
+            >
+              作废
             </Button>
           )}
           {canWrite && order.status === 'draft' && !order.erpRevision && (
@@ -365,9 +320,18 @@ export default function InboundDetailDrawer({ order, onClose, onOrderChanged, mo
               删除草稿
             </Button>
           )}
-          {canWrite && order.status === 'draft' && order.erpRevision && <p className="w-full text-xs text-text-muted">该草稿已有 ERP 入库历史，需要保留记录；可核对后修改并重新提交。</p>}
+          {canWrite && order.status === 'draft' && order.erpRevision && <p className="w-full text-xs text-text-muted">该记录已关联 ERP 入库单，不可删除或修改；请刷新同步最新状态。</p>}
         </div>
       </div>
-    </div>{confirmation.dialog}</>
+    </div>
+    {confirmation.dialog}
+    <InboundVoidModal
+      order={voidModalOpen ? order : null}
+      onClose={() => setVoidModalOpen(false)}
+      onVoided={(updated, warning) => {
+        showFeedback(warning ? 'info' : 'ok', warning || '入库单已作废，原外箱标已永久失效')
+        onOrderChanged?.(updated)
+      }}
+    /></>
   )
 }

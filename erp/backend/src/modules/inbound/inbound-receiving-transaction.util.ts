@@ -111,6 +111,7 @@ export async function runInboundReceiving(prisma: PrismaService, id: number, kin
     const order = await tx.inboundOrder.findUnique({ where: { id: BigInt(id) }, include: { items: true, cartons: { include: { items: true }, orderBy: { boxSeq: 'asc' } } } })
     if (!order) throw new NotFoundException('入库单不存在，请返回列表重新读取')
     await attachInboundWorkflowRevision(tx, order)
+    if (order.status === 'cancelled') throw new BadRequestException('该入库单已作废，禁止收货')
     if (terminal.has(order.status)) throw new BadRequestException('该入库单已完结')
     if (pending.has(order.status)) throw new BadRequestException('请先在「到仓扫描」确认到货，再登记箱数和清点')
     const measureOnly = (kind === 'qc-scan' || kind === 'measure') && order.status === 'pending_putaway'

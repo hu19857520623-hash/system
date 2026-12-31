@@ -8,7 +8,7 @@ import ListPagination from '@/components/ListPagination.vue'
 import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
-  mode: 'boxes' | 'discrepancies' | 'exceptions'
+  mode: 'boxes' | 'discrepancies' | 'exceptions' | 'void_logs'
 }>()
 
 const emit = defineEmits<{
@@ -79,6 +79,14 @@ async function load() {
       rows.value = res.items || []
       total.value = res.total || 0
       emit('counts-updated', { unreadDiscrepancies: res.unreadCount ?? 0 })
+    } else if (props.mode === 'void_logs') {
+      const res = await inboundApi.ecomListVoidLogs({
+        page: page.value,
+        pageSize: pageSize.value,
+        keyword: keyword.value.trim() || undefined,
+      })
+      rows.value = res.items || []
+      total.value = res.total || 0
     } else {
       const res = await inboundApi.ecomListExceptions({
         page: page.value,
@@ -189,6 +197,7 @@ defineExpose({ reload: load })
         <el-option label="已上架" value="shelved" />
         <el-option label="异常待处理" value="exception_pending" />
         <el-option label="待重清点" value="exception_resolved" />
+        <el-option label="已作废" value="voided" />
       </el-select>
       <el-select v-if="mode === 'discrepancies'" v-model="typeFilter" size="small" style="width: 130px">
         <el-option label="全部差异" value="all" />
@@ -209,6 +218,7 @@ defineExpose({ reload: load })
         <el-option label="破损" value="damaged" />
         <el-option label="空箱" value="empty_box" />
         <el-option label="外箱标损坏" value="label_damaged" />
+        <el-option label="作废单异常到货" value="voided_arrival" />
       </el-select>
       <el-button type="primary" size="small" @click="page = 1; load()">查询</el-button>
     </div>
@@ -244,7 +254,7 @@ defineExpose({ reload: load })
       <el-table-column label="操作" width="128" fixed="right" align="center">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click="openTrace(row.boxCode)">追溯</el-button>
-          <el-button link type="primary" size="small" @click="reprintLabel(row.boxCode)">补打箱标</el-button>
+          <el-button v-if="row.workStatus !== 'voided'" link type="primary" size="small" @click="reprintLabel(row.boxCode)">补打箱标</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -298,8 +308,29 @@ defineExpose({ reload: load })
       <el-table-column label="操作" width="148" fixed="right" align="center">
         <template #default="{ row }">
           <el-button v-if="row.status === 'pending' && canResolve" link type="primary" size="small" @click="openResolve(row)">处理解除</el-button>
-          <el-button link type="primary" size="small" @click="reprintLabel(row.boxCode)">补打箱标</el-button>
+          <el-button v-if="row.exceptionType !== 'voided_arrival'" link type="primary" size="small" @click="reprintLabel(row.boxCode)">补打箱标</el-button>
         </template>
+      </el-table-column>
+    </el-table>
+
+    <!-- 入库单作废审计记录 -->
+    <el-table v-if="mode === 'void_logs'" v-loading="loading" :data="rows" border stripe size="small">
+      <el-table-column prop="inboundNo" label="入库单号" min-width="150"><template #default="{ row }"><span class="mono">{{ row.inboundNo }}</span></template></el-table-column>
+      <el-table-column prop="customerCode" label="客户编号" width="100"><template #default="{ row }"><span class="mono">{{ row.customerCode || '—' }}</span></template></el-table-column>
+      <el-table-column prop="operatorName" label="操作人员" width="110" />
+      <el-table-column prop="operatorAccount" label="操作账号" width="120" />
+      <el-table-column label="操作时间" width="148"><template #default="{ row }">{{ fmtTime(row.operatedAt || row.createdAt) }}</template></el-table-column>
+      <el-table-column prop="source" label="操作来源" width="130">
+        <template #default="{ row }">{{ row.source === 'oms_admin' ? 'OMS 管理员' : 'OMS 客户自主作废' }}</template>
+      </el-table-column>
+      <el-table-column label="预报箱数/数量" width="120" align="right">
+        <template #default="{ row }">{{ row.forecastBoxCount }} 箱 / {{ row.forecastQty }} 件</template>
+      </el-table-column>
+      <el-table-column label="未发货确认" width="96" align="center">
+        <template #default="{ row }"><el-tag size="small" :type="row.confirmNotShipped ? 'success' : 'info'">{{ row.confirmNotShipped ? '已确认' : '—' }}</el-tag></template>
+      </el-table-column>
+      <el-table-column label="作废外箱码" min-width="180" show-overflow-tooltip>
+        <template #default="{ row }"><span class="mono">{{ (row.boxCodes || []).join(', ') || '—' }}</span></template>
       </el-table-column>
     </el-table>
 

@@ -1,7 +1,7 @@
 import { OutboundService } from './outbound.service'
 
 function fixture() {
-  let order: any = { id: 62n, outboundNo: 'OB-62', status: 'picked', needsRelabel: false, isPalletized: true, palletInfo: '旧托盘', remark: '', items: [{ id: 34n, productId: 1n, sku: 'A', qty: 2, pickedQty: 2 }] }
+  let order: any = { id: 62n, outboundNo: 'OB-62', status: 'reviewing', reviewedAt: new Date(), needsRelabel: false, isPalletized: true, palletInfo: '旧托盘', remark: '', items: [{ id: 34n, productId: 1n, sku: 'A', qty: 2, pickedQty: 2 }] }
   let receipts: any[] = [], tail = Promise.resolve()
   const tx: any = {
     $queryRaw: jest.fn().mockResolvedValue([]),
@@ -63,19 +63,25 @@ describe('复核打包原请求和状态推进', () => {
     expect(f.order.status).toBe('packed')
   })
   it('开始复核与打包并发不会把已打包单退回复核中', async () => {
-    const f = fixture();await Promise.all([f.service.startReview(62, 61), f.service.pack(62, f.payload, 61)])
+    const f = fixture();f.order.status = 'picked';f.order.reviewedAt = new Date()
+    await Promise.all([f.service.startReview(62, 61), f.service.pack(62, f.payload, 61)])
     expect(f.order.status).toBe('packed')
     await expect(f.service.startReview(62, 61)).rejects.toThrow('仅已拣货状态')
     expect(f.order.status).toBe('packed')
   })
   it('重复开始复核只写一个状态与一份日志', async () => {
-    const f = fixture();await Promise.all([f.service.startReview(62, 61), f.service.startReview(62, 61)])
+    const f = fixture();f.order.status = 'picked';f.order.reviewedAt = null
+    await Promise.all([f.service.startReview(62, 61), f.service.startReview(62, 61)])
     expect(f.tx.outboundOrder.updateMany).toHaveBeenCalledTimes(1);expect(f.receipts).toHaveLength(1)
+  })
+  it('未完成验货不能装箱', async () => {
+    const f = fixture();f.order.status = 'picked';f.order.reviewedAt = null
+    await expect(f.service.pack(62, f.payload, 61)).rejects.toThrow('请先完成逐件验货')
   })
   it('日志失败与复核状态一同回滚', async () => {
     const f = fixture();f.tx.operationLog.create.mockRejectedValueOnce(new Error('日志暂不可用'))
     await expect(f.service.pack(62, f.payload, 61)).rejects.toThrow('日志暂不可用')
-    expect(f.order.status).toBe('picked');expect(f.order.remark).toBe('');expect(f.receipts).toEqual([])
+    expect(f.order.status).toBe('reviewing');expect(f.order.remark).toBe('');expect(f.receipts).toEqual([])
   })
   it('显式清空打托资料不保留旧值，也不把空值作为服务器错误', async () => {
     const f = fixture()
@@ -84,7 +90,7 @@ describe('复核打包原请求和状态推进', () => {
   })
   it.each(['pending_relabel', 'picked', 'reviewing'])('%s 需先换标，再完成复核打包', async status => {
     const f = fixture()
-    Object.assign(f.order, { status, needsRelabel: true })
+    Object.assign(f.order, { status, needsRelabel: true, reviewedAt: null })
     await expect(f.service.startReview(62, 61)).rejects.toThrow('请先完成换标')
     await expect(f.service.pack(62, f.payload, 61)).rejects.toThrow('请先完成换标')
     expect(f.tx.outboundOrder.updateMany).not.toHaveBeenCalled()
@@ -95,6 +101,8 @@ describe('复核打包原请求和状态推进', () => {
     expect(f.order.items[0].relabelScannedAt).toEqual(f.order.relabelConfirmedAt)
     expect(f.order.relabelPrintCount).toBe(2)
     await expect(f.service.startReview(62, 61)).resolves.toMatchObject({ status: 'reviewing' })
+    await expect(f.service.pack(62, f.payload, 61)).rejects.toThrow('请先完成逐件验货')
+    f.order.reviewedAt = new Date()
     await expect(f.service.pack(62, f.payload, 61)).resolves.toMatchObject({ status: 'packed' })
   })
   it.each([
@@ -110,6 +118,8 @@ describe('复核打包原请求和状态推进', () => {
     const f = fixture()
     f.order.needsRelabel = true
     f.order.relabelConfirmedAt = new Date()
+    f.order.reviewedAt = new Date()
+    f.order.status = 'reviewing'
     f.order.remark = '[oms_pre_deduct:{"destRegion":"cpt","preDeductTotal":4,"totalVolumeM3":0.02,"totalWeightKg":1.5,"lines":[{"type":"handling","label":"操作费","amount":0,"detail":"基础 ¥0"},{"type":"shipping","label":"物流费","amount":4,"detail":"CPT · 快递 · 最低收费 ¥4.00"}]}] LT订单'
     await expect(f.service.pack(62, { clientRequestId: 'skip-pack-1', reviewSource: 'pick_list', isPalletized: false, palletInfo: '', skipPack: true, cartons: [] }, 61))
       .resolves.toMatchObject({ status: 'packed' })

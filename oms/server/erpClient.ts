@@ -296,6 +296,14 @@ export function fetchErpSkuInventoryByCode(customerCode: string) {
 export type ErpInboundOrder = {
   revision?: string
   syncPending?: boolean
+  hasShippedLogistics?: boolean
+  voidInfo?: {
+    voidedAt?: string | null
+    operatorName?: string | null
+    operatorAccount?: string | null
+    source?: string | null
+    confirmNotShipped?: boolean
+  } | null
 
   id: number
   inboundNo: string
@@ -486,7 +494,19 @@ export function updateErpInboundAsn(inboundNo: string, body: {
   })
 }
 
-export function cancelErpInboundAsn(inboundNo: string, customerCode: string, control: { clientRequestId?: string; expectedVersion?: string } = {}) {
+export function cancelErpInboundAsn(
+  inboundNo: string,
+  customerCode: string,
+  control: {
+    clientRequestId?: string
+    expectedVersion?: string
+    confirmNotShipped?: boolean
+    operatorAccount?: string
+    operatorName?: string
+    operatorUserId?: string
+    source?: string
+  } = {},
+) {
   return erpRequest<ErpInboundOrder>(`/inbound/oms/asn/${encodeURIComponent(inboundNo)}/cancel`, {
     method: 'POST',
     body: JSON.stringify({ customerCode, ...control }),

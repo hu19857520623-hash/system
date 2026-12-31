@@ -9,7 +9,8 @@ import {
   type SkuLabelPrintOptions,
 } from './skuLabelPrint'
 
-const PX_PER_MM = 8
+const PX_PER_MM = 12
+const FONT_SCALE = PX_PER_MM / 8
 
 function todayText() {
   const now = new Date()
@@ -19,12 +20,12 @@ function todayText() {
 
 function drawCode128(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, width: number, height: number) {
   const widths = code128Widths(text)
-  const quiet = 10
+  const quiet = 8
   const modules = widths.reduce((sum, item) => sum + item, 0) + quiet * 2 || 1
   const unit = width / modules
   let cursor = x + quiet * unit
   widths.forEach((item, index) => {
-    if (index % 2 === 0) ctx.fillRect(cursor, y, Math.max(item * unit, 0.6), height)
+    if (index % 2 === 0) ctx.fillRect(cursor, y, Math.max(item * unit, 0.5), height)
     cursor += item * unit
   })
 }
@@ -53,8 +54,8 @@ function drawLabel(
   ctx.fillStyle = '#fff'
   ctx.fillRect(x, y, width, height)
   ctx.fillStyle = '#000'
-  const pad = 2 * PX_PER_MM
-  const codeHeight = Math.min(height * 0.48, 18 * PX_PER_MM)
+  const pad = 1.5 * PX_PER_MM
+  const codeHeight = Math.min(height * 0.52, 18 * PX_PER_MM)
   const codeTop = y + pad
   if (job.qr) {
     const size = Math.min(width - pad * 2, codeHeight)
@@ -62,13 +63,15 @@ function drawLabel(
   } else {
     drawCode128(ctx, job.code, x + pad, codeTop, width - pad * 2, codeHeight)
   }
+  const scaledFont = Math.max(10, Math.round(fontSize * FONT_SCALE))
+  const subFont = Math.max(9, Math.round((fontSize - 2) * FONT_SCALE))
   ctx.textAlign = 'center'
-  ctx.font = `${Math.max(10, fontSize)}px Arial, sans-serif`
-  let textY = codeTop + codeHeight + fontSize + 2
+  ctx.font = `${scaledFont}px Arial, sans-serif`
+  let textY = codeTop + codeHeight + scaledFont + 2
   ctx.fillText(job.code, x + width / 2, textY, width - pad * 2)
-  ctx.font = `${Math.max(9, fontSize - 2)}px Arial, sans-serif`
+  ctx.font = `${subFont}px Arial, sans-serif`
   for (const line of job.lines) {
-    textY += fontSize
+    textY += scaledFont
     if (textY > y + height - 2) break
     ctx.fillText(line, x + width / 2, textY, width - pad * 2)
   }

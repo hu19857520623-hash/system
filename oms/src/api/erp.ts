@@ -124,6 +124,14 @@ export type ErpInboundAsnItem = {
 export type ErpInboundOrder = {
   revision?: string
   syncPending?: boolean
+  hasShippedLogistics?: boolean
+  voidInfo?: {
+    voidedAt?: string | null
+    operatorName?: string | null
+    operatorAccount?: string | null
+    source?: string | null
+    confirmNotShipped?: boolean
+  } | null
 
   id: number
   inboundNo: string
@@ -299,6 +307,7 @@ export function cancelErpInbound(inboundNo: string, body: {
   expectedVersion?: string
   customerCode?: string
   customerId?: string
+  confirmNotShipped?: boolean
 }) {
   return apiPost<ErpInboundOrder>(`/erp/inbound/${encodeURIComponent(inboundNo)}/cancel`, body)
 }

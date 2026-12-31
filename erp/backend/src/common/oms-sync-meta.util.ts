@@ -35,6 +35,13 @@ export type OmsOutboundFeeTemplateSnapshot = {
     minCharge: number
   }
   pickup?: { perOrder: number; perUnit: number; minCharge: number }
+  packaging?: {
+    originalCartonFree?: boolean
+    customerCartonFree?: boolean
+    customMode?: 'none' | 'fixed' | 'volume'
+    customFixedAmount?: number
+    customRatePerCbm?: number
+  }
   shippingMethod: string
   destRegion: string
 }
@@ -59,6 +66,10 @@ export type OmsOutboundMeasureCarton = {
   heightCm: number
   grossWeightKg: number
   volumeCbm: number
+  packMode?: string
+  specCode?: string
+  specName?: string
+  unitPrice?: number
 }
 
 /** ERP 复核打包实测（P6-2） */

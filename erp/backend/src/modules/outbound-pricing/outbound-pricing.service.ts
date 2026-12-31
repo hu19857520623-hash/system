@@ -93,6 +93,7 @@ export class OutboundPricingService {
               row.pickupByRegion,
               DEFAULT_PRICE_TEMPLATES[0].pickupByRegion,
             ),
+            packaging: parseJsonField((row as any).packaging, DEFAULT_PRICE_TEMPLATES[0].packaging),
             updatedAt: row.updatedDate || row.updatedAt.toISOString().slice(0, 10),
           }),
         )
@@ -173,6 +174,7 @@ export class OutboundPricingService {
           handling: tpl.handling as unknown as Prisma.InputJsonValue,
           shippingByRegion: tpl.shippingByRegion as unknown as Prisma.InputJsonValue,
           pickupByRegion: tpl.pickupByRegion as unknown as Prisma.InputJsonValue,
+          packaging: (tpl.packaging || {}) as unknown as Prisma.InputJsonValue,
           updatedDate: nowDate,
           updatedBy: operatorId ? BigInt(operatorId) : undefined,
         }
@@ -286,6 +288,7 @@ export class OutboundPricingService {
         handling: normalized.handling as unknown as Prisma.InputJsonValue,
         shippingByRegion: normalized.shippingByRegion as unknown as Prisma.InputJsonValue,
         pickupByRegion: normalized.pickupByRegion as unknown as Prisma.InputJsonValue,
+        packaging: (normalized.packaging || {}) as unknown as Prisma.InputJsonValue,
         updatedDate: nowDate,
         updatedBy: operatorId ? BigInt(operatorId) : undefined,
       }
@@ -450,6 +453,7 @@ export class OutboundPricingService {
             row.pickupByRegion,
             DEFAULT_PRICE_TEMPLATES[0].pickupByRegion,
           ),
+          packaging: parseJsonField((row as any).packaging, DEFAULT_PRICE_TEMPLATES[0].packaging),
           updatedAt: row.updatedDate,
         })
         const synced = syncPriceTemplateRegions(normalized, rules)

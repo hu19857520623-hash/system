@@ -10,10 +10,10 @@ import {
   Button, Card, PageHeader, MonoCode, Tabs, Table, TableFooter, Select, StatCard,
 } from '../components/ui'
 import InboundDetailDrawer from '../components/inbound/InboundDetailDrawer'
+import InboundVoidModal from '../components/inbound/InboundVoidModal'
 import { InboundReceiptStatus, isReceivingOrShelvedStatus } from '../components/inbound/InboundReceiptStatus'
 import InboundRecovery from '../components/inbound/InboundRecovery'
 import InboundSaveRecovery from '../components/inbound/InboundSaveRecovery'
-import { useInboundConfirmation } from '../components/inbound/useInboundConfirmation'
 import { INBOUND_DOWNLOAD_ITEMS } from '../data/customerShipFlows'
 import { downloadInboundLabelHtml, type InboundLabelKind } from '../data/inboundLabelPrint'
 import { inboundOrderToSkuLabelItems } from '../data/skuLabelItems'
@@ -34,7 +34,7 @@ import { useDataScope } from '../auth/useDataScope'
 import { AdminCustomerFilter, AdminCustomerCell } from '../components/admin/AdminCustomerFilter'
 import { useRole } from '../auth/RoleContext'
 import { getCustomerIdForRole } from '../data/dataScope'
-import { canEditInboundOrder, canVoidInboundOrder, canReorderInboundOrder, refreshInboundsFromErp, voidInboundOrder, withdrawInboundOrder, inboundMutationFailure, captureInboundWriteAccess } from '../data/inboundStore'
+import { canEditInboundOrder, canDownloadInboundLabels, getInboundVoidEligibility, refreshInboundsFromErp, inboundMutationFailure, captureInboundWriteAccess } from '../data/inboundStore'
 import { addInboundOrdersOrThrow, getInboundOrdersSnapshot } from '../data/entityStore'
 import { buildImportedInboundDrafts } from '../data/inboundDraftImport'
 import { importCsvFile } from '../data/csvImportExport'
@@ -204,21 +204,23 @@ export default function InboundRecords() {
   useEffect(() => {
     setPage(1)
   }, [tab])
-  const [voiding, setVoiding] = useState(false)
-  const [withdrawingId, setWithdrawingId] = useState<string | null>(null)
+  const [voidTarget, setVoidTarget] = useState<InboundOrder | null>(null)
   const [importing, setImporting] = useState(false)
   const [importFeedback, setImportFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const sessionScope = authSessionScope()
   const listScope = JSON.stringify([sessionScope, dataScope.bindingCustomerId])
-  const confirmation = useInboundConfirmation(JSON.stringify([listScope, canWrite]))
   const view = useAsyncViewScope(listScope)
   const captureView = () => { const valid = view.capture(); return () => valid() && authSessionScope() === sessionScope }
   useEffect(() => {
-    setDetail(null); setSelected(new Set()); setPage(1); setSyncing(false); setVoiding(false)
-    setWithdrawingId(null); setImporting(false); setImportFeedback(null)
+    setDetail(null); setSelected(new Set()); setPage(1); setSyncing(false); setVoidTarget(null)
+    setImporting(false); setImportFeedback(null)
   }, [listScope])
 
   const handleDownloadReceivingList = async (order: InboundOrder) => {
+    if (!canDownloadInboundLabels(order.status)) {
+      notifyError('已作废的入库单禁止下载有效作业标签')
+      return
+    }
     try {
       await downloadInboundReceivingList(order, products)
       notifySuccess('已下载入库清单 PDF')
@@ -228,6 +230,10 @@ export default function InboundRecords() {
   }
 
   const handleDownloadLabel = async (order: InboundOrder, kind: InboundLabelKind) => {
+    if (!canDownloadInboundLabels(order.status)) {
+      notifyError('已作废的入库单禁止下载有效作业标签')
+      return
+    }
     const currentView = captureView()
     try {
       if (kind === 'SKU 标签') {
@@ -239,28 +245,6 @@ export default function InboundRecords() {
       notifySuccess('已下载 100×100mm 箱唛 PDF')
     } catch (error) {
       if (currentView()) notifyIfUserError(error, `下载${kind}失败`)
-    }
-  }
-
-  const handleWithdraw = async (order: InboundOrder) => {
-    const currentView = captureView()
-    if (!canWrite) { notifyError('当前账号只有入库查看权限，不能修改单据'); return }
-    if (!(await confirmation.confirm(`确认撤回入库单 ${order.inboundNo}？仓库将停止收货，之后可在草稿中修改并重新提交。`, '确认撤回'))) return
-    if (!currentView()) return
-    setWithdrawingId(order.id)
-    try {
-      const result = await withdrawInboundOrder(order)
-      if (!currentView()) return
-      if (!result.ok) notifyError(result.error)
-      else {
-        setDetail(current => current?.id === order.id ? result.order : current)
-        if (result.warning) notifyInfo(result.warning)
-        else notifySuccess('已撤回为草稿，可修改后重新提交')
-      }
-    } catch (error) {
-      if (currentView()) notifyIfUserError(error, '撤回失败')
-    } finally {
-      if (currentView()) setWithdrawingId(null)
     }
   }
 
@@ -385,55 +369,37 @@ export default function InboundRecords() {
     exportInboundOrders(selectedOrders)
   }
 
-  const confirmVoid = (orders: InboundOrder[]) => {
-    const labels = orders.map(o => o.inboundNo).slice(0, 8).join('、')
-    const more = orders.length > 8 ? ` 等 ${orders.length} 张` : ''
-    return confirmation.confirm(`确认作废入库单 ${labels}${more}？作废后仓库不再收货，可在详情中确认后重新下单。`, '确认作废')
-  }
-
-  const handleVoidOrders = async (orders: InboundOrder[]) => {
-    const currentView = captureView()
-    if (!canWrite) { notifyError('当前账号只有入库查看权限，不能修改单据'); return }
-    const targets = orders.filter(o => canVoidInboundOrder(o.status))
-    if (targets.length === 0) {
-      notifyInfo('选中的入库单均不可作废（仅草稿或在途可作废）')
+  const handleOpenVoidModal = (order: InboundOrder) => {
+    if (!canWrite) {
+      notifyError('当前账号只有入库查看权限，不能作废入库单')
       return
     }
-    if (!(await confirmVoid(targets)) || !currentView()) return
-    setVoiding(true)
-    const completed: InboundOrder[] = []
-    const warnings: string[] = []
-    try {
-      for (const order of targets) {
-        if (!currentView()) return
-        const result = await voidInboundOrder(order)
-        if (!currentView()) return
-        if (!result.ok) {
-          notifyError(`${completed.length ? `已作废 ${completed.length} 张；` : ''}${order.inboundNo}：${result.error}`)
-          return
-        }
-        completed.push(result.order)
-        if (result.warning) warnings.push(result.warning)
-      }
-      if (warnings.length) notifyInfo(warnings.join('\n'))
-      else notifySuccess(targets.length === 1 ? `入库单 ${targets[0].inboundNo} 已作废` : `已作废 ${targets.length} 张入库单`)
-    } catch (error) {
-      if (currentView()) notifyIfUserError(error, `作废未全部完成，已完成 ${completed.length} 张`)
-    } finally {
-      if (!currentView()) return
-      setSelected(prev => {
-        const next = new Set(prev)
-        for (const order of completed) next.delete(order.id)
-        return next
-      })
-      setDetail(current => current && completed.some(order => order.id === current.id) ? null : current)
-      setVoiding(false)
+    const eligibility = getInboundVoidEligibility(order)
+    if (!eligibility.allowed) {
+      notifyError(eligibility.reason || '当前入库单不可作废')
+      return
     }
+    setVoidTarget(order)
+  }
+
+  const handleOrderVoided = (updated: InboundOrder, warning?: string) => {
+    setSelected(prev => {
+      const next = new Set(prev)
+      next.delete(updated.id)
+      return next
+    })
+    setDetail(current => (current?.id === updated.id ? updated : current))
+    if (warning) notifyInfo(warning)
+    else notifySuccess(`入库单 ${updated.inboundNo} 已作废，原外箱标已永久失效`)
   }
 
   return (
     <div className="mx-auto w-full max-w-none">
-      {confirmation.dialog}
+      <InboundVoidModal
+        order={voidTarget}
+        onClose={() => setVoidTarget(null)}
+        onVoided={handleOrderVoided}
+      />
       <PageHeader
         title="入库记录"
         desc={dataScope.isAdmin ? '全平台入库单，可按客户筛选' : '查看预约入库草稿，跟踪已提交单据的在途、收货与上架进度'}
@@ -463,7 +429,7 @@ export default function InboundRecords() {
         <StatCard label="在途" value={tabCounts.on_the_way} sub="货物发往海外仓" />
         <StatCard label="收货上架" value={tabCounts.shelved} sub="海外仓收货与上架进度" />
         <StatCard label="异常" value={tabCounts.exception} alert={tabCounts.exception > 0} />
-        <StatCard label="作废" value={tabCounts.voided} sub="已取消，可重新下单" />
+        <StatCard label="作废" value={tabCounts.voided} sub="已作废，原外箱标失效" />
       </div>
 
       <div className="mb-4 overflow-x-auto">
@@ -525,14 +491,6 @@ export default function InboundRecords() {
             <p className="text-xs text-text-secondary">已选 {selectedOrders.length} 张入库单</p>
             <div className="flex gap-2">
               <Button variant="secondary" size="sm" onClick={handleExportSelected}>导出选中</Button>
-              {canWrite && <Button
-                variant="danger-outline"
-                size="sm"
-                disabled={!canWrite || voiding || selectedOrders.every(o => !canVoidInboundOrder(o.status))}
-                onClick={() => void handleVoidOrders(selectedOrders)}
-              >
-                {voiding ? '作废中…' : '作废选中'}
-              </Button>}
             </div>
           </div>
         )}
@@ -598,51 +556,64 @@ export default function InboundRecords() {
                 <td className="table-cell whitespace-nowrap"><InboundReceiptStatus order={o} /></td>
                 <td className="table-cell whitespace-nowrap text-[11px] text-text-muted">{o.createdAt}</td>
                 <td className="table-cell sticky right-0 z-10 border-l border-border-light bg-white align-middle shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)] group-hover:bg-primary-50">
-                  <div className="flex flex-nowrap items-center gap-1">
-                    {o.status !== 'voided' && (
-                      <InboundRowMenu
-                        label="下载标签"
-                        icon={<Download className="h-3 w-3" />}
-                        items={[
-                          ...(!['draft', 'voided'].includes(o.status)
-                            ? [{ label: '入库清单', icon: <Download className="h-3 w-3 shrink-0" />, onClick: () => handleDownloadReceivingList(o) }]
-                            : []),
-                          ...INBOUND_DOWNLOAD_ITEMS.map(kind => ({
-                            label: kind,
-                            icon: <Download className="h-3 w-3 shrink-0" />,
-                            onClick: () => void handleDownloadLabel(o, kind as InboundLabelKind),
-                          })),
-                        ]}
-                      />
-                    )}
-                    {canWrite && (
-                      <InboundRowMenu
-                        label="更多操作"
-                        items={[
-                          ...(canEditInboundOrder(o.status)
-                            ? [{ label: o.status === 'draft' ? '编辑' : '修改', onClick: () => navigate(`/inbound?edit=${encodeURIComponent(o.id)}`) }]
-                            : []),
-                          ...(o.status === 'on_the_way'
-                            ? [{ label: withdrawingId === o.id ? '撤回中…' : '撤回为草稿', disabled: withdrawingId === o.id, onClick: () => void handleWithdraw(o) }]
-                            : []),
-                          ...(canVoidInboundOrder(o.status)
-                            ? [{ label: voiding ? '作废中…' : '作废', danger: true, disabled: voiding, onClick: () => void handleVoidOrders([o]) }]
-                            : []),
-                        ]}
-                      />
-                    )}
-                    {canWrite && canReorderInboundOrder(o.status) && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="whitespace-nowrap px-2 py-1 text-[11px]"
-                        onClick={() => setDetail(o)}
-                      >
-                        重新下单
-                      </Button>
-                    )}
-                  </div>
+                  {(() => {
+                    const voidCheck = getInboundVoidEligibility(o)
+                    return (
+                      <div className="flex flex-nowrap items-center gap-1.5">
+                        {canDownloadInboundLabels(o.status) && (
+                          <InboundRowMenu
+                            label="下载标签"
+                            icon={<Download className="h-3 w-3" />}
+                            items={[
+                              ...(!['draft', 'voided'].includes(o.status)
+                                ? [{ label: '入库清单', icon: <Download className="h-3 w-3 shrink-0" />, onClick: () => handleDownloadReceivingList(o) }]
+                                : []),
+                              ...INBOUND_DOWNLOAD_ITEMS.map(kind => ({
+                                label: kind,
+                                icon: <Download className="h-3 w-3 shrink-0" />,
+                                onClick: () => void handleDownloadLabel(o, kind as InboundLabelKind),
+                              })),
+                            ]}
+                          />
+                        )}
+                        {canWrite && canEditInboundOrder(o) && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            className="whitespace-nowrap px-2 py-1 text-[11px]"
+                            onClick={() => navigate(`/inbound?edit=${encodeURIComponent(o.id)}`)}
+                          >
+                            编辑
+                          </Button>
+                        )}
+                        {canWrite && o.status === 'on_the_way' && (
+                          <Button
+                            type="button"
+                            variant="danger-outline"
+                            size="sm"
+                            disabled={!voidCheck.allowed}
+                            title={voidCheck.allowed ? '自主作废入库单' : voidCheck.reason}
+                            className="whitespace-nowrap px-2.5 py-1 text-[11px] font-medium"
+                            onClick={() => handleOpenVoidModal(o)}
+                          >
+                            作废
+                          </Button>
+                        )}
+                        {o.status === 'voided' && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            className="whitespace-nowrap px-2 py-1 text-[11px]"
+                            onClick={() => setDetail(o)}
+                          >
+                            查看详情
+                          </Button>
+                        )}
+                      </div>
+                    )
+                  })()}
                 </td>
               </tr>
             ))}

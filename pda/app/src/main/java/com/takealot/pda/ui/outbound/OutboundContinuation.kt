@@ -27,8 +27,12 @@ internal suspend fun continueAfterOutbound(
     if (warehouse != session.warehouseCode) {
         return "$confirmed。请返回首页切换到 $warehouse，再核对单据最新进度。"
     }
+    if (completedMode == "pick") {
+        journal.completeOutboundStage(orderId, completedMode)
+        return if (order.isProblem) "$confirmed。单据存在异常，请联系主管核对后继续。"
+        else "$confirmed。本单拣货完成，请扫描下一张出库单。"
+    }
     val nextMode = if (order.isProblem) null else when (order.statusKey) {
-        "picked", "reviewing" -> if (completedMode == "pick") "review" else null
         "packed" -> if (completedMode != "ship") "ship" else null
         else -> null
     }

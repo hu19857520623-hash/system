@@ -45,7 +45,7 @@ export class OutboundBillingService {
       lines.push({ type: 'relabel', amount: Number((count * RELABEL_UNIT_FEE).toFixed(2)), description: `换标作业 · ${order.outboundNo} · ${count} 件` })
     }
     const finalLines = lines.filter(line => {
-      if (billingCents(line.amount) < 0 || !['picking', 'handling', 'outbound_ship', 'relabel'].includes(line.type)) throw new BadRequestException('发运费用类型或金额无效，请核对计费明细')
+      if (billingCents(line.amount) < 0 || !['picking', 'handling', 'outbound_ship', 'relabel', 'packaging'].includes(line.type)) throw new BadRequestException('发运费用类型或金额无效，请核对计费明细')
       return billingCents(line.amount) > 0
     })
     const used = new Set<string>(), charges: OutboundShipCharge[] = []

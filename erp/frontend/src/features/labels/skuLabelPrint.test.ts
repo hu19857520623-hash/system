@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SKU_LABEL_OPTIONS, encodeSkuLabel, validateSkuLabelPrint, type SkuLabelItem } from './skuLabelPrint'
+import {
+  DEFAULT_SKU_LABEL_OPTIONS,
+  encodeSkuLabel,
+  skuLabelLengthWarning,
+  validateSkuLabelPrint,
+  type SkuLabelItem,
+} from './skuLabelPrint'
 
 const item: SkuLabelItem = {
   id: '1',
-  sku: '9902297558367',
-  name: '迈从v9pro黑',
-  category: '汽车氙汽灯工具包',
+  sku: 'FUR-BAB-COT-003',
+  name: '可移动实木婴儿床',
+  category: '家具',
   qty: 1,
   template: '默认',
-  productCode: 'AEUD001',
-  productSku: 'AEUD001',
+  productCode: 'FUR-BAB-COT-003',
+  productSku: 'FUR-BAB-COT-003',
   customCode: '',
   warehouseCode: '0002207EE8267',
   nameEn: '',
@@ -20,9 +26,19 @@ const item: SkuLabelItem = {
 describe('sku label print rules', () => {
   it('uses product code by default', () => {
     expect(DEFAULT_SKU_LABEL_OPTIONS.encodings).toEqual(['productCode'])
-    expect(encodeSkuLabel(item, DEFAULT_SKU_LABEL_OPTIONS.encodings)).toBe('AEUD001')
+    expect(encodeSkuLabel(item, DEFAULT_SKU_LABEL_OPTIONS.encodings)).toBe('FUR-BAB-COT-003')
   })
-  it('rejects a single code longer than the selected size limit', () => {
-    expect(validateSkuLabelPrint([{ ...item, productCode: '1234567890123456' }], DEFAULT_SKU_LABEL_OPTIONS)).toContain('超过 70x30 允许的 15 位')
+
+  it('allows standard 15-char SKU on 50x30 and 70x30 labels without blocking', () => {
+    expect(validateSkuLabelPrint([item], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '50x30' })).toBe('')
+    expect(validateSkuLabelPrint([item], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '70x30' })).toBe('')
+    expect(skuLabelLengthWarning([item], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '50x30' })).toBe('')
+  })
+
+  it('shows non-blocking warning only for extra-long 1D barcodes and allows QR codes freely', () => {
+    const longItem = { ...item, productCode: 'CUST-EXTRA-LONG-SKU-123456' }
+    expect(validateSkuLabelPrint([longItem], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '50x30' })).toBe('')
+    expect(skuLabelLengthWarning([longItem], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '50x30' })).toContain('建议的 20 位')
+    expect(skuLabelLengthWarning([longItem], { ...DEFAULT_SKU_LABEL_OPTIONS, size: '50x30', action: 'exportQr' })).toBe('')
   })
 })

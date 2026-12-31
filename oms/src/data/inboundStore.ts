@@ -50,16 +50,53 @@ async function finishErpInboundMutation(order: InboundOrder, completed: string, 
 
 export { pushInbound as addInboundOrder, updateInboundOrder, upsertInboundOrder }
 
-export function canEditInboundOrder(status: InboundStatus) {
-  return status === 'draft' || status === 'on_the_way'
+export function canEditInboundOrder(orderOrStatus: InboundStatus | Pick<InboundOrder, 'status' | 'erpRevision'>) {
+  if (typeof orderOrStatus === 'string') return orderOrStatus === 'draft'
+  return orderOrStatus.status === 'draft' && !orderOrStatus.erpRevision
 }
 
-export function canVoidInboundOrder(status: InboundStatus) {
-  return status === 'draft' || status === 'on_the_way'
+export function canWithdrawInboundOrder(_orderOrStatus?: InboundStatus | Pick<InboundOrder, 'status'>) {
+  return false
 }
 
-export function canReorderInboundOrder(status: InboundStatus) {
-  return status === 'voided'
+export function hasConfirmedShippingRecord(
+  order: Pick<InboundOrder, 'trackingNo' | 'referenceNo' | 'hasShippedLogistics'>,
+) {
+  if (order.hasShippedLogistics) return true
+  const tracking = String(order.trackingNo || '').trim()
+  const ref = String(order.referenceNo || '').trim()
+  return Boolean(tracking && tracking !== ref)
+}
+
+export function getInboundVoidEligibility(
+  order: Pick<InboundOrder, 'status' | 'receivedQty' | 'trackingNo' | 'referenceNo' | 'hasShippedLogistics'>,
+): { allowed: boolean; reason?: string } {
+  if (order.status === 'voided') return { allowed: false, reason: '该入库单已作废，请勿重复操作。' }
+  if (order.status === 'shelved') return { allowed: false, reason: '该入库单已有商品上架，无法作废。' }
+  if (order.status === 'completed') return { allowed: false, reason: '该入库单已进入清点流程，无法作废。' }
+  if (order.status === 'exception') return { allowed: false, reason: '该入库单存在待处理的到货异常，无法作废。' }
+  if (order.status === 'receiving' || order.status === 'partial' || (order.receivedQty || 0) > 0) {
+    return { allowed: false, reason: '该入库单已有货物到仓，无法作废。' }
+  }
+  if (order.status === 'draft') return { allowed: false, reason: '草稿状态请使用编辑或删除草稿。' }
+  if (order.status !== 'on_the_way') return { allowed: false, reason: '当前状态不可作废。' }
+  if (hasConfirmedShippingRecord(order)) return { allowed: false, reason: '该入库单已有发货记录，无法作废。' }
+  return { allowed: true }
+}
+
+export function canVoidInboundOrder(
+  orderOrStatus: InboundStatus | Pick<InboundOrder, 'status' | 'receivedQty' | 'trackingNo' | 'referenceNo' | 'hasShippedLogistics'>,
+) {
+  if (typeof orderOrStatus === 'string') return orderOrStatus === 'on_the_way'
+  return getInboundVoidEligibility(orderOrStatus).allowed
+}
+
+export function canReorderInboundOrder(_status?: InboundStatus) {
+  return false
+}
+
+export function canDownloadInboundLabels(status: InboundStatus) {
+  return status !== 'voided'
 }
 
 export function nextInboundNo(customerCode?: string): string {
@@ -117,6 +154,8 @@ export function buildInboundOrderFromErp(erp: ErpInboundOrder, customerId?: stri
     inboundNo: erp.inboundNo,
     erpRevision: erp.revision,
     omsRevision: existing?.omsRevision,
+    hasShippedLogistics: erp.hasShippedLogistics ?? existing?.hasShippedLogistics,
+    voidInfo: erp.voidInfo ?? existing?.voidInfo ?? null,
     source: erp.source || existing?.source || '客户自发',
     inboundType: sanitizeCustomerInboundType((erp.inboundType as InboundType | null) || existing?.inboundType),
     deliveryMethod: (erp.deliveryMethod as DeliveryMethod | null) || existing?.deliveryMethod || 'self',
@@ -228,10 +267,9 @@ async function sendOriginal(record: InboundPending) {
 async function finishOriginal(record: InboundPending, erp: ErpInboundOrder, assertSession: () => void) {
   let order = { ...mergeLocalInboundAfterErp(erp, record.localOrder), omsAcknowledgementKind: record.kind }
   // An old receipt may now refer to an order already processed by another action.
-  if (record.kind === 'withdraw' && (erp.status === 'cancelled' || ['cancelled', 'voided'].includes(erp.omsStatus))) order = { ...order, status: 'draft' }
   if (record.kind === 'void' && (erp.status === 'cancelled' || ['cancelled', 'voided'].includes(erp.omsStatus))) order = { ...order, status: 'voided' }
   const result = await finishErpInboundMutation(order, `入库单 ${order.inboundNo} 的原操作已由 ERP 确认`, assertSession)
-  const expected = record.kind === 'withdraw' ? 'draft' : record.kind === 'void' ? 'voided' : 'on_the_way'
+  const expected = record.kind === 'void' ? 'voided' : 'on_the_way'
   if (result.ok && order.status !== expected) {
     result.warning = [result.warning, '原操作结果已确认，单据已进入其他进度；请返回入库记录按最新状态继续，本次没有重新执行旧操作。'].filter(Boolean).join(' ')
   }
@@ -239,7 +277,12 @@ async function finishOriginal(record: InboundPending, erp: ErpInboundOrder, asse
   return result
 }
 
-async function runOriginal(order: InboundOrder, kind: InboundOperationKind, retry = false): Promise<InboundMutationResult> {
+async function runOriginal(
+  order: InboundOrder,
+  kind: InboundOperationKind,
+  retry = false,
+  extraBody?: Record<string, unknown>,
+): Promise<InboundMutationResult> {
   try {
     const context = pendingContext(order, true)
     return await withInboundOperationLock(context.key, async () => {
@@ -253,7 +296,7 @@ async function runOriginal(order: InboundOrder, kind: InboundOperationKind, retr
         if (kind !== 'create' && !/^[a-f0-9]{64}$/.test(order.erpRevision || '')) throw knownFailure('原单缺少最新版本，请刷新入库记录并重新打开原单后操作')
         const control = { clientRequestId: crypto.randomUUID(), ...(kind === 'create' ? {} : { expectedVersion: order.erpRevision }) }
         const body = kind === 'withdraw' || kind === 'void'
-          ? { customerCode: context.customerCode, customerId: order.customerId, ...control }
+          ? { customerCode: context.customerCode, customerId: order.customerId, ...control, ...(extraBody || {}) }
           : { ...erpAsnPayload(order, context.customerCode), ...control }
         record = saveInboundPending(localStorage, context.key, { version: 1, kind, customerCode: context.customerCode, inboundNo: order.inboundNo, body, localOrder: JSON.parse(JSON.stringify(order)), createdAt: new Date().toISOString() })
         pendingChanged()
@@ -272,6 +315,10 @@ async function runOriginal(order: InboundOrder, kind: InboundOperationKind, retr
         }
         // Only a definite first-attempt rejection proves this original did not commit.
         if (!retry && status >= 400 && status < 500 && status !== 408) { clearInboundPending(localStorage, context.key, record); pendingChanged() }
+        // ERP 状态无法确认时，严禁将 OMS 标记为作废，返回明确中文提示
+        if (record.kind === 'void' && (!Number.isFinite(status) || status < 100 || status >= 500 || status === 408)) {
+          return { ok: false, uncertain: true, error: '暂时无法核实仓库作业状态，请稍后重试。' }
+        }
         throw error
       }
       context.assertSession()
@@ -355,35 +402,72 @@ export async function readInboundOriginal(order: InboundOrder): Promise<InboundM
 }
 
 export async function submitInboundToErp(order: InboundOrder): Promise<InboundMutationResult> {
-  return runOriginal(order, order.erpRevision ? 'reactivate' : 'create')
+  try { captureInboundWriteAccess() } catch (error) { return inboundMutationFailure(error) }
+  if (order.erpRevision) {
+    return { ok: false, uncertain: false, error: '该入库单已下发至 ERP，禁止重复提交或修改，请刷新核对状态或新建入库单' }
+  }
+  const result = await runOriginal(order, 'create')
+  // 若 OMS 误判下发失败但 ERP 实际已接收，自动同步修正 OMS 状态
+  if (!result.ok && !result.uncertain && /入库单号已存在|已作废/.test(result.error)) {
+    try {
+      const live = await fetchErpInbound(order.inboundNo)
+      const synced = buildInboundOrderFromErp(live, order.customerId)
+      cacheInboundOrder(synced)
+      return {
+        ok: false,
+        uncertain: false,
+        error: `ERP 已接收该入库单（当前状态已自动同步），禁止继续修改或撤回草稿；请返回入库记录按最新状态操作。`,
+      }
+    } catch {
+      /* ignore lookup failure */
+    }
+  }
+  return result
 }
 
-export async function updateInboundOnErp(order: InboundOrder): Promise<InboundMutationResult> { return runOriginal(order, 'update') }
-
-export async function withdrawInboundOrder(order: InboundOrder): Promise<InboundMutationResult> {
-  if (order.status !== 'on_the_way') return { ok: false, error: '仅在途入库单可撤回' }
-  return runOriginal(order, 'withdraw')
+export async function updateInboundOnErp(_order: InboundOrder): Promise<InboundMutationResult> {
+  try { captureInboundWriteAccess() } catch (error) { return inboundMutationFailure(error) }
+  return { ok: false, uncertain: false, error: '入库单已成功下发至 ERP，禁止客户修改原始单据及外箱信息；如需调整，请作废后新建入库单' }
 }
 
-export async function voidInboundOrder(order: InboundOrder): Promise<InboundMutationResult> {
-  if (!canVoidInboundOrder(order.status)) return { ok: false, error: '仅草稿或在途入库单可作废' }
-  if (order.status === 'on_the_way' || order.erpRevision) return runOriginal(order, 'void')
-  try {
-    const context = pendingContext(order, true)
-    return await withInboundOperationLock(context.key, async () => {
-      context.assertSession()
-      if (readInboundPending(localStorage, context.key)) throw knownFailure('本单仍有待核对的原操作，请先处理原请求')
-      const next = { ...order, status: 'voided' as InboundStatus }
-      await upsertInboundOrderOrThrow(next, context.assertSession); context.assertSession()
-      return { ok: true as const, order: next }
-    })
-  } catch (error) { return inboundMutationFailure(error) }
+export async function withdrawInboundOrder(_order: InboundOrder): Promise<InboundMutationResult> {
+  try { captureInboundWriteAccess() } catch (error) { return inboundMutationFailure(error) }
+  return { ok: false, uncertain: false, error: '入库单成功下发 ERP 后永久禁止撤回为草稿' }
 }
 
-export async function reorderInboundOnErp(order: InboundOrder): Promise<InboundMutationResult> {
-  if (!canReorderInboundOrder(order.status)) return { ok: false, error: '仅已作废的入库单可重新下单' }
-  if (!order.lineItems?.length) return { ok: false, error: '请先确认入库货品后再提交' }
-  return runOriginal(order, order.erpRevision ? 'reactivate' : 'create')
+export async function voidInboundOrder(
+  order: InboundOrder,
+  options?: { confirmNotShipped?: boolean },
+): Promise<InboundMutationResult> {
+  try { captureInboundWriteAccess() } catch (error) { return inboundMutationFailure(error) }
+  if (options?.confirmNotShipped !== true) {
+    return { ok: false, uncertain: false, error: '请先勾选确认该批货物尚未发出，并已知晓作废影响。' }
+  }
+  const eligibility = getInboundVoidEligibility(order)
+  if (!eligibility.allowed) {
+    return { ok: false, uncertain: false, error: eligibility.reason || '当前入库单状态不可作废。' }
+  }
+  let target = order
+  if (!/^[a-f0-9]{64}$/.test(target.erpRevision || '')) {
+    try {
+      const live = await fetchErpInbound(order.inboundNo)
+      const synced = buildInboundOrderFromErp(live, order.customerId)
+      cacheInboundOrder(synced)
+      const liveEligibility = getInboundVoidEligibility(synced)
+      if (!liveEligibility.allowed) {
+        return { ok: false, uncertain: false, error: liveEligibility.reason || '入库单状态已更新，无法作废。' }
+      }
+      target = synced
+    } catch {
+      return { ok: false, uncertain: true, error: '暂时无法核实仓库作业状态，请稍后重试。' }
+    }
+  }
+  return runOriginal(target, 'void', false, { confirmNotShipped: true })
+}
+
+export async function reorderInboundOnErp(_order: InboundOrder): Promise<InboundMutationResult> {
+  try { captureInboundWriteAccess() } catch (error) { return inboundMutationFailure(error) }
+  return { ok: false, uncertain: false, error: '已作废的入库单永久不可恢复或重新下发，请新建入库单' }
 }
 
 export async function refreshInboundsFromErp(customerId: string, isCurrent: () => boolean = () => true): Promise<number> {
@@ -395,30 +479,15 @@ export async function refreshInboundsFromErp(customerId: string, isCurrent: () =
   const before = new Map(getInboundOrdersSnapshot().map(order => [order.inboundNo, order]))
   const data = await syncErpInbounds(customerCode)
   if (!current()) return 0
-  if ((data.drafts !== undefined && !Array.isArray(data.drafts)) || (data.draftReadErrors !== undefined && !Array.isArray(data.draftReadErrors))) throw knownFailure('入库草稿读取结果无法识别，请保留记录并刷新重试', 502)
-  const drafts = new Map((data.drafts || []).map(order => [order.inboundNo, order]))
-  const errors = new Map((data.draftReadErrors || []).map(error => [error.inboundNo, error.message]))
   let applied = 0
   for (const item of data.items || []) {
     if (isErpPalletInbound(item)) continue
     const existing = getInboundOrdersSnapshot().find(order => order.inboundNo === item.inboundNo)
     // A write or another newer read finished while this request was in flight.
-    if (existing !== before.get(item.inboundNo)) { errors.delete(item.inboundNo); continue }
-    if (errors.has(item.inboundNo)) continue
-    const cancelled = item.status === 'cancelled' || ['cancelled', 'voided'].includes(item.omsStatus)
-    if (cancelled && existing?.status === 'draft' && data.drafts === undefined) {
-      errors.set(item.inboundNo, `尚未读取到 ${item.inboundNo} 的已保存草稿，请保留记录并刷新后继续`)
-      continue
-    }
-    const draft = cancelled && item.totalReceivedQty === 0 ? drafts.get(item.inboundNo) : undefined
-    if (draft && (draft.customerId !== customerId || draft.status !== 'draft' || draft.receivedQty !== 0)) {
-      errors.set(item.inboundNo, `草稿 ${item.inboundNo} 的客户或进度不匹配，请保留记录并核对`)
-      continue
-    }
-    cacheInboundOrder(draft ? { ...draft, erpRevision: item.revision } : buildInboundOrderFromErp(item, customerId))
+    if (existing !== before.get(item.inboundNo)) continue
+    cacheInboundOrder(buildInboundOrderFromErp(item, customerId))
     applied++
   }
-  if (errors.size) throw knownFailure(`已更新 ${applied} 条入库状态；以下草稿未覆盖：${[...errors.values()].join('；')}`, 409)
   return applied
 }
 

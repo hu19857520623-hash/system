@@ -122,6 +122,14 @@ export interface PriceTemplate {
   shippingByRegion: Record<string, RegionShippingRates>
   /** 自提费，仅含本模板所属地区 */
   pickupByRegion: Record<string, PickupRegionRule>
+  /** 包材收费：原箱/客户自备是否免收，自定义纸箱规则 */
+  packaging?: {
+    originalCartonFree?: boolean
+    customerCartonFree?: boolean
+    customMode?: 'none' | 'fixed' | 'volume'
+    customFixedAmount?: number
+    customRatePerCbm?: number
+  }
   updatedAt: string
 }
 
@@ -485,6 +493,7 @@ export function buildOutboundTemplateSnapshot(
           ratePerKg: channelRule.ratePerKg,
           minCharge: channelRule.minCharge,
         },
+    packaging: priceTemplate.packaging,
     pickup: {
       perOrder: amount0(pickup.perOrder),
       perUnit: amount0(pickup.perUnit),
@@ -540,6 +549,13 @@ export function normalizePriceTemplate(raw: Partial<PriceTemplate> & { shippingC
         perUnit: amount0(pickup.perUnit),
         minCharge: amount0(pickup.minCharge),
       },
+    },
+    packaging: {
+      originalCartonFree: raw.packaging?.originalCartonFree !== false,
+      customerCartonFree: raw.packaging?.customerCartonFree !== false,
+      customMode: raw.packaging?.customMode === 'fixed' || raw.packaging?.customMode === 'volume' ? raw.packaging.customMode : 'none',
+      customFixedAmount: amount0(raw.packaging?.customFixedAmount),
+      customRatePerCbm: amount0(raw.packaging?.customRatePerCbm),
     },
   }
 }

@@ -346,6 +346,19 @@ class ErpClient(
         gson.fromJson(el, EcomReportExceptionResult::class.java)
     }
 
+    suspend fun ecomReportVoidedArrival(
+        boxCode: String,
+        warehouseCode: String,
+        description: String = "已作废入库单外箱异常到货，请联系仓库主管处理",
+        clientRequestId: String = UUID.randomUUID().toString(),
+    ): EcomReportExceptionResult = ecomReportBoxException(
+        boxCode = boxCode,
+        warehouseCode = warehouseCode,
+        exceptionType = "voided_arrival",
+        description = description,
+        clientRequestId = clientRequestId,
+    )
+
     suspend fun outboundList(
         keyword: String? = null, status: String? = null, pickerId: Int? = null,
         warehouseCode: String? = null, pageSize: Int = 50, page: Int = 1,
@@ -386,6 +399,25 @@ class ErpClient(
             "/outbound/$id/pack",
             mapOf("reviewSource" to "pda", "cartons" to cartons, "clientRequestId" to clientRequestId),
         ).requireOutboundStageReceipt(id, OutboundReceiptStage.PACK)
+    }
+
+    suspend fun reportPickException(
+        id: Int,
+        itemId: Int,
+        locationCode: String,
+        pickedQty: Int,
+        problemType: String,
+        remark: String,
+        clientRequestId: String = UUID.randomUUID().toString(),
+    ) = withContext(Dispatchers.IO) {
+        postJson("/outbound/$id/pick-exception", mapOf(
+            "itemId" to itemId,
+            "locationCode" to locationCode,
+            "pickedQty" to pickedQty,
+            "problemType" to problemType,
+            "remark" to remark,
+            "clientRequestId" to clientRequestId,
+        )).asJsonObject
     }
 
     suspend fun setOutboundProblem(id: Int, problemType: String, remark: String, clientRequestId: String = UUID.randomUUID().toString()): OutboundOrder = withContext(Dispatchers.IO) {

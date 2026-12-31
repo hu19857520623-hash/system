@@ -39,11 +39,10 @@ describe('原入库请求服务器核对和阻止迟到执行', () => {
     expect(f.tx.inboundOrder.create).not.toHaveBeenCalled(); expect((f.service as any).resolveOmsAsnLines).not.toHaveBeenCalled()
     expect(f.events[0]).toContain('customer')
   })
-  it.each(['update', 'reactivate', 'cancel'] as const)('%s 取消记录也阻止原业务入口，不触及仓库结果', async kind => {
+  it.each(['cancel'] as const)('%s 取消记录也阻止原业务入口，不触及仓库结果', async kind => {
     const f = fixture(), body = input(kind)
     await expect(f.service.resolveAsnOriginal(no, body, true)).resolves.toMatchObject({ outcome: 'cancelled', order: { status: 'arrived' } })
-    const execute = kind === 'cancel' ? () => f.service.cancelAsnFromOms(no, body.original as any)
-      : kind === 'update' ? () => f.service.updateAsnFromOms(no, body.original as any) : () => f.service.reactivateAsnFromOms(no, body.original as any)
+    const execute = () => f.service.cancelAsnFromOms(no, body.original as any)
     await expect(execute()).rejects.toThrow('已确认取消')
     expect(f.tx.inboundOrder.update).not.toHaveBeenCalled(); expect((f.service as any).resolveOmsAsnLines).not.toHaveBeenCalled()
     expect(f.events[0]).toContain('customer'); expect(f.events[1]).toContain('inbound_order')

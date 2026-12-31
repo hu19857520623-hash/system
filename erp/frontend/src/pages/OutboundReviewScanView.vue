@@ -10,9 +10,11 @@ import {
   matchReviewScan,
   normalizeReviewCode,
   printPdfBlobUrl,
+  ReviewPrintQueue,
   type ReviewStationItem,
   type ReviewStationOrder,
 } from '@/features/outbound/reviewScanLogic'
+import OutboundPackDialog from '@/components/outbound/OutboundPackDialog.vue'
 import { playReviewScanSound, type ReviewScanTone } from '@/features/outbound/reviewScanSound'
 
 interface QueueRow {
@@ -75,6 +77,11 @@ const soundEnabled = ref(true)
 const autoPrintEnabled = ref(true)
 const saving = ref(false)
 const showPrinterHelp = ref(false)
+const packVisible = ref(false)
+const packOrder = ref<{ id: number; outboundNo?: string } | null>(null)
+const printQueue = new ReviewPrintQueue()
+const printFailed = ref(false)
+const canDisableAutoPrint = computed(() => app.hasPerm('outbound.create'))
 
 const scannedByItemId = ref<Record<number, number>>({})
 const lastCodeByItemId = ref<Record<number, string>>({})
@@ -155,15 +162,15 @@ function persistProgress() {
   }
 }
 
-function restoreProgress(order: ReviewStationOrder) {
+function restoreProgress(order: ReviewStationOrder, remote?: SavedOrderProgress) {
   scannedByItemId.value = {}
   lastCodeByItemId.value = {}
   printedByItemId.value = {}
   lastPrinted.value = null
   try {
     const raw = localStorage.getItem(progressStorageKey(order.id))
-    if (!raw) return
-    const saved = JSON.parse(raw) as SavedOrderProgress
+    const saved = (remote || (raw ? JSON.parse(raw) : null)) as SavedOrderProgress | null
+    if (!saved) return
     const validIds = new Set(order.items.map(item => item.id))
     for (const item of order.items) {
       const qty = Math.min(item.qty, Math.max(0, Math.floor(Number(saved.scannedByItemId?.[item.id]) || 0)))
@@ -285,6 +292,20 @@ async function loadQueue() {
   }
 }
 
+function onPackFromStation() {
+  packVisible.value = false
+  packOrder.value = null
+  releaseLabelCache()
+  currentOrder.value = null
+  scannedByItemId.value = {}
+  lastCodeByItemId.value = {}
+  printedByItemId.value = {}
+  lastPrinted.value = null
+  setBanner('idle', '请扫描出库单号或从左侧点击待复核出库单', '装箱完成，等待下一单')
+  void loadQueue()
+  focusScanInput()
+}
+
 async function openOrderById(id: number) {
   stationLoading.value = true
   try {
@@ -316,6 +337,11 @@ function applyLoadedOrder(order: ReviewStationOrder) {
   activeClientRequestId.value = `review-${order.id}-${crypto.randomUUID()}`
   scanLogs.value = []
   restoreProgress(order)
+  void outboundApi.reviewProgress(order.id).then((saved: any) => {
+    const progress = saved?.progress
+    if (!progress || currentOrder.value?.id !== order.id) return
+    restoreProgress(order, progress)
+  }).catch(() => undefined)
   const relabelSkus = order.items.filter(i => i.needsRelabel)
   const missingLabels = relabelSkus.filter(i => i.labelCount < i.qty)
   if (missingLabels.length) {
@@ -344,21 +370,41 @@ function applyLoadedOrder(order: ReviewStationOrder) {
 }
 
 async function printUnitLabel(orderId: number, item: ReviewStationItem, unitIndex: number, isReprint = false) {
-  if (!autoPrintEnabled.value && !isReprint) return
+  if (!autoPrintEnabled.value && !isReprint) {
+    if (item.needsRelabel && !canDisableAutoPrint.value) {
+      autoPrintEnabled.value = true
+    } else if (!isReprint) {
+      return
+    }
+  }
+  const jobId = `${orderId}:${item.id}:${unitIndex}:${isReprint ? 'reprint' : 'print'}:${isReprint ? Date.now() : 'once'}`
+  printQueue.enqueue({ id: jobId, orderId, itemId: item.id, sku: item.sku, unitIndex, reprint: isReprint })
   try {
-    const url = await fetchUnitLabelBlobUrl(orderId, item.sku, unitIndex)
-    await printPdfBlobUrl(url)
-    printedByItemId.value = {
-      ...printedByItemId.value,
-      [item.id]: (printedByItemId.value[item.id] || 0) + 1,
+    await printQueue.run(async (job) => {
+      const url = await fetchUnitLabelBlobUrl(job.orderId, job.sku, job.unitIndex)
+      await printPdfBlobUrl(url)
+    })
+    if (!isReprint) {
+      printedByItemId.value = {
+        ...printedByItemId.value,
+        [item.id]: Math.max(printedByItemId.value[item.id] || 0, (scannedByItemId.value[item.id] || 0)),
+      }
     }
     lastPrinted.value = { itemId: item.id, sku: item.sku, unitIndex }
+    printFailed.value = printQueue.hasBlockingFailure()
     persistProgress()
+    void outboundApi.saveReviewProgress(orderId, {
+      scannedByItemId: scannedByItemId.value,
+      printedByItemId: printedByItemId.value,
+      lastPrinted: lastPrinted.value,
+      printJobs: printQueue.snapshot(),
+    }).catch(() => undefined)
   } catch (error) {
+    printFailed.value = true
     setBanner(
       'warn',
       `标签打印失败：${item.sku} 第 ${unitIndex} 张`,
-      `${userFacingError(error)}，可按 F9 或点击行尾「补打」重试`,
+      `${userFacingError(error)}，可按 F9 或点击行尾「补打」重试。打印提交成功不等于实物已出纸`,
       'missing_label',
     )
   }
@@ -479,7 +525,7 @@ async function handleScanSubmit() {
       justCompletedOrder ? 'order_complete' : 'relabel_ok',
       raw,
     )
-    void printUnitLabel(order.id, item, applied.unitIndex, false)
+    await printUnitLabel(order.id, item, applied.unitIndex, false)
   } else {
     setBanner(
       'success',
@@ -492,7 +538,16 @@ async function handleScanSubmit() {
     )
   }
 
+  if (justCompletedOrder) {
+    await maybeAutoSaveReview()
+  }
+
   focusScanInput()
+}
+
+async function maybeAutoSaveReview() {
+  if (!allItemsScanned.value || printFailed.value || printQueue.hasBlockingFailure() || saving.value) return
+  await saveReviewRelabelResult()
 }
 
 async function reprintLastLabel() {
@@ -569,21 +624,27 @@ async function saveReviewRelabelResult() {
       })),
     })
     clearSavedProgress(order.id)
-    releaseLabelCache()
     const completedNo = order.outboundNo
-    currentOrder.value = null
-    scannedByItemId.value = {}
-    lastCodeByItemId.value = {}
-    printedByItemId.value = {}
-    lastPrinted.value = null
+    const completedId = order.id
     setBanner(
       'success',
-      `出库单 ${completedNo} 复核换标结果已保存！`,
-      '该单已进入「已复核换标·待打包称重」状态，请扫描下一张出库单继续作业（后续在出库单管理完成称重打包）',
+      `出库单 ${completedNo} 验货已自动保存`,
+      app.hasPerm('outbound.pack') ? '正在进入装箱称重' : '已交接至待装箱队列',
       'order_complete',
     )
-    ElMessage.success(`${completedNo} 复核换标已保存`)
+    ElMessage.success(`${completedNo} 验货已保存`)
     await loadQueue()
+    if (app.hasPerm('outbound.pack')) {
+      packOrder.value = { id: completedId, outboundNo: completedNo }
+      packVisible.value = true
+    } else {
+      releaseLabelCache()
+      currentOrder.value = null
+      scannedByItemId.value = {}
+      lastCodeByItemId.value = {}
+      printedByItemId.value = {}
+      lastPrinted.value = null
+    }
   } catch (error) {
     setBanner('error', '保存复核换标结果失败', userFacingError(error), 'wrong_sku')
   } finally {
@@ -652,10 +713,10 @@ onUnmounted(() => {
     <div class="top-bar">
       <div class="top-title">
         <h2>出库复核换标扫描台</h2>
-        <span class="top-sub">扫出库单号 → 逐件扫唯一原码 → 自动核验并打印客户标签 → 保存结果（打包称重另行操作）</span>
+        <span class="top-sub">扫出库单号 → 逐件扫唯一原码 → 自动核验并打印客户标签 → 自动保存并进入装箱称重</span>
       </div>
       <div class="top-controls">
-        <el-switch v-model="autoPrintEnabled" active-text="自动打印标签" inactive-text="仅核验不打印" />
+        <el-switch v-if="canDisableAutoPrint" v-model="autoPrintEnabled" active-text="自动打印标签" inactive-text="仅核验不打印" />
         <el-switch v-model="soundEnabled" active-text="音效开" inactive-text="静音" />
         <el-button size="small" :disabled="!lastPrinted" @click="reprintLastLabel">补打上一张 (F9)</el-button>
         <el-button size="small" plain @click="showPrinterHelp = !showPrinterHelp">静默打印配置</el-button>
@@ -874,7 +935,7 @@ onUnmounted(() => {
               :disabled="!canSaveReview || !allItemsScanned"
               @click="saveReviewRelabelResult"
             >
-              {{ allItemsScanned ? '保存复核换标结果（不打包称重）' : `还差 ${totalExpectedQty - totalScannedQty} 件未扫齐` }}
+              {{ allItemsScanned ? '重试保存验货结果' : `还差 ${totalExpectedQty - totalScannedQty} 件未扫齐` }}
             </el-button>
           </div>
 
@@ -893,10 +954,16 @@ onUnmounted(() => {
           <p>1. 用扫码枪直接扫描拣货单上的 <strong>出库单号</strong>，或从左侧待复核队列点击单据进入；</p>
           <p>2. 逐件扫描商品唯一原码：<strong>需换标</strong>自动核验并静默打印客户标签，<strong>免换标</strong>仅核验不打印；</p>
           <p>3. 扫到不属于本单的 SKU 时会立即响起<strong>警报音效 + 红屏提示</strong>；</p>
-          <p>4. 整单扫齐后点击「保存复核换标结果」，打包称重留待后续操作。</p>
+          <p>4. 整单扫齐且必要标签处理完成后自动保存，并进入装箱称重。</p>
         </div>
       </section>
     </div>
+    <OutboundPackDialog
+      v-model="packVisible"
+      :order="packOrder"
+      :can-pack="app.hasPerm('outbound.pack')"
+      @success="onPackFromStation"
+    />
   </div>
 </template>
 
